@@ -2,6 +2,8 @@ import {createServer} from 'node:http';
 import {readFileSync} from 'node:fs';
 import {randomBytes,createHash,createHmac} from 'node:crypto';
 import {openDb,jobs,purgeShop} from './db.mjs';
+import {workerLease,ledger,createSchedule,scheduleNext,assertQuota,retention} from './jobs-durable.mjs';
+import {incrementalPlan} from './sync.mjs';
 import {verifySession,shopDomain,equal,publicUrl} from './security.mjs';
 import {shopify} from './shopify.mjs';
 import {discoverPublic,discoverAdmin} from './discovery.mjs';
@@ -13,17 +15,27 @@ const env=process.env,key=env.SHOPIFY_API_KEY,secret=env.SHOPIFY_API_SECRET;
 const encryptionKey=Buffer.from(env.ENCRYPTION_KEY||'','hex');
 if(!key||!secret||encryptionKey.length!==32||!env.APP_URL)throw Error('Set SHOPIFY_API_KEY, SHOPIFY_API_SECRET, ENCRYPTION_KEY and APP_URL');
 const db=openDb(env.DATABASE_PATH||'./data/storeclone.sqlite'),store=jobs(db),api=shopify(db,{key,secret,encryptionKey});
+const lease=workerLease(db),steps=ledger(db);
+if(!lease.acquire())throw Error('Another StoreClone worker holds the database lease');
 store.recover();
+const heartbeat=setInterval(()=>{if(!lease.heartbeat()){console.error('Worker lease lost; stopping');process.exit(1)}},10000);heartbeat.unref();
+let lastMaintenance=0;
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const linked=(destination,source)=>!!db.prepare('SELECT 1 FROM links WHERE destination=? AND source=?').get(destination,source);
 function authorize(job){
-  if(!store.get(job.shop,job.id))throw Error('Job authorization removed');
+  if(!lease.valid())throw Error('Worker lease lost');
+  const state=store.state(job.shop,job.id);
+  if(!state)throw Error('Job authorization removed');
+  if(state==='stopping')throw Error('Import stopped between records');
+  if(state!=='running')throw Error('Job is not running');
+  if(job.data.scheduleId&&!db.prepare('SELECT 1 FROM schedules WHERE id=? AND shop=? AND enabled=1').get(job.data.scheduleId,job.shop))throw Error('Schedule paused');
   if(!db.prepare('SELECT 1 FROM shops WHERE shop=?').get(job.shop))throw Error('Destination authorization revoked');
   if(job.data.sourceShop&&!linked(job.shop,job.data.sourceShop))throw Error('Source authorization revoked');
 }
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function worker(){
   while(true){
+    if(Date.now()-lastMaintenance>30000){scheduleNext(db,store);retention(db);lastMaintenance=Date.now()}
     const job=store.next();
     if(!job||!store.claim(job)){await sleep(1000);continue}
     try{
@@ -31,19 +43,20 @@ async function worker(){
       if(job.kind==='scan'){
         const scan=job.data.sourceShop?await discoverAdmin(api,job.data.sourceShop,{metafields:job.data.metafields,media:job.data.media}):await discoverPublic(job.data.url,{media:job.data.media});
         authorize(job);store.set(job,'complete',scan);
-      }else if(job.kind==='preview'){
-        const scan=store.get(job.shop,job.data.scanId);
-        if(scan?.status!=='complete'||scan.kind!=='scan')throw Error('Scan is not available');
+      }else if(job.kind==='preview'||job.kind==='scheduled_preview'){
+        const scheduled=job.kind==='scheduled_preview';
+        const scan=scheduled?{result:await discoverAdmin(api,job.data.sourceShop,{metafields:job.data.rules?.fields?.includes('metafields'),media:false})}:store.get(job.shop,job.data.scanId);
+        if(!scheduled&&(scan?.status!=='complete'||scan.kind!=='scan'))throw Error('Scan is not available');
         const dest=await destinationCatalog(api,job.shop,{metafields:job.data.rules?.fields?.includes('metafields'),menus:job.data.rules?.menus==='all'||!!job.data.rules?.menus?.length});
         const mappings=Object.fromEntries(db.prepare('SELECT source_id,dest_id FROM mappings WHERE shop=? AND source=?').all(job.shop,scan.result.source).map(x=>[x.source_id,x.dest_id]));
-        const plan=createPlan(scan.result,job.data.rules,dest,mappings);
+        const plan=incrementalPlan(createPlan(scan.result,job.data.rules,dest,mappings));
         authorize(job);store.set(job,'complete',plan);
       }else if(job.kind==='import'){
         const preview=store.get(job.shop,job.data.previewId);
-        if(preview?.status!=='complete'||preview.kind!=='preview')throw Error('Preview is not available');
+        if(preview?.status!=='complete'||!['preview','scheduled_preview'].includes(preview.kind))throw Error('Preview is not available');
         const results=await executePlan(api,job.shop,preview.result,{
           authorize:()=>authorize(job),
-          checkpoint:r=>store.set(job,'running',{records:r}),reconcile:true,operationKey:job.id,
+          checkpoint:()=>{},priorSteps:steps.load(job),beginStep:position=>steps.begin(job,position),saveStep:(position,record)=>steps.finish(job,position,record),reconcile:true,operationKey:job.id,
           stage:asset=>stagedImage(api,job.shop,asset,{cacheGet:hash=>db.prepare('SELECT dest_id FROM media_cache WHERE shop=? AND hash=?').get(job.shop,hash)?.dest_id,cacheSet:(hash,id)=>db.prepare('INSERT INTO media_cache VALUES(?,?,?) ON CONFLICT(shop,hash) DO UPDATE SET dest_id=excluded.dest_id').run(job.shop,hash,id)}),
           mapping:(source,id,dest)=>db.prepare('INSERT INTO mappings VALUES(?,?,?,?) ON CONFLICT(shop,source,source_id) DO UPDATE SET dest_id=excluded.dest_id').run(job.shop,source,id,dest)
         });
@@ -57,7 +70,9 @@ async function worker(){
       }
     }catch(e){
       const previous=store.get(job.shop,job.id)?.result;
-      store.set(job,'failed',{...previous,error:String(e.message).slice(0,500)});
+      const partial=job.kind==='import'?steps.load(job).filter(s=>s.record).map(s=>s.record):previous?.records;
+      const stopped=store.state(job.shop,job.id)==='stopping';
+      store.set(job,stopped?'cancelled':'failed',{...previous,...(partial?{records:partial}:{}),error:String(e.message).slice(0,500)});
     }
   }
 }
@@ -80,10 +95,11 @@ function summarize(job,url){
     const products=r.products.filter(p=>[p.title,p.handle,p.vendor,p.productType].some(v=>String(v||'').toLowerCase().includes(query)));
     return {...common,source:r.source,currency:r.currency,warnings:r.warnings,counts:{products:r.products.length,variants:r.products.reduce((a,p)=>a+p.variants.length,0),images:r.products.reduce((a,p)=>a+p.images.length,0),collections:r.collections.length,brands:new Set(r.products.map(p=>p.vendor).filter(Boolean)).size,types:new Set(r.products.map(p=>p.productType).filter(Boolean)).size,assets:r.assets.length,menus:(r.menus||[]).length},products:products.slice((page-1)*50,page*50).map(p=>({id:p.id,title:p.title,handle:p.handle,vendor:p.vendor,productType:p.productType,variants:p.variants.length,images:p.images.length,incomplete:p.incomplete})),totalFiltered:products.length,page,collections:r.collections.map(c=>({id:c.id,title:c.title,handle:c.handle,members:c.members.length})),assets:r.assets,menus:(r.menus||[]).map(m=>({id:m.id,title:m.title,handle:m.handle,items:m.items})),locations:[...new Map(r.products.flatMap(p=>p.variants.flatMap(v=>(v.inventory||[]).map(l=>[l.location,{id:l.location,name:l.name}])))).values()]};
   }
-  if(job.kind==='preview'&&job.status==='complete'){
-    const r=job.result;
-    return {...common,source:r.source,destinationCurrency:r.destinationCurrency,counts:r.operations.reduce((a,o)=>(a[o.kind+':'+o.action]=(a[o.kind+':'+o.action]||0)+1,a),{}),operations:r.operations.map(o=>({kind:o.kind,action:o.action,title:o.title,handle:o.handle,targetId:o.targetId,fields:Object.keys(o.input||{}),changes:o.before?{before:o.before.product,after:Object.fromEntries(Object.entries(o.input||{}).filter(([k])=>Object.hasOwn(o.before.product,k))),variants:o.variantUpdates,stock:o.quantityUpdates}:null,metafields:o.metafields?.length||0,variantUpdates:o.variantUpdates?.length||0,appendImages:o.appendImages?.length||0,members:o.memberIds?.length||0})),conflicts:r.conflicts,warnings:r.warnings};
+  if(['preview','scheduled_preview'].includes(job.kind)&&job.status==='complete'){
+    const r=job.result,page=Math.max(1,Number(url.searchParams.get('page'))||1);
+    return {...common,source:r.source,destinationCurrency:r.destinationCurrency,sourceShop:job.data.sourceShop,page,totalOperations:r.operations.length,counts:r.operations.reduce((a,o)=>(a[o.kind+':'+o.action]=(a[o.kind+':'+o.action]||0)+1,a),{}),operations:r.operations.slice((page-1)*100,page*100).map(o=>({kind:o.kind,action:o.action,title:o.title,handle:o.handle,targetId:o.targetId,fields:Object.keys(o.input||{}),changes:o.before?{before:o.before.product,after:Object.fromEntries(Object.entries(o.input||{}).filter(([k])=>Object.hasOwn(o.before.product,k))),variants:o.variantUpdates,stock:o.quantityUpdates}:null,metafields:o.metafields?.length||0,variantUpdates:o.variantUpdates?.length||0,appendImages:o.appendImages?.length||0,members:o.memberIds?.length||0})),conflicts:r.conflicts,warnings:r.warnings};
   }
+  if(job.kind==='import'&&['running','stopping','interrupted','cancelled'].includes(job.status)){const completed=steps.count(job);return {...common,completed,result:job.status==='running'||job.status==='stopping'?null:job.result,resumable:['interrupted','cancelled'].includes(job.status)};}
   return {...common,result:job.result};
 }
 const server=createServer(async(req,res)=>{
@@ -114,8 +130,10 @@ const server=createServer(async(req,res)=>{
     if(url.pathname==='/api/me'&&method==='GET'){
       const sources=db.prepare('SELECT source FROM links WHERE destination=? ORDER BY source').all(shop).map(r=>r.source);
       const locations=await api.gql(shop,'query Locations{locations(first:100){nodes{id name}}}');
-      return send(res,200,{shop,sources,locations:locations.locations.nodes});
+      const destinations=db.prepare('SELECT destination FROM links WHERE source=? ORDER BY destination').all(shop).map(r=>r.destination);
+      return send(res,200,{shop,sources,destinations,appKey:key,locations:locations.locations.nodes});
     }
+    if(url.pathname==='/api/schedules'&&method==='GET')return send(res,200,{schedules:db.prepare('SELECT id,name,source,interval_minutes,enabled,next_at,last_job FROM schedules WHERE shop=? ORDER BY name').all(shop)});
     if(url.pathname==='/api/jobs'&&method==='GET')return send(res,200,{jobs:store.list(shop)});
     if(url.pathname==='/api/presets'&&method==='GET')return send(res,200,{presets:db.prepare('SELECT name,data FROM presets WHERE shop=? ORDER BY name').all(shop).map(r=>({name:r.name,rules:JSON.parse(r.data)}))});
     const jobMatch=url.pathname.match(/^\/api\/jobs\/([a-f0-9-]{36})$/);
@@ -150,6 +168,7 @@ const server=createServer(async(req,res)=>{
     if(url.pathname==='/api/link/revoke'){
       const other=shopDomain(data.shop);
       db.prepare('DELETE FROM links WHERE (destination=? AND source=?) OR (destination=? AND source=?)').run(shop,other,other,shop);
+      db.prepare('UPDATE schedules SET enabled=0 WHERE (shop=? AND source=?) OR (shop=? AND source=?)').run(shop,other,other,shop);
       return send(res,200,{ok:true});
     }
     if(url.pathname==='/api/presets'){
@@ -163,11 +182,11 @@ const server=createServer(async(req,res)=>{
       let input;
       if(data.sourceShop){const sourceShop=shopDomain(data.sourceShop);if(!linked(shop,sourceShop))throw Error('Source shop has not authorized this destination');input={sourceShop,metafields:data.metafields===true,media:data.media===true}}
       else input={url:publicUrl(String(data.url||'')).href,media:data.media===true};
-      if(db.prepare("SELECT count(*) AS n FROM jobs WHERE shop=? AND status IN ('queued','running')").get(shop).n>=3)throw Error('Too many active jobs');
+      assertQuota(db,shop);
       return send(res,202,{id:store.create(shop,'scan',input)});
     }
     if(url.pathname==='/api/preview'){
-      if(db.prepare("SELECT count(*) AS n FROM jobs WHERE shop=? AND status IN ('queued','running')").get(shop).n>=3)throw Error('Too many active jobs');
+      assertQuota(db,shop);
       const scan=store.get(shop,data.scanId);
       if(scan?.kind!=='scan'||scan.status!=='complete')throw Error('Complete a scan first');
       if(data.rules?.fields?.includes('metafields')&&!scan.data.metafields)throw Error('Rescan an authorized source with portable metafields enabled');
@@ -175,10 +194,10 @@ const server=createServer(async(req,res)=>{
       return send(res,202,{id:store.create(shop,'preview',{scanId:scan.id,sourceShop:scan.data.sourceShop,rules:data.rules})});
     }
     if(url.pathname==='/api/import'){
-      if(db.prepare("SELECT count(*) AS n FROM jobs WHERE shop=? AND status IN ('queued','running')").get(shop).n>=3)throw Error('Too many active jobs');
+      assertQuota(db,shop);
       if(data.confirm!==true)throw Error('Explicit import confirmation required');
       const preview=store.get(shop,data.previewId);
-      if(preview?.kind!=='preview'||preview.status!=='complete'||Date.now()-preview.updated>3600000)throw Error('Generate a fresh preview first');
+      if(!['preview','scheduled_preview'].includes(preview?.kind)||preview.status!=='complete'||Date.now()-preview.updated>3600000)throw Error('Generate a fresh preview first');
       if(preview.data.sourceShop&&!linked(shop,preview.data.sourceShop))throw Error('Source authorization revoked');
       const previous=db.prepare("SELECT id FROM jobs WHERE shop=? AND kind='import' AND json_extract(data,'$.previewId')=?").get(shop,preview.id);
       if(previous)return send(res,200,{id:previous.id});
@@ -191,8 +210,32 @@ const server=createServer(async(req,res)=>{
       const allowed=new Set((original.result?.records||[]).filter(r=>r.rollback).map(r=>r.id));
       const ids=Array.isArray(data.recordIds)?[...new Set(data.recordIds)]:[];
       if(!ids.length||ids.some(id=>!allowed.has(id)))throw Error('Select records with supported rollback snapshots');
-      if(db.prepare("SELECT count(*) AS n FROM jobs WHERE shop=? AND status IN ('queued','running')").get(shop).n>=3)throw Error('Too many active jobs');
+      assertQuota(db,shop);
       return send(res,202,{id:store.create(shop,'rollback',{importId:original.id,recordIds:ids})});
+    }
+    if(url.pathname==='/api/resume'){
+      if(data.confirm!==true)throw Error('Confirm continuation without retrying uncertain records');
+      assertQuota(db,shop);const job=store.get(shop,data.id);
+      if(job?.data.sourceShop&&!linked(shop,job.data.sourceShop))throw Error('Source authorization revoked');
+      if(!job||!store.resume(shop,job.id))throw Error('Only stopped or interrupted imports can be continued');
+      return send(res,202,{id:job.id});
+    }
+    if(url.pathname==='/api/schedules/create'){
+      const preview=store.get(shop,data.previewId);
+      if(!['preview','scheduled_preview'].includes(preview?.kind)||preview.status!=='complete'||!preview.data.sourceShop||!linked(shop,preview.data.sourceShop))throw Error('An authorized source preview is required');
+      const rules={...preview.result.rules,mode:'merge',assets:[],menus:[],imageMode:'preserve',automatedCollections:false};
+      return send(res,201,{id:createSchedule(db,shop,preview.data.sourceShop,rules,data)});
+    }
+    if(url.pathname==='/api/schedules/state'){
+      const enabled=data.enabled===true;
+      const row=db.prepare('SELECT source FROM schedules WHERE id=? AND shop=?').get(data.id,shop);
+      if(!row||enabled&&!linked(shop,row.source))throw Error('Schedule unavailable or source authorization revoked');
+      db.prepare('UPDATE schedules SET enabled=?,next_at=? WHERE id=? AND shop=?').run(enabled?1:0,Date.now()+60000,data.id,shop);return send(res,200,{ok:true});
+    }
+    if(url.pathname==='/api/schedules/run'){
+      assertQuota(db,shop);const row=db.prepare('SELECT source FROM schedules WHERE id=? AND shop=? AND enabled=1').get(data.id,shop);
+      if(!row||!linked(shop,row.source))throw Error('Enable an authorized schedule first');
+      db.prepare('UPDATE schedules SET next_at=? WHERE id=? AND shop=?').run(Date.now(),data.id,shop);scheduleNext(db,store);return send(res,200,{ok:true});
     }
     if(url.pathname==='/api/cancel')return send(res,200,{cancelled:store.cancel(shop,data.id)});
     return send(res,404,{error:'Not found'});
