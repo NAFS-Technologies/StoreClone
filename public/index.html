@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="shopify-api-key" content="__SHOPIFY_API_KEY__">
+<title>StoreClone · NAFS Technologies</title>
+<script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="top"><div class="mark">S</div><div><strong>StoreClone</strong><small>NAFS Technologies</small></div><span id="shop" class="shop"></span></header>
+<main>
+<div class="intro"><div><p class="eyebrow">CATALOG MIGRATION</p><h1>Import a Shopify store</h1><p class="muted">Discover the source, select what to copy, and review every change before importing.</p></div><button id="history" class="secondary">Import history</button></div>
+<div id="notice" role="status" aria-live="polite"></div>
+<nav class="steps" aria-label="Import steps"><span id="step1" class="current">1 · Source</span><span id="step2">2 · Select &amp; map</span><span id="step3">3 · Review</span><span id="step4">4 · Results</span></nav>
+<section class="panel" id="source-panel">
+<h2>Choose a source</h2><p class="muted">Only import content you are authorized to reuse. Public storefronts do not expose exact stock or private inventory data.</p>
+<form id="scan-form">
+<label for="source">Public Shopify URL</label><div class="line"><input type="url" id="source" placeholder="https://example.myshopify.com" autocomplete="off"><button type="submit">Scan store</button></div>
+<label class="check"><input type="checkbox" id="media"> Discover homepage images and slider/banner candidates</label>
+<label for="source-shop">Or import from an authorized store</label><select id="source-shop"><option value="">Public URL mode</option></select>
+</form>
+<details><summary>Connect or revoke a source store</summary><p>Open StoreClone inside the source store, enter the destination's myshopify.com domain, and generate a one-time pairing code. Redeem it in the destination store.</p>
+<div class="line"><input id="link-destination" placeholder="destination.myshopify.com" aria-label="Destination shop"><button id="generate" class="secondary">Generate code</button></div><output id="pair-code"></output>
+<div class="line"><input id="link-code" placeholder="One-time code" aria-label="Pairing code"><button id="claim" class="secondary">Connect source</button></div>
+<div class="line"><input id="revoke-shop" placeholder="other.myshopify.com" aria-label="Shop to revoke"><button id="revoke" class="secondary">Revoke connection</button></div>
+</details>
+</section>
+<section id="wait-panel" class="panel" hidden><h2 id="wait-title">Working on your request</h2><p id="wait-detail" class="muted"></p><progress></progress><button id="cancel" class="secondary">Cancel queued job</button></section>
+<section id="selection-panel" hidden>
+<div id="stats" class="stats"></div>
+<div class="panel"><h2>Products</h2><div class="line"><input type="search" id="search" placeholder="Search titles, vendors or product types" aria-label="Search products"><button id="select-all" class="secondary">Select all products</button><button id="clear" class="secondary">Clear</button></div><p id="selection-count" class="muted"></p><div class="table-wrap"><table><thead><tr><th>Select</th><th>Product</th><th>Vendor</th><th>Type</th><th>Variants</th><th>Images</th></tr></thead><tbody id="products"></tbody></table></div><div class="line"><button id="prev" class="secondary">Previous</button><span id="page"></span><button id="next" class="secondary">Next</button></div></div>
+<div class="panel"><h2>Collections &amp; storefront media</h2><label class="check"><input id="all-collections" type="checkbox" checked> Import selected collections and memberships</label><div id="collections" class="choices"></div><label class="check"><input id="all-assets" type="checkbox"> Select homepage media (Shopify Files only)</label><div id="assets" class="choices"></div></div>
+<form id="rules-form" class="panel">
+<h2>Destination &amp; field overrides</h2><p>Destination: <strong id="destination"></strong>. New products are created as drafts; existing status is preserved.</p>
+<div id="fields" class="field-grid"></div>
+<label for="mode">Existing product behavior</label><select id="mode"><option value="skip">Skip existing products</option><option value="merge">Update selected fields and merge tags</option><option value="overwrite">Replace selected scalar fields and tags</option><option value="duplicate">Create separate draft copy</option></select>
+<label class="check"><input id="title-field" type="checkbox"> Update existing titles</label>
+<div class="field-grid"><div><label for="price">Price adjustment (%)</label><input type="number" id="price" value="0" min="-100" max="10000" step="0.01"></div><div><label for="sku">SKU prefix</label><input id="sku" maxlength="50" placeholder="Optional"></div></div>
+<details><summary>Advanced mappings</summary><p class="muted">Use JSON objects: source value → destination value. Empty collection mapping skips that collection. Use taxonomy and location GIDs for category and inventory mapping.</p>
+<div id="mappings"></div><h3>Available destination locations</h3><pre id="locations"></pre><h3>Source inventory locations</h3><pre id="source-locations"></pre></details>
+<div class="line"><input id="preset-name" placeholder="Preset name" aria-label="Preset name"><button id="save-preset" type="button" class="secondary">Save preset</button><select id="presets" aria-label="Load preset"><option value="">Load preset</option></select></div>
+<label class="check"><input type="checkbox" id="rights" required> I have permission to reuse the selected products and media.</label>
+<label class="check"><input type="checkbox" id="currency"> I have verified source and destination currency and price adjustments.</label>
+<button type="submit">Build import preview</button></form>
+</section>
+<section id="preview-panel" class="panel" hidden><h2>Review the proposed changes</h2><div id="preview-counts" class="stats"></div><div id="warnings"></div><div class="table-wrap"><table><thead><tr><th>Action</th><th>Record</th><th>Fields / membership</th></tr></thead><tbody id="operations"></tbody></table></div><div class="line"><button id="back" class="secondary">Back to configuration</button><button id="review-confirm">Confirm import</button></div></section>
+<dialog id="confirm-dialog"><h2>Confirm import</h2><p>Only the reviewed selection will be submitted. New products are drafts. Existing selected fields may change. No full rollback is available in this release.</p><div class="line"><button id="dismiss" class="secondary">Cancel</button><button id="execute">Start import</button></div></dialog>
+<section id="result-panel" class="panel" hidden><h2>Import results</h2><p id="result-summary"></p><div class="line"><button id="download" class="secondary">Download JSON report</button><button id="restart">Start another import</button></div><div class="table-wrap"><table><thead><tr><th>Status</th><th>Record</th><th>Details</th></tr></thead><tbody id="results"></tbody></table></div></section>
+<section id="history-panel" class="panel" hidden><h2>Import history</h2><div class="table-wrap"><table><thead><tr><th>Job</th><th>Status</th><th>Date</th><th></th></tr></thead><tbody id="history-rows"></tbody></table></div><button id="close-history" class="secondary">Back to import</button></section>
+<footer>StoreClone · Draft-first catalog migration · NAFS Technologies</footer>
+</main>
+</body>
+</html>

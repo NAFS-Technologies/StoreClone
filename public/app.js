@@ -1,0 +1,96 @@
+const $=id=>document.getElementById(id);
+let me,scanId,previewId,scan,report,selectedAll=true,selected=new Set(),excluded=new Set(),page=1,activeJob=null,runToken=0,presets=[];
+const fieldNames={description:'Description',vendor:'Brand / vendor',type:'Product type',tags:'Tags',category:'Shopify taxonomy (when known or mapped)',seo:'SEO (when known)',variants:'Variants, prices, SKU and barcode',images:'Product and collection images',inventory:'Exact stock (new products, authorized source)',cost:'Cost (new products, authorized source)'};
+const maps=['vendorMap','typeMap','categoryMap','collectionMap','locationMap'];
+const panels=['source-panel','selection-panel','preview-panel','result-panel','wait-panel','history-panel'];
+function element(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=String(text);if(cls)e.className=cls;return e}
+function show(id,step){for(const p of panels)$(p).hidden=p!==id;for(let i=1;i<=4;i++)$('step'+i).classList.toggle('current',i===step);window.scrollTo({top:0,behavior:'instant'})}
+function notice(text,error=false){$('notice').textContent=text;$('notice').classList.toggle('error',error)}
+async function request(path,data){
+  if(!window.shopify?.idToken)throw Error('Open StoreClone inside Shopify Admin.');
+  const token=await window.shopify.idToken();
+  const res=await fetch('/api/'+path,{method:data===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});
+  const result=await res.json();if(!res.ok)throw Error(result.error||'Request failed');return result;
+}
+function action(id,fn){$(id).addEventListener('click',async e=>{e.preventDefault();try{notice('');$(id).disabled=true;await fn()}catch(err){notice(err.message,true)}finally{$(id).disabled=false}})}
+function form(id,fn){$(id).addEventListener('submit',async e=>{e.preventDefault();const btn=$(id).querySelector('button[type=submit]');try{btn.disabled=true;notice('');await fn()}catch(err){notice(err.message,true)}finally{btn.disabled=false}})}
+function checkbox(id,label,checked=false){const l=element('label',null,'check'),i=element('input');i.type='checkbox';i.id=id;i.checked=checked;l.append(i,document.createTextNode(label));return l}
+function stats(target,counts){$(target).replaceChildren(...Object.entries(counts).map(([k,v])=>{const d=element('div',null,'stat');d.append(element('strong',v.toLocaleString()),element('span',k.replace(':',' · ')));return d}))}
+function table(target,rows){$(target).replaceChildren(...rows.map(row=>{const tr=element('tr');for(const val of row){const td=element('td');if(val instanceof Node)td.append(val);else td.textContent=String(val??'');tr.append(td)}return tr}))}
+async function refreshMe(){me=await request('me');$('shop').textContent=me.shop;$('destination').textContent=me.shop;$('source-shop').replaceChildren(new Option('Public URL mode',''),...me.sources.map(s=>new Option(s,s)));$('locations').textContent=JSON.stringify(me.locations,null,2)}
+async function loadPresets(){presets=(await request('presets')).presets;$('presets').replaceChildren(new Option('Load preset',''),...presets.map(p=>new Option(p.name,p.name)))}
+async function poll(id,step,onDone){
+  const current=++runToken;activeJob=id;show('wait-panel',step);
+  while(current===runToken){
+    const job=await request('jobs/'+id);$('wait-title').textContent=job.kind==='scan'?'Discovering source catalog':job.kind==='preview'?'Preparing conflict-safe preview':'Submitting approved changes';
+    $('wait-detail').textContent=job.status+(job.result?.records?' · '+job.result.records.length+' processed':'');
+    $('cancel').disabled=job.status!=='queued';
+    if(!['queued','running'].includes(job.status)){activeJob=null;await onDone(job);return}
+    await new Promise(r=>setTimeout(r,1500));
+  }
+}
+function requireComplete(j){if(j.status!=='complete'){show('source-panel',1);throw Error(j.result?.error||'Job ended: '+j.status)}}
+function chooseList(target,items,allId,asset=false){
+  const all=$(allId);$(target).replaceChildren(...items.map((x,i)=>{const l=checkbox(target+'-'+i,x.title||x.alt||x.url,all.checked);const input=l.querySelector('input');input.dataset.record=x.id;
+    if(asset){const img=element('img');img.src=x.url;img.alt='';img.loading='lazy';l.classList.add('asset');l.insertBefore(img,l.lastChild)}else l.append(element('small',' · '+x.members+' products'));
+    return l}));
+  all.onchange=()=>$(target).querySelectorAll('input').forEach(c=>c.checked=all.checked);
+}
+async function renderScan(){
+  scan=await request('jobs/'+scanId+'?page='+page+'&q='+encodeURIComponent($('search').value));
+  stats('stats',scan.counts);$('page').textContent='Page '+scan.page+' of '+Math.max(1,Math.ceil(scan.totalFiltered/50));
+  $('prev').disabled=page===1;$('next').disabled=page*50>=scan.totalFiltered;
+  table('products',scan.products.map(p=>{const input=element('input');input.type='checkbox';input.checked=selectedAll?!excluded.has(p.id):selected.has(p.id);input.disabled=p.incomplete;input.setAttribute('aria-label','Select '+p.title);
+    input.onchange=()=>{if(selectedAll){if(input.checked)excluded.delete(p.id);else excluded.add(p.id)}else{if(input.checked)selected.add(p.id);else selected.delete(p.id)};selectionCount()};
+    const title=element('div',p.title);title.append(element('small',p.handle+(p.incomplete?' · incomplete':'')));return [input,title,p.vendor,p.productType,p.variants,p.images]}));
+  selectionCount();
+}
+function selectionCount(){$('selection-count').textContent=selectedAll?(scan.counts.products-excluded.size)+' selected (all minus exclusions)':selected.size+' selected'}
+async function startSelection(job){
+  requireComplete(job);scanId=job.id;selectedAll=true;selected.clear();excluded.clear();page=1;$('search').value='';show('selection-panel',2);
+  await renderScan();chooseList('collections',scan.collections,'all-collections');chooseList('assets',scan.assets,'all-assets',true);
+  $('source-locations').textContent=JSON.stringify(scan.locations,null,2);
+  notice(scan.warnings.slice(0,3).join(' '));
+}
+function selectedList(target){return [...$(target).querySelectorAll('input:checked')].map(c=>c.dataset.record)}
+function rules(){
+  const output={fields:Object.keys(fieldNames).filter(k=>$('f-'+k).checked),mode:$('mode').value,pricePct:Number($('price').value),skuPrefix:$('sku').value,title:$('title-field').checked,rights:$('rights').checked,currencyConfirmed:$('currency').checked,products:selectedAll?'all':[...selected],excludedProducts:[...excluded],collections:selectedList('collections'),assets:selectedList('assets')};
+  for(const k of maps)output[k]=JSON.parse($('map-'+k).value||'{}');
+  return output;
+}
+async function renderPreview(job){requireComplete(job);previewId=job.id;show('preview-panel',3);stats('preview-counts',job.counts);
+  $('warnings').replaceChildren(...[...job.conflicts.map(x=>x.title+': '+x.reason),...job.warnings].slice(0,100).map(x=>element('p',x,'warning')));
+  table('operations',job.operations.map(o=>[o.kind+' · '+o.action,o.title,[...o.fields,o.variantUpdates?o.variantUpdates+' variant updates':'',o.members?o.members+' memberships':''].filter(Boolean).join(', ')]));
+  notice('Destination: '+me.shop+' · Currency: '+job.destinationCurrency+' · '+job.conflicts.length+' conflicts excluded. Review the fields and counts before confirming.');
+}
+function renderResult(job){
+  report=job;show('result-panel',4);const records=job.result?.records||[];
+  $('result-summary').textContent=job.status+' · '+records.filter(r=>r.status==='submitted').length+' submitted · '+records.filter(r=>r.status==='review_required').length+' require review. Submitted media may still be processing in Shopify.';
+  table('results',records.map(r=>[r.status,r.title,r.error||r.id||'']));
+  if(job.result?.error)notice(job.result.error,true);
+}
+for(const [k,v] of Object.entries(fieldNames))$('fields').append(checkbox('f-'+k,v,!['inventory','cost'].includes(k)));
+for(const k of maps){const l=element('label',k.replace('Map',' mapping'));l.htmlFor='map-'+k;const t=element('textarea');t.id='map-'+k;t.value='{}';$('mappings').append(l,t)}
+form('scan-form',async()=>{const r=await request('scan',{url:$('source').value,sourceShop:$('source-shop').value||undefined,media:$('media').checked});await poll(r.id,1,startSelection)});
+form('rules-form',async()=>{
+  const config=rules();
+  const r=await request('preview',{scanId,rules:config});await poll(r.id,3,renderPreview);
+});
+action('select-all',async()=>{selectedAll=true;excluded.clear();selected.clear();await renderScan()});
+action('clear',async()=>{selectedAll=false;selected.clear();excluded.clear();await renderScan()});
+action('prev',async()=>{page=Math.max(1,page-1);await renderScan()});action('next',async()=>{page++;await renderScan()});
+let timer;$('search').addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(()=>{page=1;renderScan().catch(e=>notice(e.message,true))},300)});
+action('generate',async()=>{const r=await request('link/create',{destination:$('link-destination').value.trim()});$('pair-code').textContent=r.code+' (valid for 10 minutes)'});
+action('claim',async()=>{const r=await request('link/claim',{code:$('link-code').value.trim()});await refreshMe();notice('Connected '+r.source)});
+action('revoke',async()=>{await request('link/revoke',{shop:$('revoke-shop').value.trim()});await refreshMe();notice('Connection revoked')});
+action('save-preset',async()=>{await request('presets',{name:$('preset-name').value,rules:rules()});await loadPresets();notice('Preset saved')});
+$('presets').addEventListener('change',()=>{const p=presets.find(p=>p.name===$('presets').value);if(!p)return;const r=p.rules;for(const k of Object.keys(fieldNames))$('f-'+k).checked=r.fields?.includes(k);$('mode').value=r.mode;$('price').value=r.pricePct;$('sku').value=r.skuPrefix||'';$('title-field').checked=!!r.title;for(const k of maps)$('map-'+k).value=JSON.stringify(r[k]||{},null,2);$('rights').checked=false;$('currency').checked=false;notice('Rules loaded; current record selection preserved.')});
+action('back',async()=>show('selection-panel',2));action('review-confirm',async()=>$('confirm-dialog').showModal());
+action('dismiss',async()=>$('confirm-dialog').close());
+action('execute',async()=>{$('confirm-dialog').close();const r=await request('import',{previewId,confirm:true});await poll(r.id,4,renderResult)});
+action('cancel',async()=>{if(activeJob){const r=await request('cancel',{id:activeJob});notice(r.cancelled?'Queued job cancelled':'Job already running; inspect results before retrying')}});
+action('download',async()=>{if(!report)return;const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));const a=element('a');a.href=url;a.download='storeclone-'+report.id+'.json';a.click();URL.revokeObjectURL(url)});
+action('restart',async()=>{runToken++;show('source-panel',1)});
+action('history',async()=>{runToken++;show('history-panel',4);const r=await request('jobs');table('history-rows',r.jobs.map(j=>{const b=element('button','Open','secondary');b.onclick=async()=>{try{await poll(j.id,j.kind==='scan'?2:j.kind==='preview'?3:4,j.kind==='scan'?startSelection:j.kind==='preview'?renderPreview:renderResult)}catch(e){notice(e.message,true)}};return [j.kind,j.status,new Date(j.updated).toLocaleString(),b]}))});
+action('close-history',async()=>show('source-panel',1));
+Promise.all([refreshMe(),loadPresets()]).catch(e=>notice(e.message,true));

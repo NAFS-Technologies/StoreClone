@@ -1,0 +1,19 @@
+{
+  "name": "nafs-storeclone",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test",
+    "check": "node --check src/server.mjs && node --check public/app.js && node --test"
+  },
+  "dependencies": {
+    "cheerio": "1.1.2",
+    "ipaddr.js": "2.2.0",
+    "sanitize-html": "2.17.0"
+  }
+}

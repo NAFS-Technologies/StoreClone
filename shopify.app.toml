@@ -1,0 +1,21 @@
+client_id = "REPLACE_WITH_SHOPIFY_CLIENT_ID"
+name = "StoreClone"
+application_url = "https://your-app.example.com"
+embedded = true
+
+[access_scopes]
+scopes = "read_products,write_products,read_inventory,write_inventory,read_locations,read_files,write_files"
+
+[auth]
+redirect_urls = ["https://your-app.example.com/"]
+
+[webhooks]
+api_version = "2026-10"
+
+[[webhooks.subscriptions]]
+topics = ["app/uninstalled"]
+uri = "/webhooks"
+
+[[webhooks.subscriptions]]
+compliance_topics = ["customers/data_request", "customers/redact", "shop/redact"]
+uri = "/webhooks"
