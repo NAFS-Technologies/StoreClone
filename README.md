@@ -33,3 +33,7 @@ The initial backend intentionally uses Node.js, SQLite and a single-process queu
 ## Tests
 
 `npm test` runs local unit/integration tests with mocked Shopify and source responses. `npm run check` also checks the application entry points. GitHub Actions installs dependencies and runs these checks. Mock tests do not replace live Shopify sandbox validation. Use a fresh development store for the first end-to-end import, and take a backup before any production migration.
+
+## Storefront content iteration
+
+Optional discovery now includes responsive desktop/mobile candidates, slide grouping, headings and CTAs plus public/authorized navigation. Supported raster images are downloaded with DNS-pinned SSRF checks, staged through Shopify, deduplicated by tenant-scoped content hash, and checked for processing readiness. Existing product images may be appended while retaining existing file IDs; replacement is still intentionally unavailable. Navigation is recreated only as new `storeclone-*` menus and only mapped source product/collection or home/catalog destinations are retained. Export a content package and apply it using the slider block in an unpublished theme. No theme file is overwritten. Additional scope: `read_online_store_navigation`, `write_online_store_navigation`. Live testing is still required; unsupported image formats and asynchronous processing failures are reported.

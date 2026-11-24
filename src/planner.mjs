@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import sanitize from 'sanitize-html';
+import {safeMenuHandle} from './media.mjs';
 import {VARIANT_FIELDS,planMetafields,quantityUpdates,snapshotFields,variantSnapshot,collectionSources} from './fidelity.mjs';
 const FIELDS=['description','vendor','type','tags','category','seo','variants','images','inventory','cost','metafields'];
 const text=(x,n=255)=>String(x??'').slice(0,n);
@@ -21,7 +22,7 @@ export function normalizeRules(raw){
   if(variantFields.some(f=>!VARIANT_FIELDS.includes(f)))throw Error('Unknown variant field');
   const fxRate=Number(raw.fxRate??1);if(!Number.isFinite(fxRate)||fxRate<=0||fxRate>1000000)throw Error('Invalid currency conversion rate');
   const selection=v=>v==='all'?'all':Array.isArray(v)?[...new Set(v.map(String))]:[];
-  return {fields,mode,pricePct,variantFields,fxRate,automatedCollections:raw.automatedCollections===true,products:selection(raw.products),excludedProducts:selection(Array.isArray(raw.excludedProducts)?raw.excludedProducts:[]),collections:selection(raw.collections),assets:selection(raw.assets),vendorMap:dict(raw.vendorMap),typeMap:dict(raw.typeMap),collectionMap:dict(raw.collectionMap),locationMap:dict(raw.locationMap),categoryMap:dict(raw.categoryMap),skuPrefix:text(raw.skuPrefix,50),rights:raw.rights===true,currencyConfirmed:raw.currencyConfirmed===true,title:raw.title===true};
+  return {fields,mode,pricePct,variantFields,fxRate,automatedCollections:raw.automatedCollections===true,products:selection(raw.products),excludedProducts:selection(Array.isArray(raw.excludedProducts)?raw.excludedProducts:[]),collections:selection(raw.collections),assets:selection(raw.assets),menus:selection(raw.menus),imageMode:raw.imageMode==='append'?'append':'preserve',vendorMap:dict(raw.vendorMap),typeMap:dict(raw.typeMap),collectionMap:dict(raw.collectionMap),locationMap:dict(raw.locationMap),categoryMap:dict(raw.categoryMap),skuPrefix:text(raw.skuPrefix,50),rights:raw.rights===true,currencyConfirmed:raw.currencyConfirmed===true,title:raw.title===true};
 }
 const has=(selection,id)=>selection==='all'||selection.includes(id);
 const price=(v,pct,fx=1)=>{if(v==null||v==='')return undefined;const n=Number(v)*fx*(1+pct/100);if(!Number.isFinite(n)||n<0||n>999999999)throw Error('Invalid adjusted price');return n.toFixed(2)};
@@ -48,7 +49,7 @@ export function createPlan(scan,raw,destination,mappings={}){
     if(!mapped&&rules.mode!=='duplicate'&&candidates.size>1){conflicts.push({title:p.title,reason:'Ambiguous SKU, barcode or handle match'});continue}
     const target=mapped||(candidates.size===1?existingById.get([...candidates][0]):undefined);
     if(mapped&&[...candidates].some(id=>id!==mapped.id)&&rules.mode!=='duplicate'){conflicts.push({title:p.title,reason:'Prior source mapping conflicts with a different destination match'});continue}
-    if(target&&rules.mode==='skip'){operations.push({kind:'product',action:'skip',sourceId:p.id,title:p.title,targetId:target.id});eligible.add(p.id);continue}
+    if(target&&rules.mode==='skip'){operations.push({kind:'product',action:'skip',sourceId:p.id,title:p.title,targetId:target.id,handle:target.handle});eligible.add(p.id);continue}
     const isNew=!target||rules.mode==='duplicate';
     if(!isNew&&(matched.has(target.id)||target.incomplete)){conflicts.push({title:p.title,reason:'Destination match duplicated or incomplete'});continue}
     if(!isNew)matched.add(target.id);
@@ -71,7 +72,9 @@ export function createPlan(scan,raw,destination,mappings={}){
     }
     if(f.has('seo')&&p.seo)input.seo={title:text(p.seo.title,70),description:text(p.seo.description,320)};
     if(isNew&&f.has('images')&&p.images.length){if(p.images.length>250){conflicts.push({title:p.title,reason:'More than 250 images; split media import'});continue}input.files=p.images.map(i=>({originalSource:i.url,alt:text(i.alt),contentType:'IMAGE'}));}
-    if(!isNew&&f.has('images')&&p.images.length)warnings.push('Existing product images preserved: '+p.handle);
+    const appendImages=!isNew&&f.has('images')&&p.images.length&&rules.imageMode==='append'?p.images.map(i=>({originalSource:i.url,alt:text(i.alt),contentType:'IMAGE'})):[];
+    if(!isNew&&f.has('images')&&p.images.length&&!appendImages.length)warnings.push('Existing product images preserved: '+p.handle);
+    if(appendImages.length>250){conflicts.push({title:p.title,reason:'Too many images for a single append operation'});continue;}
     if(isNew&&!f.has('variants'))warnings.push('Draft will use Shopify default variant; no source prices or inventory imported: '+p.handle);
     if(f.has('variants')&&isNew&&p.variants.length){
       if(p.options.length>3||p.variants.length>250){conflicts.push({title:p.title,reason:'Variant or option count exceeds safe per-product limit'});continue}
@@ -118,7 +121,7 @@ export function createPlan(scan,raw,destination,mappings={}){
     }
     const metafields=f.has('metafields')?planMetafields(p.metafields,isNew?[]:target.metafields,rules.mode,warnings,p.handle):[];
     const before=isNew?null:{product:snapshotFields(target,input),variants:variantUpdates.map(v=>variantSnapshot(target.variants.find(x=>x.id===v.id),v)),quantities:inventoryUpdates.map(q=>({...q,quantity:q.changeFromQuantity,changeFromQuantity:q.quantity}))};
-    operations.push({kind:'product',action:isNew?'create':'update',sourceId:p.id,title:p.title,handle:productHandle,targetId:isNew?null:target.id,expected:isNew?null:target.updatedAt,input,variantUpdates,quantityUpdates:inventoryUpdates,metafields,variantMetadata,before});
+    operations.push({kind:'product',action:isNew?'create':'update',sourceId:p.id,title:p.title,handle:productHandle,targetId:isNew?null:target.id,expected:isNew?null:target.updatedAt,input,appendImages,variantUpdates,quantityUpdates:inventoryUpdates,metafields,variantMetadata,before});
     eligible.add(p.id);
   }
   const byCollection=new Map(destination.collections.map(c=>[c.handle,c]));
@@ -142,7 +145,10 @@ export function createPlan(scan,raw,destination,mappings={}){
     if(rules.fields.includes('images')&&c.image)input.image={src:c.image.url,altText:text(c.image.alt)};
     operations.push({kind:'collection',action:target?'merge':'create',sourceId:c.id,title:c.title,handle:h,targetId:target?.id,memberIds:automated?[]:memberIds,input,automated:!!automated,metafields:rules.fields.includes('metafields')?planMetafields(c.metafields,target?.metafields,rules.mode,warnings,c.handle):[]});
   }
-  for(const a of scan.assets.filter(a=>has(rules.assets,a.id)))operations.push({kind:'asset',action:'create',title:a.alt||a.url,sourceId:a.id,assetMetadata:{kind:a.kind,heading:text(a.heading,200),link:text(a.link,1000)},input:{originalSource:a.url,alt:text(a.alt),contentType:'IMAGE'}});
+  for(const a of scan.assets.filter(a=>has(rules.assets,a.id)))operations.push({kind:'asset',action:'create',title:a.alt||a.url,sourceId:a.id,assetMetadata:{kind:a.kind,group:a.group,device:a.device,heading:text(a.heading,200),cta:text(a.cta,100),link:text(a.link,1000)},input:{originalSource:a.url,alt:text(a.alt),contentType:'IMAGE'}});
+  const sourceHandles=Object.fromEntries([...scan.products.map(p=>['products:'+p.handle,p.id]),...scan.collections.map(c=>['collections:'+c.handle,c.id])]);
+  const existingMenuHandles=new Set((destination.menus||[]).map(m=>m.handle));
+  for(const menu of (scan.menus||[]).filter(m=>has(rules.menus,m.id))){const menuHandle=safeMenuHandle(menu.handle);if(existingMenuHandles.has(menuHandle)){conflicts.push({title:menu.title,reason:'Imported menu handle already exists; existing menus are never overwritten'});continue}existingMenuHandles.add(menuHandle);operations.push({kind:'menu',action:'create',sourceId:menu.id,title:menu.title,handle:menuHandle,items:menu.items,input:{title:menu.title,handle:menuHandle}});}
   if(operations.length===0)throw Error('No eligible records selected');
-  return {source:scan.source,rules,operations,conflicts,warnings:[...new Set(warnings)],destinationCurrency:destination.currency};
+  return {source:scan.source,publicOrigin:scan.publicOrigin||scan.source,sourceHandles,rules,operations,conflicts,warnings:[...new Set(warnings)],destinationCurrency:destination.currency};
 }

@@ -33,7 +33,7 @@ async function poll(id,step,onDone){
 function requireComplete(j){if(j.status!=='complete'){show('source-panel',1);throw Error(j.result?.error||'Job ended: '+j.status)}}
 function chooseList(target,items,allId,asset=false){
   const all=$(allId);$(target).replaceChildren(...items.map((x,i)=>{const l=checkbox(target+'-'+i,x.title||x.alt||x.url,all.checked);const input=l.querySelector('input');input.dataset.record=x.id;
-    if(asset){const img=element('img');img.src=x.url;img.alt='';img.loading='lazy';l.classList.add('asset');l.insertBefore(img,l.lastChild)}else l.append(element('small',' · '+x.members+' products'));
+    if(asset){l.classList.add('asset');let host='';try{host=new URL(x.url).hostname}catch{}if(host==='cdn.shopify.com'||host.endsWith('.myshopify.com')){const img=element('img');img.src=x.url;img.alt='';img.loading='lazy';l.insertBefore(img,l.lastChild)}l.append(element('small',[x.group,x.device,x.heading,x.cta,x.link].filter(Boolean).join(' · ')));}else l.append(element('small',x.members!=null?' · '+x.members+' products':' · '+(x.items?.length||0)+' top-level links'));
     return l}));
   all.onchange=()=>$(target).querySelectorAll('input').forEach(c=>c.checked=all.checked);
 }
@@ -49,24 +49,25 @@ async function renderScan(){
 function selectionCount(){$('selection-count').textContent=selectedAll?(scan.counts.products-excluded.size)+' selected (all minus exclusions)':selected.size+' selected'}
 async function startSelection(job){
   requireComplete(job);scanId=job.id;selectedAll=true;selected.clear();excluded.clear();page=1;$('search').value='';show('selection-panel',2);
-  await renderScan();chooseList('collections',scan.collections,'all-collections');chooseList('assets',scan.assets,'all-assets',true);
+  await renderScan();chooseList('collections',scan.collections,'all-collections');chooseList('assets',scan.assets,'all-assets',true);chooseList('menus',scan.menus||[],'all-menus');
   $('source-locations').textContent=JSON.stringify(scan.locations,null,2);
   notice(scan.warnings.slice(0,4).join(' '));
 }
 function selectedList(target){return [...$(target).querySelectorAll('input:checked')].map(c=>c.dataset.record)}
 function rules(){
-  const output={fields:Object.keys(fieldNames).filter(k=>$('f-'+k).checked),mode:$('mode').value,pricePct:Number($('price').value),fxRate:Number($('fx').value),variantFields:Object.keys(variantNames).filter(k=>$('vf-'+k).checked),automatedCollections:$('automated-collections').checked,skuPrefix:$('sku').value,title:$('title-field').checked,rights:$('rights').checked,currencyConfirmed:$('currency').checked,products:selectedAll?'all':[...selected],excludedProducts:[...excluded],collections:selectedList('collections'),assets:selectedList('assets')};
+  const output={fields:Object.keys(fieldNames).filter(k=>$('f-'+k).checked),mode:$('mode').value,pricePct:Number($('price').value),fxRate:Number($('fx').value),variantFields:Object.keys(variantNames).filter(k=>$('vf-'+k).checked),automatedCollections:$('automated-collections').checked,skuPrefix:$('sku').value,title:$('title-field').checked,rights:$('rights').checked,currencyConfirmed:$('currency').checked,products:selectedAll?'all':[...selected],excludedProducts:[...excluded],collections:selectedList('collections'),assets:selectedList('assets'),menus:selectedList('menus'),imageMode:$('image-mode').value};
   for(const k of maps)output[k]=JSON.parse($('map-'+k).value||'{}');
   return output;
 }
 async function renderPreview(job){requireComplete(job);previewId=job.id;show('preview-panel',3);stats('preview-counts',job.counts);
   $('warnings').replaceChildren(...[...job.conflicts.map(x=>x.title+': '+x.reason),...job.warnings].slice(0,100).map(x=>element('p',x,'warning')));
-  table('operations',job.operations.map(o=>[o.kind+' · '+o.action,o.title,[...o.fields,o.variantUpdates?o.variantUpdates+' variant updates':'',o.members?o.members+' memberships':'',o.metafields?o.metafields+' metafields':'',o.changes?'Before / after: '+JSON.stringify(o.changes):''].filter(Boolean).join(', ')]));
+  table('operations',job.operations.map(o=>[o.kind+' · '+o.action,o.title,[...o.fields,o.variantUpdates?o.variantUpdates+' variant updates':'',o.members?o.members+' memberships':'',o.metafields?o.metafields+' metafields':'',o.appendImages?o.appendImages+' images to append':'',o.changes?'Before / after: '+JSON.stringify(o.changes):''].filter(Boolean).join(', ')]));
   notice('Destination: '+me.shop+' · Currency: '+job.destinationCurrency+' · '+job.conflicts.length+' conflicts excluded. Review the fields and counts before confirming.');
 }
 function renderResult(job){
   report=job;show('result-panel',4);const records=job.result?.records||[];
   $('result-summary').textContent=job.status+' · '+records.filter(r=>r.status==='verified').length+' verified · '+records.filter(r=>r.status==='submitted').length+' submitted · '+records.filter(r=>r.status==='review_required').length+' require review. Submitted media may still be processing in Shopify.';
+  $('content-pack').hidden=!records.some(r=>r.kind==='asset'&&r.fileUrl);
   $('rollback').hidden=job.kind!=='import'||!records.some(r=>r.rollback);
   table('results',records.map(r=>{const input=element('input');input.type='checkbox';input.disabled=!r.rollback;input.dataset.rollbackId=r.id||'';input.setAttribute('aria-label','Roll back '+r.title);return [input,r.status,r.title,r.error||r.id||'']}));
   if(job.result?.error)notice(job.result.error,true);
@@ -87,12 +88,13 @@ action('generate',async()=>{const r=await request('link/create',{destination:$('
 action('claim',async()=>{const r=await request('link/claim',{code:$('link-code').value.trim()});await refreshMe();notice('Connected '+r.source)});
 action('revoke',async()=>{await request('link/revoke',{shop:$('revoke-shop').value.trim()});await refreshMe();notice('Connection revoked')});
 action('save-preset',async()=>{await request('presets',{name:$('preset-name').value,rules:rules()});await loadPresets();notice('Preset saved')});
-$('presets').addEventListener('change',()=>{const p=presets.find(p=>p.name===$('presets').value);if(!p)return;const r=p.rules;for(const k of Object.keys(fieldNames))$('f-'+k).checked=r.fields?.includes(k);$('mode').value=r.mode;$('price').value=r.pricePct;$('fx').value=r.fxRate??1;for(const k of Object.keys(variantNames))$('vf-'+k).checked=(r.variantFields||['price','compareAtPrice','sku','barcode']).includes(k);$('automated-collections').checked=!!r.automatedCollections;$('sku').value=r.skuPrefix||'';$('title-field').checked=!!r.title;for(const k of maps)$('map-'+k).value=JSON.stringify(r[k]||{},null,2);$('rights').checked=false;$('currency').checked=false;notice('Rules loaded; current record selection preserved.')});
+$('presets').addEventListener('change',()=>{const p=presets.find(p=>p.name===$('presets').value);if(!p)return;const r=p.rules;for(const k of Object.keys(fieldNames))$('f-'+k).checked=r.fields?.includes(k);$('mode').value=r.mode;$('price').value=r.pricePct;$('fx').value=r.fxRate??1;for(const k of Object.keys(variantNames))$('vf-'+k).checked=(r.variantFields||['price','compareAtPrice','sku','barcode']).includes(k);$('automated-collections').checked=!!r.automatedCollections;$('image-mode').value=r.imageMode||'preserve';$('sku').value=r.skuPrefix||'';$('title-field').checked=!!r.title;for(const k of maps)$('map-'+k).value=JSON.stringify(r[k]||{},null,2);$('rights').checked=false;$('currency').checked=false;notice('Rules loaded; current record selection preserved.')});
 action('back',async()=>show('selection-panel',2));action('review-confirm',async()=>$('confirm-dialog').showModal());
 action('dismiss',async()=>$('confirm-dialog').close());
 action('execute',async()=>{$('confirm-dialog').close();const r=await request('import',{previewId,confirm:true});await poll(r.id,4,renderResult)});
 action('cancel',async()=>{if(activeJob){const r=await request('cancel',{id:activeJob});notice(r.cancelled?'Queued job cancelled':'Job already running; inspect results before retrying')}});
 action('download',async()=>{if(!report)return;const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));const a=element('a');a.href=url;a.download='storeclone-'+report.id+'.json';a.click();URL.revokeObjectURL(url)});
+action('content-pack',async()=>{const records=report?.result?.records||[];const assets=records.filter(r=>r.kind==='asset'&&r.fileUrl).map(r=>({fileId:r.id,url:r.fileUrl,...r.assetMetadata}));const packageData={version:1,destination:me.shop,instructions:'Use the StoreClone slider app block in an unpublished theme. Select the imported files by ID/URL, group desktop/mobile images, and verify destination CTA links before publishing.',assets,menus:records.filter(r=>r.kind==='menu')};const url=URL.createObjectURL(new Blob([JSON.stringify(packageData,null,2)],{type:'application/json'}));const a=element('a');a.href=url;a.download='storeclone-content-'+report.id+'.json';a.click();URL.revokeObjectURL(url)});
 action('rollback',async()=>{const ids=[...$('results').querySelectorAll('input:checked:not(:disabled)')].map(i=>i.dataset.rollbackId);if(!ids.length)throw Error('Select at least one supported record');if(!window.confirm('Restore selected previous product values? Changes made after import will be protected.'))return;const r=await request('rollback',{importId:report.id,recordIds:ids,confirm:true});await poll(r.id,4,renderResult)});
 action('restart',async()=>{runToken++;show('source-panel',1)});
 action('history',async()=>{runToken++;show('history-panel',4);const r=await request('jobs');table('history-rows',r.jobs.map(j=>{const b=element('button','Open','secondary');b.onclick=async()=>{try{await poll(j.id,j.kind==='scan'?2:j.kind==='preview'?3:4,j.kind==='scan'?startSelection:j.kind==='preview'?renderPreview:renderResult)}catch(e){notice(e.message,true)}};return [j.kind,j.status,new Date(j.updated).toLocaleString(),b]}))});

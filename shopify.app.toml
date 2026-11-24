@@ -4,7 +4,7 @@ application_url = "https://your-app.example.com"
 embedded = true
 
 [access_scopes]
-scopes = "read_products,write_products,read_inventory,write_inventory,read_locations,read_files,write_files"
+scopes = "read_products,write_products,read_inventory,write_inventory,read_locations,read_files,write_files,read_online_store_navigation,write_online_store_navigation"
 
 [auth]
 redirect_urls = ["https://your-app.example.com/"]

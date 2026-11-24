@@ -1,6 +1,7 @@
 import {pages,checked} from './shopify.mjs';
+import {discoverAdminMenus,stagedImage,prepareProductFiles,productMediaIds,menuItems,linkTarget} from './media.mjs';
 import {PRODUCT_STATE,readVariants,readProductState,readMetafields,writeMetafields,setQuantities,verifyProductState,snapshotFields,variantSnapshot,matchesFields,matchesVariant} from './fidelity.mjs';
-export async function destinationCatalog(api,shop,{metafields=false}={}){
+export async function destinationCatalog(api,shop,{metafields=false,menus=false}={}){
   const products=await pages(async after=>(await api.gql(shop,'query Existing($after:String){products(first:50,after:$after){nodes{'+PRODUCT_STATE+'} pageInfo{hasNextPage endCursor}}}',{after})).products);
   for(const p of products){
     p.variants=await readVariants(api,shop,p.id);
@@ -10,12 +11,12 @@ export async function destinationCatalog(api,shop,{metafields=false}={}){
   if(metafields)for(const c of collections)c.metafields=await readMetafields(api,shop,c.id);
   const locations=await pages(async after=>(await api.gql(shop,'query Locations($after:String){locations(first:100,after:$after){nodes{id name} pageInfo{hasNextPage endCursor}}}',{after})).locations);
   const {shop:s}=await api.gql(shop,'query Currency{shop{currencyCode}}');
-  return {products,collections,locations,currency:s.currencyCode};
+  return {products,collections,locations,menus:menus?await discoverAdminMenus(api,shop):[],currency:s.currencyCode};
 }
 const productSet='mutation Set($input:ProductSetInput!,$identifier:ProductSetIdentifiers){productSet(input:$input,identifier:$identifier,synchronous:true){product{id handle} userErrors{field message}}}';
 const chunks=(list,size)=>Array.from({length:Math.ceil(list.length/size)},(_,i)=>list.slice(i*size,(i+1)*size));
-export async function executePlan(api,shop,plan,{checkpoint=()=>{},mapping=()=>{},authorize=()=>{},reconcile=false,operationKey='import'}={}){
-  const results=[],ids=new Map(),metadata=[];
+export async function executePlan(api,shop,plan,{checkpoint=()=>{},mapping=()=>{},authorize=()=>{},reconcile=false,operationKey='import',stage=null}={}){
+  const results=[],ids=new Map(),collectionIds=new Map(),metadata=[],handles=new Map(Object.entries(plan.sourceHandles||{}));
   for(const op of plan.operations){
     await authorize();
     let record={kind:op.kind,sourceId:op.sourceId,title:op.title,action:op.action};
@@ -31,8 +32,11 @@ export async function executePlan(api,shop,plan,{checkpoint=()=>{},mapping=()=>{
             const {productByIdentifier}=await api.gql(shop,'query Handle($identifier:ProductIdentifierInput!){productByIdentifier(identifier:$identifier){id}}',{identifier:{handle:op.handle}});
             if(productByIdentifier)throw Error('Destination handle appeared after preview; create a new preview');
           }
-          if(op.action==='create'||Object.keys(op.input).length){
-            const result=checked(await api.gql(shop,productSet,{input:op.input,identifier:id?{id}:null}),'productSet');
+          let productInput=op.input,expectedFiles=[];
+          if(stage&&op.input.files?.length){const prepared=await prepareProductFiles(op.input,stage);productInput=prepared.input;expectedFiles=prepared.fileIds;}
+          if(stage&&op.appendImages?.length){const existing=await productMediaIds(api,shop,id),prepared=await prepareProductFiles({files:op.appendImages},stage);expectedFiles=[...new Set([...existing,...prepared.fileIds])];if(expectedFiles.length>250)throw Error('Append would exceed safe file list limit');const {product}=await api.gql(shop,'query Recheck($id:ID!){product(id:$id){updatedAt}}',{id});if(product?.updatedAt!==op.expected)throw Error('Destination changed while staging media');productInput={...productInput,files:expectedFiles.map(id=>({id}))};}
+          if(op.action==='create'||Object.keys(productInput).length){
+            const result=checked(await api.gql(shop,productSet,{input:productInput,identifier:id?{id}:null}),'productSet');
             id=result.product.id;
             record.id=id;
           }
@@ -42,7 +46,7 @@ export async function executePlan(api,shop,plan,{checkpoint=()=>{},mapping=()=>{
           if(op.quantityUpdates?.length)await setQuantities(api,shop,op.quantityUpdates,operationKey+':'+op.sourceId);
           ids.set(op.sourceId,id);mapping(plan.source,op.sourceId,id);
           record={...record,status:'submitted',id};
-          if(reconcile){const state=await readProductState(api,shop,id);const verified=verifyProductState(state,op);record.verification=verified?'catalog_fields_verified':'mismatch';record.status=verified?(op.input.files?.length?'submitted':'verified'):'review_required';if(op.before&&verified&&!op.metafields?.length&&!op.variantMetadata?.some(x=>x.fields.length)&&!(op.input.files?.length)){const safe=Object.values(op.before.product).every(v=>v!==null)&&op.before.variants.every(v=>Object.values(v).every(x=>x!==null)&&Object.values(v.inventoryItem||{}).every(x=>x!==null));if(safe&&(Object.keys(op.before.product).length||op.before.variants.length||op.before.quantities.length))record.rollback={before:op.before,afterUpdatedAt:state.updatedAt,after:{product:snapshotFields(state,op.input),variants:op.variantUpdates.map(v=>variantSnapshot(state.variants.find(x=>x.id===v.id),v)),quantities:op.quantityUpdates||[]}};}if(!verified)record.error='Destination catalog fields differ from approved preview';}
+          if(reconcile){const state=await readProductState(api,shop,id);let verified=verifyProductState(state,op);if(expectedFiles.length){const actual=new Set(await productMediaIds(api,shop,id));verified=verified&&expectedFiles.every(id=>actual.has(id));record.media=verified?'verified':'review_required';}record.verification=verified?'catalog_fields_verified':'mismatch';record.status=verified?(op.input.files?.length&&!stage?'submitted':'verified'):'review_required';if(op.before&&verified&&!op.metafields?.length&&!op.variantMetadata?.some(x=>x.fields.length)&&!(op.input.files?.length)&&!(op.appendImages?.length)){const safe=Object.values(op.before.product).every(v=>v!==null)&&op.before.variants.every(v=>Object.values(v).every(x=>x!==null)&&Object.values(v.inventoryItem||{}).every(x=>x!==null));if(safe&&(Object.keys(op.before.product).length||op.before.variants.length||op.before.quantities.length))record.rollback={before:op.before,afterUpdatedAt:state.updatedAt,after:{product:snapshotFields(state,op.input),variants:op.variantUpdates.map(v=>variantSnapshot(state.variants.find(x=>x.id===v.id),v)),quantities:op.quantityUpdates||[]}};}if(!verified)record.error='Destination catalog fields differ from approved preview';}
           if(op.metafields?.length||op.variantMetadata?.some(x=>x.fields.length))metadata.push({op,record,id});
         }
       }else if(op.kind==='collection'){
@@ -50,10 +54,12 @@ export async function executePlan(api,shop,plan,{checkpoint=()=>{},mapping=()=>{
         if(!id){
           const {collectionByIdentifier}=await api.gql(shop,'query CollectionHandle($identifier:CollectionIdentifierInput!){collectionByIdentifier(identifier:$identifier){id}}',{identifier:{handle:op.handle}});
           if(collectionByIdentifier)throw Error('Collection appeared after preview; create a new preview');
-          const created=checked(await api.gql(shop,'mutation Create($input:CollectionCreateInput!){collectionCreate(collection:$input){collection{id} userErrors{field message}}}',{input:op.input}),'collectionCreate');
+          let collectionInput=op.input;
+          if(stage&&op.input.image?.src){const image=await stage({originalSource:op.input.image.src,alt:op.input.image.altText});collectionInput={...op.input,image:{src:image.url,altText:op.input.image.altText}};}
+          const created=checked(await api.gql(shop,'mutation Create($input:CollectionCreateInput!){collectionCreate(collection:$input){collection{id} userErrors{field message}}}',{input:collectionInput}),'collectionCreate');
           id=created.collection.id;
         }
-        record.id=id;
+        record.id=id;collectionIds.set(op.sourceId,id);
         if(op.automated){record={...record,status:'submitted',id,verification:'automated_membership_pending'};if(op.metafields?.length)metadata.push({op,record,id});results.push(record);checkpoint(results);continue;}
         const {collection}=await api.gql(shop,'query CollectionCheck($id:ID!){collection(id:$id){id ruleSet{appliedDisjunctively}}}',{id});
         if(!collection||collection.ruleSet)throw Error('Destination collection unavailable or now automated');
@@ -63,9 +69,15 @@ export async function executePlan(api,shop,plan,{checkpoint=()=>{},mapping=()=>{
         record={...record,status:'submitted',id,missingMembers:op.memberIds.filter(id=>!ids.has(id)).length};
         if(reconcile){const actual=await pages(async after=>(await api.gql(shop,'query VerifyMembership($id:ID!,$after:String){collection(id:$id){products(first:250,after:$after){nodes{id} pageInfo{hasNextPage endCursor}}}}',{id,after})).collection.products);const members=new Set(actual.map(p=>p.id));record.verification=op.memberIds.every(s=>members.has(ids.get(s)))?'membership_verified':'mismatch';record.status=record.verification==='membership_verified'&&!op.input.image?'verified':record.verification==='mismatch'?'review_required':'submitted';}
         if(op.metafields?.length)metadata.push({op,record,id});
+      }else if(op.kind==='menu'){
+        const mapped=menuItems(op.items,plan.publicOrigin||plan.source,handles,ids,collectionIds);
+        if(!mapped.items.length)throw Error('No safe, mapped navigation destinations');
+        const r=checked(await api.gql(shop,'mutation Menu($handle:String!,$title:String!,$items:[MenuItemCreateInput!]!){menuCreate(handle:$handle,title:$title,items:$items){menu{id handle} userErrors{field message}}}',{handle:op.handle,title:op.title,items:mapped.items}),'menuCreate');
+        record={...record,id:r.menu.id,status:mapped.skipped.length?'review_required':'submitted',skippedLinks:mapped.skipped,handle:r.menu.handle};
       }else if(op.kind==='asset'){
-        const r=checked(await api.gql(shop,'mutation File($files:[FileCreateInput!]!){fileCreate(files:$files){files{id fileStatus} userErrors{field message}}}',{files:[op.input]}),'fileCreate');
-        record={...record,id:r.files[0]?.id,status:'submitted',fileStatus:r.files[0]?.fileStatus,assetMetadata:op.assetMetadata};
+        if(stage){const image=await stage(op.input);const target=linkTarget(op.assetMetadata?.link,plan.publicOrigin||plan.source,handles,ids,collectionIds);record={...record,id:image.id,status:'verified',fileStatus:'READY',fileUrl:image.url,hash:image.hash,reused:image.reused,assetMetadata:{...op.assetMetadata,destination:target}};}
+        else{const r=checked(await api.gql(shop,'mutation File($files:[FileCreateInput!]!){fileCreate(files:$files){files{id fileStatus} userErrors{field message}}}',{files:[op.input]}),'fileCreate');
+        record={...record,id:r.files[0]?.id,status:'submitted',fileStatus:r.files[0]?.fileStatus,assetMetadata:op.assetMetadata};}
       }
     }catch(e){record={...record,status:'review_required',error:String(e.message).slice(0,500)}}
     results.push(record);checkpoint(results);
