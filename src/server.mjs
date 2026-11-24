@@ -6,7 +6,7 @@ import {verifySession,shopDomain,equal,publicUrl} from './security.mjs';
 import {shopify} from './shopify.mjs';
 import {discoverPublic,discoverAdmin} from './discovery.mjs';
 import {createPlan} from './planner.mjs';
-import {destinationCatalog,executePlan} from './execute.mjs';
+import {destinationCatalog,executePlan,executeRollback} from './execute.mjs';
 
 const env=process.env,key=env.SHOPIFY_API_KEY,secret=env.SHOPIFY_API_SECRET;
 const encryptionKey=Buffer.from(env.ENCRYPTION_KEY||'','hex');
@@ -46,6 +46,12 @@ async function worker(){
           mapping:(source,id,dest)=>db.prepare('INSERT INTO mappings VALUES(?,?,?,?) ON CONFLICT(shop,source,source_id) DO UPDATE SET dest_id=excluded.dest_id').run(job.shop,source,id,dest)
         });
         store.set(job,results.some(r=>r.status==='review_required'||r.missingMembers)?'review_required':'complete',{records:results});
+      }else if(job.kind==='rollback'){
+        const original=store.get(job.shop,job.data.importId);
+        if(original?.kind!=='import'||!['complete','review_required'].includes(original.status))throw Error('Original import unavailable');
+        const records=(original.result?.records||[]).filter(r=>r.rollback&&job.data.recordIds.includes(r.id));
+        const results=await executeRollback(api,job.shop,records,{authorize:()=>authorize(job),checkpoint:r=>store.set(job,'running',{records:r}),operationKey:job.id});
+        store.set(job,results.some(r=>r.status==='review_required')?'review_required':'complete',{records:results});
       }
     }catch(e){
       const previous=store.get(job.shop,job.id)?.result;
@@ -162,6 +168,7 @@ const server=createServer(async(req,res)=>{
       if(db.prepare("SELECT count(*) AS n FROM jobs WHERE shop=? AND status IN ('queued','running')").get(shop).n>=3)throw Error('Too many active jobs');
       const scan=store.get(shop,data.scanId);
       if(scan?.kind!=='scan'||scan.status!=='complete')throw Error('Complete a scan first');
+      if(data.rules?.fields?.includes('metafields')&&!scan.data.metafields)throw Error('Rescan an authorized source with portable metafields enabled');
       if(scan.data.sourceShop&&!linked(shop,scan.data.sourceShop))throw Error('Source authorization revoked');
       return send(res,202,{id:store.create(shop,'preview',{scanId:scan.id,sourceShop:scan.data.sourceShop,rules:data.rules})});
     }
@@ -174,6 +181,16 @@ const server=createServer(async(req,res)=>{
       const previous=db.prepare("SELECT id FROM jobs WHERE shop=? AND kind='import' AND json_extract(data,'$.previewId')=?").get(shop,preview.id);
       if(previous)return send(res,200,{id:previous.id});
       return send(res,202,{id:store.create(shop,'import',{previewId:preview.id,sourceShop:preview.data.sourceShop})});
+    }
+    if(url.pathname==='/api/rollback'){
+      if(data.confirm!==true)throw Error('Explicit rollback confirmation required');
+      const original=store.get(shop,data.importId);
+      if(original?.kind!=='import'||!['complete','review_required'].includes(original.status))throw Error('Select a completed import');
+      const allowed=new Set((original.result?.records||[]).filter(r=>r.rollback).map(r=>r.id));
+      const ids=Array.isArray(data.recordIds)?[...new Set(data.recordIds)]:[];
+      if(!ids.length||ids.some(id=>!allowed.has(id)))throw Error('Select records with supported rollback snapshots');
+      if(db.prepare("SELECT count(*) AS n FROM jobs WHERE shop=? AND status IN ('queued','running')").get(shop).n>=3)throw Error('Too many active jobs');
+      return send(res,202,{id:store.create(shop,'rollback',{importId:original.id,recordIds:ids})});
     }
     if(url.pathname==='/api/cancel')return send(res,200,{cancelled:store.cancel(shop,data.id)});
     return send(res,404,{error:'Not found'});

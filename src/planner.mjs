@@ -29,8 +29,9 @@ export function createPlan(scan,raw,destination,mappings={}){
   const rules=normalizeRules(raw),warnings=[...scan.warnings],operations=[],conflicts=[];
   if(!rules.rights)throw Error('Confirm authorization to reuse source data');
   if(!rules.currencyConfirmed&&(rules.fields.includes('variants')||rules.fields.includes('cost')))throw Error('Confirm price currency and adjustment');
-  if((rules.fields.includes('inventory')||rules.fields.includes('cost'))&&!scan.currency)throw Error('Inventory and cost require an authorized source');
+  if((rules.fields.includes('inventory')||rules.fields.includes('cost')||rules.fields.includes('metafields'))&&!scan.currency)throw Error('Inventory and cost require an authorized source');
   if(rules.fields.includes('cost')&&scan.currency!==destination.currency)throw Error('Cost import requires matching currencies');
+  if(scan.currency&&scan.currency!==destination.currency&&rules.fields.includes('variants')&&rules.variantFields.some(x=>['price','compareAtPrice'].includes(x))&&rules.fxRate===1)warnings.push('Source and destination currency differ; a multiplier of 1 was explicitly selected.');
   const existingById=new Map(destination.products.map(p=>[p.id,p]));
   const byHandle=new Map(destination.products.map(p=>[p.handle,p]));
   const bySku=new Map(),byBarcode=new Map();

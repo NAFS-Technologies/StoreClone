@@ -67,7 +67,8 @@ async function renderPreview(job){requireComplete(job);previewId=job.id;show('pr
 function renderResult(job){
   report=job;show('result-panel',4);const records=job.result?.records||[];
   $('result-summary').textContent=job.status+' · '+records.filter(r=>r.status==='verified').length+' verified · '+records.filter(r=>r.status==='submitted').length+' submitted · '+records.filter(r=>r.status==='review_required').length+' require review. Submitted media may still be processing in Shopify.';
-  table('results',records.map(r=>[r.status,r.title,r.error||r.id||'']));
+  $('rollback').hidden=job.kind!=='import'||!records.some(r=>r.rollback);
+  table('results',records.map(r=>{const input=element('input');input.type='checkbox';input.disabled=!r.rollback;input.dataset.rollbackId=r.id||'';input.setAttribute('aria-label','Roll back '+r.title);return [input,r.status,r.title,r.error||r.id||'']}));
   if(job.result?.error)notice(job.result.error,true);
 }
 for(const [k,v] of Object.entries(fieldNames))$('fields').append(checkbox('f-'+k,v,!['inventory','cost','metafields'].includes(k)));
@@ -92,6 +93,7 @@ action('dismiss',async()=>$('confirm-dialog').close());
 action('execute',async()=>{$('confirm-dialog').close();const r=await request('import',{previewId,confirm:true});await poll(r.id,4,renderResult)});
 action('cancel',async()=>{if(activeJob){const r=await request('cancel',{id:activeJob});notice(r.cancelled?'Queued job cancelled':'Job already running; inspect results before retrying')}});
 action('download',async()=>{if(!report)return;const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));const a=element('a');a.href=url;a.download='storeclone-'+report.id+'.json';a.click();URL.revokeObjectURL(url)});
+action('rollback',async()=>{const ids=[...$('results').querySelectorAll('input:checked:not(:disabled)')].map(i=>i.dataset.rollbackId);if(!ids.length)throw Error('Select at least one supported record');if(!window.confirm('Restore selected previous product values? Changes made after import will be protected.'))return;const r=await request('rollback',{importId:report.id,recordIds:ids,confirm:true});await poll(r.id,4,renderResult)});
 action('restart',async()=>{runToken++;show('source-panel',1)});
 action('history',async()=>{runToken++;show('history-panel',4);const r=await request('jobs');table('history-rows',r.jobs.map(j=>{const b=element('button','Open','secondary');b.onclick=async()=>{try{await poll(j.id,j.kind==='scan'?2:j.kind==='preview'?3:4,j.kind==='scan'?startSelection:j.kind==='preview'?renderPreview:renderResult)}catch(e){notice(e.message,true)}};return [j.kind,j.status,new Date(j.updated).toLocaleString(),b]}))});
 action('close-history',async()=>show('source-panel',1));

@@ -1,5 +1,5 @@
 import {pages,checked} from './shopify.mjs';
-import {PRODUCT_STATE,readVariants,readProductState,readMetafields,writeMetafields,setQuantities,verifyProductState} from './fidelity.mjs';
+import {PRODUCT_STATE,readVariants,readProductState,readMetafields,writeMetafields,setQuantities,verifyProductState,snapshotFields,variantSnapshot,matchesFields,matchesVariant} from './fidelity.mjs';
 export async function destinationCatalog(api,shop,{metafields=false}={}){
   const products=await pages(async after=>(await api.gql(shop,'query Existing($after:String){products(first:50,after:$after){nodes{'+PRODUCT_STATE+'} pageInfo{hasNextPage endCursor}}}',{after})).products);
   for(const p of products){
@@ -42,7 +42,7 @@ export async function executePlan(api,shop,plan,{checkpoint=()=>{},mapping=()=>{
           if(op.quantityUpdates?.length)await setQuantities(api,shop,op.quantityUpdates,operationKey+':'+op.sourceId);
           ids.set(op.sourceId,id);mapping(plan.source,op.sourceId,id);
           record={...record,status:'submitted',id};
-          if(reconcile){const state=await readProductState(api,shop,id);const verified=verifyProductState(state,op);record.verification=verified?'catalog_fields_verified':'mismatch';record.status=verified?(op.input.files?.length?'submitted':'verified'):'review_required';if(op.before&&verified&&!op.metafields?.length&&!op.variantMetadata?.some(x=>x.fields.length))record.rollback={before:op.before,afterUpdatedAt:state.updatedAt};if(!verified)record.error='Destination catalog fields differ from approved preview';}
+          if(reconcile){const state=await readProductState(api,shop,id);const verified=verifyProductState(state,op);record.verification=verified?'catalog_fields_verified':'mismatch';record.status=verified?(op.input.files?.length?'submitted':'verified'):'review_required';if(op.before&&verified&&!op.metafields?.length&&!op.variantMetadata?.some(x=>x.fields.length)&&!(op.input.files?.length)){const safe=Object.values(op.before.product).every(v=>v!==null)&&op.before.variants.every(v=>Object.values(v).every(x=>x!==null)&&Object.values(v.inventoryItem||{}).every(x=>x!==null));if(safe&&(Object.keys(op.before.product).length||op.before.variants.length||op.before.quantities.length))record.rollback={before:op.before,afterUpdatedAt:state.updatedAt,after:{product:snapshotFields(state,op.input),variants:op.variantUpdates.map(v=>variantSnapshot(state.variants.find(x=>x.id===v.id),v)),quantities:op.quantityUpdates||[]}};}if(!verified)record.error='Destination catalog fields differ from approved preview';}
           if(op.metafields?.length||op.variantMetadata?.some(x=>x.fields.length))metadata.push({op,record,id});
         }
       }else if(op.kind==='collection'){
@@ -74,6 +74,31 @@ export async function executePlan(api,shop,plan,{checkpoint=()=>{},mapping=()=>{
   for(const {op,record,id} of metadata){
     try{await authorize();if(op.metafields?.length&&!(await writeMetafields(api,shop,id,op.metafields,ids)))throw Error('Metafield reconciliation failed');if(op.variantMetadata?.some(x=>x.fields.length)){const variants=await readVariants(api,shop,id);const key=v=>JSON.stringify(v.map(x=>[x.optionName,x.name]).sort((a,b)=>a[0].localeCompare(b[0])));const byOptions=new Map(variants.map(v=>[key(v.optionValues),v.id]));for(const m of op.variantMetadata.filter(x=>x.fields.length)){const owner=m.id||byOptions.get(key(m.options));if(!owner||!(await writeMetafields(api,shop,owner,m.fields,ids)))throw Error('Variant metafield reconciliation failed');}}record.metafields='verified';}
     catch(e){record.status='review_required';record.error=String(e.message).slice(0,500)}checkpoint(results);
+  }
+  return results;
+}
+
+export async function executeRollback(api,shop,records,{authorize=()=>{},checkpoint=()=>{},operationKey='rollback'}={}){
+  const results=[];
+  for(const r of [...records].reverse()){
+    await authorize();
+    const out={kind:r.kind,sourceId:r.sourceId,title:r.title,id:r.id,action:'rollback'};
+    try{
+      const snapshot=r.rollback;
+      if(r.kind!=='product'||!snapshot)throw Error('No supported rollback snapshot');
+      const state=await readProductState(api,shop,r.id),byId=new Map(state.variants.map(v=>[v.id,v]));
+      if(state.updatedAt!==snapshot.afterUpdatedAt||!matchesFields(snapshotFields(state,snapshot.after.product),snapshot.after.product)||!snapshot.after.variants.every(v=>matchesVariant(byId.get(v.id),v)))throw Error('Destination changed after import; rollback refused');
+      const stock=new Map(state.variants.flatMap(v=>(v.inventoryItem.inventoryLevels?.nodes||[]).map(l=>[v.inventoryItem.id+':'+l.location.id,l.quantities.find(q=>q.name==='available')?.quantity])));
+      if(!snapshot.after.quantities.every(q=>stock.get(q.inventoryItemId+':'+q.locationId)===q.quantity))throw Error('Stock changed after import; rollback refused');
+      if(Object.keys(snapshot.before.product).length)checked(await api.gql(shop,productSet,{input:snapshot.before.product,identifier:{id:r.id}}),'productSet');
+      for(const variants of chunks(snapshot.before.variants,100))checked(await api.gql(shop,'mutation RollbackVariants($productId:ID!,$variants:[ProductVariantsBulkInput!]!){productVariantsBulkUpdate(productId:$productId,variants:$variants,allowPartialUpdates:false){product{id} userErrors{field message}}}',{productId:r.id,variants}),'productVariantsBulkUpdate');
+      await setQuantities(api,shop,snapshot.before.quantities,operationKey+':'+r.id);
+      const actual=await readProductState(api,shop,r.id);
+      const restored=verifyProductState(actual,{action:'update',input:snapshot.before.product,variantUpdates:snapshot.before.variants,quantityUpdates:snapshot.before.quantities});
+      out.status=restored?'verified':'review_required';
+      if(!restored)out.error='Rollback was submitted but reconciliation differs';
+    }catch(e){out.status='review_required';out.error=String(e.message).slice(0,500)}
+    results.push(out);checkpoint(results);
   }
   return results;
 }

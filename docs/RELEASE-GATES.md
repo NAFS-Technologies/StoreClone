@@ -27,3 +27,7 @@
 ## Intentional boundaries
 
 No password or anti-bot bypass, no third-party paid-theme cloning, no unlicensed media reuse, no access to orders/customers/payments, no automatic live theme changes, no automatic publishing of new products. Do not label a submitted GraphQL mutation as verified until destination reconciliation completes.
+
+## Catalog fidelity iteration
+
+Implemented portable product, variant and collection metafields, digest-based updates, explicit product-reference remapping, legacy simple automated rules converted to modern collection sources, user-supplied price conversion rate, independent variant fields, compare-and-swap stock updates, post-write verification and guarded rollback for supported existing-product scalar/variant/quantity fields. Do not claim full lossless fidelity: metaobject definitions/entries, non-product references, rich media, larger variant catalogs, image replacement and full rollback remain open. Live Shopify tests are mandatory.

@@ -70,6 +70,7 @@ export function snapshotFields(product,input){
 const equalValue=(a,b,k)=>{
   if(k==='tags')return JSON.stringify([...(a||[])].sort())===JSON.stringify([...(b||[])].sort());
   if(k==='price'||k==='compareAtPrice'||k==='cost')return a==null||b==null?a==null&&b==null:Number(a)===Number(b);
+  if(k==='measurement')return JSON.stringify(a)===JSON.stringify(b);
   if(k==='seo')return (a?.title||'')===(b?.title||'')&&(a?.description||'')===(b?.description||'');
   return (a??null)===(b??null);
 };
