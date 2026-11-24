@@ -20,7 +20,7 @@
 <form id="scan-form">
 <label for="source">Public Shopify URL</label><div class="line"><input type="url" id="source" placeholder="https://example.myshopify.com" autocomplete="off"><button type="submit">Scan store</button></div>
 <label class="check"><input type="checkbox" id="media"> Discover homepage images and slider/banner candidates</label>
-<label for="source-shop">Or import from an authorized store</label><select id="source-shop"><option value="">Public URL mode</option></select>
+<label class="check"><input type="checkbox" id="scan-metafields"> Discover portable metafields (authorized source; slower scan)</label><label for="source-shop">Or import from an authorized store</label><select id="source-shop"><option value="">Public URL mode</option></select>
 </form>
 <details><summary>Connect or revoke a source store</summary><p>Open StoreClone inside the source store, enter the destination's myshopify.com domain, and generate a one-time pairing code. Redeem it in the destination store.</p>
 <div class="line"><input id="link-destination" placeholder="destination.myshopify.com" aria-label="Destination shop"><button id="generate" class="secondary">Generate code</button></div><output id="pair-code"></output>
@@ -36,9 +36,9 @@
 <form id="rules-form" class="panel">
 <h2>Destination &amp; field overrides</h2><p>Destination: <strong id="destination"></strong>. New products are created as drafts; existing status is preserved.</p>
 <div id="fields" class="field-grid"></div>
-<label for="mode">Existing product behavior</label><select id="mode"><option value="skip">Skip existing products</option><option value="merge">Update selected fields and merge tags</option><option value="overwrite">Replace selected scalar fields and tags</option><option value="duplicate">Create separate draft copy</option></select>
+<h3>Variant field overrides</h3><div id="variant-fields" class="field-grid"></div><label class="check"><input type="checkbox" id="automated-collections"> Recreate supported automated collection rules (may include other matching destination products)</label><label for="mode">Existing product behavior</label><select id="mode"><option value="skip">Skip existing products</option><option value="merge">Update selected fields and merge tags</option><option value="overwrite">Replace selected scalar fields and tags</option><option value="duplicate">Create separate draft copy</option></select>
 <label class="check"><input id="title-field" type="checkbox"> Update existing titles</label>
-<div class="field-grid"><div><label for="price">Price adjustment (%)</label><input type="number" id="price" value="0" min="-100" max="10000" step="0.01"></div><div><label for="sku">SKU prefix</label><input id="sku" maxlength="50" placeholder="Optional"></div></div>
+<div class="field-grid"><div><label for="price">Price adjustment (%)</label><input type="number" id="price" value="0" min="-100" max="10000" step="0.01"></div><div><label for="fx">Currency multiplier (source to destination)</label><input type="number" id="fx" value="1" min="0.000001" max="1000000" step="any"><label for="sku">SKU prefix</label><input id="sku" maxlength="50" placeholder="Optional"></div></div>
 <details><summary>Advanced mappings</summary><p class="muted">Use JSON objects: source value → destination value. Empty collection mapping skips that collection. Use taxonomy and location GIDs for category and inventory mapping.</p>
 <div id="mappings"></div><h3>Available destination locations</h3><pre id="locations"></pre><h3>Source inventory locations</h3><pre id="source-locations"></pre></details>
 <div class="line"><input id="preset-name" placeholder="Preset name" aria-label="Preset name"><button id="save-preset" type="button" class="secondary">Save preset</button><select id="presets" aria-label="Load preset"><option value="">Load preset</option></select></div>

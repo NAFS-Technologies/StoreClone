@@ -28,12 +28,12 @@ async function worker(){
     try{
       authorize(job);
       if(job.kind==='scan'){
-        const scan=job.data.sourceShop?await discoverAdmin(api,job.data.sourceShop):await discoverPublic(job.data.url,{media:job.data.media});
+        const scan=job.data.sourceShop?await discoverAdmin(api,job.data.sourceShop,{metafields:job.data.metafields}):await discoverPublic(job.data.url,{media:job.data.media});
         authorize(job);store.set(job,'complete',scan);
       }else if(job.kind==='preview'){
         const scan=store.get(job.shop,job.data.scanId);
         if(scan?.status!=='complete'||scan.kind!=='scan')throw Error('Scan is not available');
-        const dest=await destinationCatalog(api,job.shop);
+        const dest=await destinationCatalog(api,job.shop,{metafields:job.data.rules?.fields?.includes('metafields')});
         const mappings=Object.fromEntries(db.prepare('SELECT source_id,dest_id FROM mappings WHERE shop=? AND source=?').all(job.shop,scan.result.source).map(x=>[x.source_id,x.dest_id]));
         const plan=createPlan(scan.result,job.data.rules,dest,mappings);
         authorize(job);store.set(job,'complete',plan);
@@ -42,7 +42,7 @@ async function worker(){
         if(preview?.status!=='complete'||preview.kind!=='preview')throw Error('Preview is not available');
         const results=await executePlan(api,job.shop,preview.result,{
           authorize:()=>authorize(job),
-          checkpoint:r=>store.set(job,'running',{records:r}),
+          checkpoint:r=>store.set(job,'running',{records:r}),reconcile:true,operationKey:job.id,
           mapping:(source,id,dest)=>db.prepare('INSERT INTO mappings VALUES(?,?,?,?) ON CONFLICT(shop,source,source_id) DO UPDATE SET dest_id=excluded.dest_id').run(job.shop,source,id,dest)
         });
         store.set(job,results.some(r=>r.status==='review_required'||r.missingMembers)?'review_required':'complete',{records:results});
@@ -74,7 +74,7 @@ function summarize(job,url){
   }
   if(job.kind==='preview'&&job.status==='complete'){
     const r=job.result;
-    return {...common,source:r.source,destinationCurrency:r.destinationCurrency,counts:r.operations.reduce((a,o)=>(a[o.kind+':'+o.action]=(a[o.kind+':'+o.action]||0)+1,a),{}),operations:r.operations.map(o=>({kind:o.kind,action:o.action,title:o.title,handle:o.handle,targetId:o.targetId,fields:Object.keys(o.input||{}),variantUpdates:o.variantUpdates?.length||0,members:o.memberIds?.length||0})),conflicts:r.conflicts,warnings:r.warnings};
+    return {...common,source:r.source,destinationCurrency:r.destinationCurrency,counts:r.operations.reduce((a,o)=>(a[o.kind+':'+o.action]=(a[o.kind+':'+o.action]||0)+1,a),{}),operations:r.operations.map(o=>({kind:o.kind,action:o.action,title:o.title,handle:o.handle,targetId:o.targetId,fields:Object.keys(o.input||{}),changes:o.before?{before:o.before.product,after:Object.fromEntries(Object.entries(o.input||{}).filter(([k])=>Object.hasOwn(o.before.product,k))),variants:o.variantUpdates,stock:o.quantityUpdates}:null,metafields:o.metafields?.length||0,variantUpdates:o.variantUpdates?.length||0,members:o.memberIds?.length||0})),conflicts:r.conflicts,warnings:r.warnings};
   }
   return {...common,result:job.result};
 }
@@ -153,7 +153,7 @@ const server=createServer(async(req,res)=>{
     }
     if(url.pathname==='/api/scan'){
       let input;
-      if(data.sourceShop){const sourceShop=shopDomain(data.sourceShop);if(!linked(shop,sourceShop))throw Error('Source shop has not authorized this destination');input={sourceShop}}
+      if(data.sourceShop){const sourceShop=shopDomain(data.sourceShop);if(!linked(shop,sourceShop))throw Error('Source shop has not authorized this destination');input={sourceShop,metafields:data.metafields===true}}
       else input={url:publicUrl(String(data.url||'')).href,media:data.media===true};
       if(db.prepare("SELECT count(*) AS n FROM jobs WHERE shop=? AND status IN ('queued','running')").get(shop).n>=3)throw Error('Too many active jobs');
       return send(res,202,{id:store.create(shop,'scan',input)});

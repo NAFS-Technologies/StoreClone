@@ -1,6 +1,7 @@
 const $=id=>document.getElementById(id);
 let me,scanId,previewId,scan,report,selectedAll=true,selected=new Set(),excluded=new Set(),page=1,activeJob=null,runToken=0,presets=[];
-const fieldNames={description:'Description',vendor:'Brand / vendor',type:'Product type',tags:'Tags',category:'Shopify taxonomy (when known or mapped)',seo:'SEO (when known)',variants:'Variants, prices, SKU and barcode',images:'Product and collection images',inventory:'Exact stock (new products, authorized source)',cost:'Cost (new products, authorized source)'};
+const fieldNames={description:'Description',vendor:'Brand / vendor',type:'Product type',tags:'Tags',category:'Shopify taxonomy (when known or mapped)',seo:'SEO (when known)',variants:'Variants, prices, SKU and barcode',images:'Product and collection images',inventory:'Exact stock (authorized source; compare-and-swap on existing)',cost:'Cost (authorized source)',metafields:'Portable metafields (authorized metadata scan)'};
+const variantNames={price:'Price',compareAtPrice:'Compare-at price',sku:'SKU',barcode:'Barcode',shipping:'Shipping, weight, tax and stock policy (when available)'};
 const maps=['vendorMap','typeMap','categoryMap','collectionMap','locationMap'];
 const panels=['source-panel','selection-panel','preview-panel','result-panel','wait-panel','history-panel'];
 function element(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=String(text);if(cls)e.className=cls;return e}
@@ -54,24 +55,25 @@ async function startSelection(job){
 }
 function selectedList(target){return [...$(target).querySelectorAll('input:checked')].map(c=>c.dataset.record)}
 function rules(){
-  const output={fields:Object.keys(fieldNames).filter(k=>$('f-'+k).checked),mode:$('mode').value,pricePct:Number($('price').value),skuPrefix:$('sku').value,title:$('title-field').checked,rights:$('rights').checked,currencyConfirmed:$('currency').checked,products:selectedAll?'all':[...selected],excludedProducts:[...excluded],collections:selectedList('collections'),assets:selectedList('assets')};
+  const output={fields:Object.keys(fieldNames).filter(k=>$('f-'+k).checked),mode:$('mode').value,pricePct:Number($('price').value),fxRate:Number($('fx').value),variantFields:Object.keys(variantNames).filter(k=>$('vf-'+k).checked),automatedCollections:$('automated-collections').checked,skuPrefix:$('sku').value,title:$('title-field').checked,rights:$('rights').checked,currencyConfirmed:$('currency').checked,products:selectedAll?'all':[...selected],excludedProducts:[...excluded],collections:selectedList('collections'),assets:selectedList('assets')};
   for(const k of maps)output[k]=JSON.parse($('map-'+k).value||'{}');
   return output;
 }
 async function renderPreview(job){requireComplete(job);previewId=job.id;show('preview-panel',3);stats('preview-counts',job.counts);
   $('warnings').replaceChildren(...[...job.conflicts.map(x=>x.title+': '+x.reason),...job.warnings].slice(0,100).map(x=>element('p',x,'warning')));
-  table('operations',job.operations.map(o=>[o.kind+' · '+o.action,o.title,[...o.fields,o.variantUpdates?o.variantUpdates+' variant updates':'',o.members?o.members+' memberships':''].filter(Boolean).join(', ')]));
+  table('operations',job.operations.map(o=>[o.kind+' · '+o.action,o.title,[...o.fields,o.variantUpdates?o.variantUpdates+' variant updates':'',o.members?o.members+' memberships':'',o.metafields?o.metafields+' metafields':'',o.changes?'Before / after: '+JSON.stringify(o.changes):''].filter(Boolean).join(', ')]));
   notice('Destination: '+me.shop+' · Currency: '+job.destinationCurrency+' · '+job.conflicts.length+' conflicts excluded. Review the fields and counts before confirming.');
 }
 function renderResult(job){
   report=job;show('result-panel',4);const records=job.result?.records||[];
-  $('result-summary').textContent=job.status+' · '+records.filter(r=>r.status==='submitted').length+' submitted · '+records.filter(r=>r.status==='review_required').length+' require review. Submitted media may still be processing in Shopify.';
+  $('result-summary').textContent=job.status+' · '+records.filter(r=>r.status==='verified').length+' verified · '+records.filter(r=>r.status==='submitted').length+' submitted · '+records.filter(r=>r.status==='review_required').length+' require review. Submitted media may still be processing in Shopify.';
   table('results',records.map(r=>[r.status,r.title,r.error||r.id||'']));
   if(job.result?.error)notice(job.result.error,true);
 }
-for(const [k,v] of Object.entries(fieldNames))$('fields').append(checkbox('f-'+k,v,!['inventory','cost'].includes(k)));
+for(const [k,v] of Object.entries(fieldNames))$('fields').append(checkbox('f-'+k,v,!['inventory','cost','metafields'].includes(k)));
+for(const [k,v] of Object.entries(variantNames))$('variant-fields').append(checkbox('vf-'+k,v,k!=='shipping'));
 for(const k of maps){const l=element('label',k.replace('Map',' mapping'));l.htmlFor='map-'+k;const t=element('textarea');t.id='map-'+k;t.value='{}';$('mappings').append(l,t)}
-form('scan-form',async()=>{const r=await request('scan',{url:$('source').value,sourceShop:$('source-shop').value||undefined,media:$('media').checked});await poll(r.id,1,startSelection)});
+form('scan-form',async()=>{const r=await request('scan',{url:$('source').value,sourceShop:$('source-shop').value||undefined,media:$('media').checked,metafields:$('scan-metafields').checked});await poll(r.id,1,startSelection)});
 form('rules-form',async()=>{
   const config=rules();
   const r=await request('preview',{scanId,rules:config});await poll(r.id,3,renderPreview);
@@ -84,7 +86,7 @@ action('generate',async()=>{const r=await request('link/create',{destination:$('
 action('claim',async()=>{const r=await request('link/claim',{code:$('link-code').value.trim()});await refreshMe();notice('Connected '+r.source)});
 action('revoke',async()=>{await request('link/revoke',{shop:$('revoke-shop').value.trim()});await refreshMe();notice('Connection revoked')});
 action('save-preset',async()=>{await request('presets',{name:$('preset-name').value,rules:rules()});await loadPresets();notice('Preset saved')});
-$('presets').addEventListener('change',()=>{const p=presets.find(p=>p.name===$('presets').value);if(!p)return;const r=p.rules;for(const k of Object.keys(fieldNames))$('f-'+k).checked=r.fields?.includes(k);$('mode').value=r.mode;$('price').value=r.pricePct;$('sku').value=r.skuPrefix||'';$('title-field').checked=!!r.title;for(const k of maps)$('map-'+k).value=JSON.stringify(r[k]||{},null,2);$('rights').checked=false;$('currency').checked=false;notice('Rules loaded; current record selection preserved.')});
+$('presets').addEventListener('change',()=>{const p=presets.find(p=>p.name===$('presets').value);if(!p)return;const r=p.rules;for(const k of Object.keys(fieldNames))$('f-'+k).checked=r.fields?.includes(k);$('mode').value=r.mode;$('price').value=r.pricePct;$('fx').value=r.fxRate??1;for(const k of Object.keys(variantNames))$('vf-'+k).checked=(r.variantFields||['price','compareAtPrice','sku','barcode']).includes(k);$('automated-collections').checked=!!r.automatedCollections;$('sku').value=r.skuPrefix||'';$('title-field').checked=!!r.title;for(const k of maps)$('map-'+k).value=JSON.stringify(r[k]||{},null,2);$('rights').checked=false;$('currency').checked=false;notice('Rules loaded; current record selection preserved.')});
 action('back',async()=>show('selection-panel',2));action('review-confirm',async()=>$('confirm-dialog').showModal());
 action('dismiss',async()=>$('confirm-dialog').close());
 action('execute',async()=>{$('confirm-dialog').close();const r=await request('import',{previewId,confirm:true});await poll(r.id,4,renderResult)});
