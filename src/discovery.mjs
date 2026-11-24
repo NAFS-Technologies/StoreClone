@@ -1,6 +1,7 @@
 import { load } from 'cheerio';
 import { publicUrl,safeGet,imageUrl } from './security.mjs';
 import { pages } from './shopify.mjs';
+import {readMetafields} from './fidelity.mjs';
 const CAP=50000;
 const str=v=>typeof v==='string'?v:'';
 const tags=v=>Array.isArray(v)?v.map(String):str(v).split(',').map(s=>s.trim()).filter(Boolean);
@@ -66,8 +67,8 @@ export async function discoverPublic(source,{media=false,get=safeGet}={}){
   return {source:origin,products,collections,assets,warnings,currency:null};
 }
 const PRODUCT_FIELDS='id handle title descriptionHtml vendor productType tags status updatedAt category{id name} seo{title description} options{name position values}';
-const VARIANT_FIELDS='id sku barcode price compareAtPrice selectedOptions{name value} inventoryItem{id tracked unitCost{amount currencyCode} inventoryLevels(first:10){nodes{location{id name} quantities(names:["available"]){name quantity}} pageInfo{hasNextPage endCursor}}} media(first:1){nodes{id}}';
-export async function discoverAdmin(api,sourceShop){
+const VARIANT_FIELDS='id sku barcode price compareAtPrice taxable inventoryPolicy selectedOptions{name value} inventoryItem{id tracked requiresShipping countryCodeOfOrigin harmonizedSystemCode measurement{weight{unit value}} unitCost{amount currencyCode} inventoryLevels(first:10){nodes{location{id name} quantities(names:["available"]){name quantity}} pageInfo{hasNextPage endCursor}}} media(first:1){nodes{id}}';
+export async function discoverAdmin(api,sourceShop,{metafields=false}={}){
   const source='https://'+sourceShop;
   const raw=await pages(async after=>(await api.gql(sourceShop,'query Source($after:String){products(first:100,after:$after){nodes{'+PRODUCT_FIELDS+'} pageInfo{hasNextPage endCursor}}}',{after})).products);
   const warnings=[],products=[];
@@ -84,17 +85,18 @@ export async function discoverAdmin(api,sourceShop){
         levels.nodes.push(...next.nodes);more=next.pageInfo.hasNextPage;cursor=next.pageInfo.endCursor;
       }
     }
-    products.push({id:p.id,handle:p.handle,title:p.title,descriptionHtml:p.descriptionHtml,vendor:p.vendor,productType:p.productType,tags:p.tags,status:p.status,category:p.category?.id,categoryName:p.category?.name,seo:p.seo,options:p.options,
+    if(metafields){p.metafields=await readMetafields(api,sourceShop,p.id);for(const v of variants)v.metafields=await readMetafields(api,sourceShop,v.id)}
+    products.push({metafields:p.metafields,id:p.id,handle:p.handle,title:p.title,descriptionHtml:p.descriptionHtml,vendor:p.vendor,productType:p.productType,tags:p.tags,status:p.status,category:p.category?.id,categoryName:p.category?.name,seo:p.seo,options:p.options,
       images:media.filter(m=>m.image).map(m=>normalizedImage({id:m.id,src:m.image.url,alt:m.alt},source)).filter(Boolean),
-      variants:variants.map(v=>({id:v.id,sku:v.sku,barcode:v.barcode,price:v.price,compareAtPrice:v.compareAtPrice,optionValues:v.selectedOptions.map(o=>({optionName:o.name,name:o.value})),imageId:v.media.nodes[0]?.id,tracked:v.inventoryItem.tracked,cost:v.inventoryItem.unitCost?.amount,inventory:v.inventoryItem.inventoryLevels.nodes.map(l=>({location:l.location.id,name:l.location.name,quantity:l.quantities.find(q=>q.name==='available')?.quantity}))}))});
+      variants:variants.map(v=>({id:v.id,sku:v.sku,barcode:v.barcode,price:v.price,compareAtPrice:v.compareAtPrice,taxable:v.taxable,inventoryPolicy:v.inventoryPolicy,shipping:{requiresShipping:v.inventoryItem.requiresShipping,countryCodeOfOrigin:v.inventoryItem.countryCodeOfOrigin,harmonizedSystemCode:v.inventoryItem.harmonizedSystemCode,measurement:v.inventoryItem.measurement},metafields:v.metafields,optionValues:v.selectedOptions.map(o=>({optionName:o.name,name:o.value})),imageId:v.media.nodes[0]?.id,tracked:v.inventoryItem.tracked,cost:v.inventoryItem.unitCost?.amount,inventory:v.inventoryItem.inventoryLevels.nodes.map(l=>({location:l.location.id,name:l.location.name,quantity:l.quantities.find(q=>q.name==='available')?.quantity}))}))});
   }
-  const rows=await pages(async after=>(await api.gql(sourceShop,'query Collections($after:String){collections(first:50,after:$after){nodes{id handle title descriptionHtml image{url altText} ruleSet{appliedDisjunctively rules{column relation condition}}} pageInfo{hasNextPage endCursor}}}',{after})).collections);
+  const rows=await pages(async after=>(await api.gql(sourceShop,'query Collections($after:String){collections(first:50,after:$after){nodes{id handle title descriptionHtml seo{title description} sortOrder image{url altText} ruleSet{appliedDisjunctively rules{column relation condition}}} pageInfo{hasNextPage endCursor}}}',{after})).collections);
   const collections=[];
   for(const c of rows){
     const members=await pages(async after=>(await api.gql(sourceShop,'query Members($id:ID!,$after:String){collection(id:$id){products(first:250,after:$after){nodes{id} pageInfo{hasNextPage endCursor}}}}',{id:c.id,after})).collection.products);
-    collections.push({...c,image:normalizedImage(c.image,source),members:members.map(p=>p.id)});
+    collections.push({...c,metafields:metafields?await readMetafields(api,sourceShop,c.id):undefined,image:normalizedImage(c.image,source),members:members.map(p=>p.id)});
   }
   const {shop}=await api.gql(sourceShop,'query Currency{shop{currencyCode}}');
-  warnings.push('Automated collection rules are reported; this release recreates selected memberships as manual collections. Metafields, metaobjects, videos and theme sections are not yet migrated.');
+  warnings.push('Supported automated collection rules can be recreated on request. Unsupported conditions fall back to manual memberships. Portable metafields require the authorized metadata scan; metaobject definitions, rich media and theme sections still require additional support.');
   return {source,products,collections,assets:[],warnings,currency:shop.currencyCode};
 }

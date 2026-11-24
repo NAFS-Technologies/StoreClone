@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import sanitize from 'sanitize-html';
-const FIELDS=['description','vendor','type','tags','category','seo','variants','images','inventory','cost'];
+import {VARIANT_FIELDS,planMetafields,quantityUpdates,snapshotFields,variantSnapshot,collectionSources} from './fidelity.mjs';
+const FIELDS=['description','vendor','type','tags','category','seo','variants','images','inventory','cost','metafields'];
 const text=(x,n=255)=>String(x??'').slice(0,n);
 const handle=x=>{if(typeof x!=='string'||!/^[a-z0-9][a-z0-9-]{0,254}$/.test(x))throw Error('Invalid handle: '+x);return x};
 const dict=x=>x&&typeof x==='object'&&!Array.isArray(x)?x:{};
@@ -16,17 +17,21 @@ export function normalizeRules(raw){
   const pricePct=Number(raw.pricePct??0);
   if(!Number.isFinite(pricePct)||pricePct< -100||pricePct>10000)throw Error('Price adjustment must be between -100 and 10000 percent');
   if((fields.includes('inventory')||fields.includes('cost'))&&!fields.includes('variants'))throw Error('Inventory and cost require variant import');
+  const variantFields=Array.isArray(raw.variantFields)?[...new Set(raw.variantFields)]:['price','compareAtPrice','sku','barcode'];
+  if(variantFields.some(f=>!VARIANT_FIELDS.includes(f)))throw Error('Unknown variant field');
+  const fxRate=Number(raw.fxRate??1);if(!Number.isFinite(fxRate)||fxRate<=0||fxRate>1000000)throw Error('Invalid currency conversion rate');
   const selection=v=>v==='all'?'all':Array.isArray(v)?[...new Set(v.map(String))]:[];
-  return {fields,mode,pricePct,products:selection(raw.products),excludedProducts:selection(Array.isArray(raw.excludedProducts)?raw.excludedProducts:[]),collections:selection(raw.collections),assets:selection(raw.assets),vendorMap:dict(raw.vendorMap),typeMap:dict(raw.typeMap),collectionMap:dict(raw.collectionMap),locationMap:dict(raw.locationMap),categoryMap:dict(raw.categoryMap),skuPrefix:text(raw.skuPrefix,50),rights:raw.rights===true,currencyConfirmed:raw.currencyConfirmed===true,title:raw.title===true};
+  return {fields,mode,pricePct,variantFields,fxRate,automatedCollections:raw.automatedCollections===true,products:selection(raw.products),excludedProducts:selection(Array.isArray(raw.excludedProducts)?raw.excludedProducts:[]),collections:selection(raw.collections),assets:selection(raw.assets),vendorMap:dict(raw.vendorMap),typeMap:dict(raw.typeMap),collectionMap:dict(raw.collectionMap),locationMap:dict(raw.locationMap),categoryMap:dict(raw.categoryMap),skuPrefix:text(raw.skuPrefix,50),rights:raw.rights===true,currencyConfirmed:raw.currencyConfirmed===true,title:raw.title===true};
 }
 const has=(selection,id)=>selection==='all'||selection.includes(id);
-const price=(v,pct)=>{if(v==null||v==='')return undefined;const n=Number(v)*(1+pct/100);if(!Number.isFinite(n)||n<0||n>999999999)throw Error('Invalid adjusted price');return n.toFixed(2)};
+const price=(v,pct,fx=1)=>{if(v==null||v==='')return undefined;const n=Number(v)*fx*(1+pct/100);if(!Number.isFinite(n)||n<0||n>999999999)throw Error('Invalid adjusted price');return n.toFixed(2)};
 export function createPlan(scan,raw,destination,mappings={}){
   const rules=normalizeRules(raw),warnings=[...scan.warnings],operations=[],conflicts=[];
   if(!rules.rights)throw Error('Confirm authorization to reuse source data');
   if(!rules.currencyConfirmed&&(rules.fields.includes('variants')||rules.fields.includes('cost')))throw Error('Confirm price currency and adjustment');
-  if((rules.fields.includes('inventory')||rules.fields.includes('cost'))&&!scan.currency)throw Error('Inventory and cost require an authorized source');
+  if((rules.fields.includes('inventory')||rules.fields.includes('cost')||rules.fields.includes('metafields'))&&!scan.currency)throw Error('Inventory and cost require an authorized source');
   if(rules.fields.includes('cost')&&scan.currency!==destination.currency)throw Error('Cost import requires matching currencies');
+  if(scan.currency&&scan.currency!==destination.currency&&rules.fields.includes('variants')&&rules.variantFields.some(x=>['price','compareAtPrice'].includes(x))&&rules.fxRate===1)warnings.push('Source and destination currency differ; a multiplier of 1 was explicitly selected.');
   const existingById=new Map(destination.products.map(p=>[p.id,p]));
   const byHandle=new Map(destination.products.map(p=>[p.handle,p]));
   const bySku=new Map(),byBarcode=new Map();
@@ -54,7 +59,7 @@ export function createPlan(scan,raw,destination,mappings={}){
       if(reserved.has(productHandle)){conflicts.push({title:p.title,reason:'Duplicate copy already exists'});continue}
     }
     if(isNew)reserved.add(productHandle);
-    const f=new Set(rules.fields),input={},variantUpdates=[];
+    const f=new Set(rules.fields),vf=new Set(rules.variantFields),input={},variantUpdates=[],inventoryUpdates=[],variantMetadata=[];
     if(isNew){Object.assign(input,{title:text(p.title),handle:productHandle,status:'DRAFT'})}else if(rules.title)input.title=text(p.title);
     if(f.has('description'))input.descriptionHtml=html(p.descriptionHtml);
     if(f.has('vendor'))input.vendor=text(pick(rules.vendorMap,p.vendor,p.vendor));
@@ -73,12 +78,15 @@ export function createPlan(scan,raw,destination,mappings={}){
       input.productOptions=p.options.map(o=>({name:o.name,position:o.position,values:o.values.map(name=>({name}))}));
       input.variants=p.variants.map(v=>{
         if(v.optionValues.some(o=>!o.name||!o.optionName))throw Error('Invalid option values for '+p.handle);
-        const x={optionValues:v.optionValues,price:price(v.price,rules.pricePct),compareAtPrice:price(v.compareAtPrice,rules.pricePct)};
-        if(v.sku!=null)x.sku=text(rules.skuPrefix+v.sku);
-        if(v.barcode)x.barcode=v.barcode;
+        const x={optionValues:v.optionValues};
+        if(vf.has('price')&&v.price!=null)x.price=price(v.price,rules.pricePct,rules.fxRate);
+        if(vf.has('compareAtPrice')&&v.compareAtPrice!=null)x.compareAtPrice=price(v.compareAtPrice,rules.pricePct,rules.fxRate);
+        if(vf.has('sku')&&v.sku!=null)x.sku=text(rules.skuPrefix+v.sku);
+        if(vf.has('barcode')&&v.barcode)x.barcode=v.barcode;
+        if(vf.has('shipping')&&v.shipping){x.inventoryItem=Object.fromEntries(Object.entries(v.shipping).filter(([k,val])=>val!=null));if(v.taxable!=null)x.taxable=v.taxable;if(v.inventoryPolicy)x.inventoryPolicy=v.inventoryPolicy;}
         if(f.has('images')&&v.imageId){const i=p.images.find(i=>i.id===v.imageId);if(i)x.file={originalSource:i.url,alt:text(i.alt),contentType:'IMAGE'}}
         if(f.has('inventory')||f.has('cost')){
-          x.inventoryItem={};
+          x.inventoryItem=x.inventoryItem||{};
           if(f.has('cost')&&v.cost!=null)x.inventoryItem.cost=v.cost;
           if(f.has('inventory')&&v.tracked===true){
             x.inventoryItem.tracked=true;
@@ -87,6 +95,7 @@ export function createPlan(scan,raw,destination,mappings={}){
             if(quantities.length)x.inventoryQuantities=quantities;
           }
         }
+        if(f.has('metafields')&&v.metafields?.length)variantMetadata.push({options:v.optionValues,fields:planMetafields(v.metafields,[],rules.mode,warnings,p.handle+' variant')});
         return x;
       });
     }else if(f.has('variants')&&!isNew){
@@ -95,15 +104,21 @@ export function createPlan(scan,raw,destination,mappings={}){
         const found=destOptions.get(optionKey(v));
         if(!found){warnings.push('Unmatched variant preserved/skipped: '+p.handle);continue}
         const update={id:found.id};
-        if(v.price!=null)update.price=price(v.price,rules.pricePct);
-        if(v.compareAtPrice!=null)update.compareAtPrice=price(v.compareAtPrice,rules.pricePct);
-        if(v.sku!=null)update.inventoryItem={sku:text(rules.skuPrefix+v.sku)};
-        if(v.barcode)update.barcode=v.barcode;
+        if(vf.has('price')&&v.price!=null)update.price=price(v.price,rules.pricePct,rules.fxRate);
+        if(vf.has('compareAtPrice')&&v.compareAtPrice!=null)update.compareAtPrice=price(v.compareAtPrice,rules.pricePct,rules.fxRate);
+        if(vf.has('sku')&&v.sku!=null)update.inventoryItem={sku:text(rules.skuPrefix+v.sku)};
+        if(vf.has('barcode')&&v.barcode)update.barcode=v.barcode;
+        if(vf.has('shipping')&&v.shipping){update.inventoryItem={...update.inventoryItem,...Object.fromEntries(Object.entries(v.shipping).filter(([k,val])=>val!=null))};if(v.taxable!=null)update.taxable=v.taxable;if(v.inventoryPolicy)update.inventoryPolicy=v.inventoryPolicy;}
+        if(f.has('cost')&&v.cost!=null)update.inventoryItem={...update.inventoryItem,cost:v.cost};
+        if(f.has('inventory'))inventoryUpdates.push(...quantityUpdates(v,found,destination.locations,rules.locationMap));
+        if(f.has('metafields')&&v.metafields?.length)variantMetadata.push({id:found.id,options:v.optionValues,fields:planMetafields(v.metafields,found.metafields,rules.mode,warnings,p.handle+' variant')});
         if(Object.keys(update).length>1)variantUpdates.push(update);
       }
-      if(f.has('inventory')||f.has('cost'))warnings.push('Existing inventory and costs preserved: '+p.handle);
+      if(inventoryUpdates.length)warnings.push('Stock will change only if destination quantities still match preview: '+p.handle);
     }
-    operations.push({kind:'product',action:isNew?'create':'update',sourceId:p.id,title:p.title,handle:productHandle,targetId:isNew?null:target.id,expected:isNew?null:target.updatedAt,input,variantUpdates});
+    const metafields=f.has('metafields')?planMetafields(p.metafields,isNew?[]:target.metafields,rules.mode,warnings,p.handle):[];
+    const before=isNew?null:{product:snapshotFields(target,input),variants:variantUpdates.map(v=>variantSnapshot(target.variants.find(x=>x.id===v.id),v)),quantities:inventoryUpdates.map(q=>({...q,quantity:q.changeFromQuantity,changeFromQuantity:q.quantity}))};
+    operations.push({kind:'product',action:isNew?'create':'update',sourceId:p.id,title:p.title,handle:productHandle,targetId:isNew?null:target.id,expected:isNew?null:target.updatedAt,input,variantUpdates,quantityUpdates:inventoryUpdates,metafields,variantMetadata,before});
     eligible.add(p.id);
   }
   const byCollection=new Map(destination.collections.map(c=>[c.handle,c]));
@@ -115,12 +130,17 @@ export function createPlan(scan,raw,destination,mappings={}){
     if(target?.automated){conflicts.push({title:c.title,reason:'Destination collection is automated; no manual membership write'});continue}
     if(usedCollections.has(h)){conflicts.push({title:c.title,reason:'Multiple source collections map to the same handle; import separately'});continue}
     usedCollections.add(h);
-    if(c.ruleSet)warnings.push('Automated collection recreated as manual: '+c.title);
+    const automated=!target&&rules.automatedCollections&&Object.keys(rules.vendorMap).length===0&&Object.keys(rules.typeMap).length===0?collectionSources(c.ruleSet):null;
+    if(c.ruleSet&&!automated)warnings.push('Automated collection recreated as manual: '+c.title);
+    if(automated)warnings.push('Automated collection can include matching existing destination products: '+c.title);
     const memberIds=c.members.filter(id=>eligible.has(id));
     if(c.members.length>memberIds.length)warnings.push('Collection '+c.title+': '+(c.members.length-memberIds.length)+' source members not selected or unresolved.');
     const input={title:text(c.title),handle:h,descriptionHtml:html(c.descriptionHtml)};
+    if(rules.fields.includes('seo')&&c.seo)input.seo={title:text(c.seo.title,70),description:text(c.seo.description,320)};
+    if(c.sortOrder)input.sortOrder=c.sortOrder;
+    if(automated)input.sources=automated;
     if(rules.fields.includes('images')&&c.image)input.image={src:c.image.url,altText:text(c.image.alt)};
-    operations.push({kind:'collection',action:target?'merge':'create',sourceId:c.id,title:c.title,handle:h,targetId:target?.id,memberIds,input});
+    operations.push({kind:'collection',action:target?'merge':'create',sourceId:c.id,title:c.title,handle:h,targetId:target?.id,memberIds:automated?[]:memberIds,input,automated:!!automated,metafields:rules.fields.includes('metafields')?planMetafields(c.metafields,target?.metafields,rules.mode,warnings,c.handle):[]});
   }
   for(const a of scan.assets.filter(a=>has(rules.assets,a.id)))operations.push({kind:'asset',action:'create',title:a.alt||a.url,sourceId:a.id,assetMetadata:{kind:a.kind,heading:text(a.heading,200),link:text(a.link,1000)},input:{originalSource:a.url,alt:text(a.alt),contentType:'IMAGE'}});
   if(operations.length===0)throw Error('No eligible records selected');
