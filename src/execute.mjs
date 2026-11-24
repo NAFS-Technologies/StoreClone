@@ -15,10 +15,21 @@ export async function destinationCatalog(api,shop,{metafields=false,menus=false}
 }
 const productSet='mutation Set($input:ProductSetInput!,$identifier:ProductSetIdentifiers){productSet(input:$input,identifier:$identifier,synchronous:true){product{id handle} userErrors{field message}}}';
 const chunks=(list,size)=>Array.from({length:Math.ceil(list.length/size)},(_,i)=>list.slice(i*size,(i+1)*size));
-export async function executePlan(api,shop,plan,{checkpoint=()=>{},mapping=()=>{},authorize=()=>{},reconcile=false,operationKey='import',stage=null}={}){
+export async function executePlan(api,shop,plan,{checkpoint=()=>{},mapping=()=>{},authorize=()=>{},reconcile=false,operationKey='import',stage=null,priorSteps=[],beginStep=()=>true,saveStep=()=>{}}={}){
   const results=[],ids=new Map(),collectionIds=new Map(),metadata=[],handles=new Map(Object.entries(plan.sourceHandles||{}));
-  for(const op of plan.operations){
+  const previous=new Map(priorSteps.map(s=>[s.position,s]));
+  for(const [position,op] of plan.operations.entries()){
     await authorize();
+    const prior=previous.get(position);
+    if(prior){
+      let record=prior.record;
+      if(prior.state==='started'||!record){record={kind:op.kind,sourceId:op.sourceId,title:op.title,action:op.action,status:'review_required',error:'An interrupted operation may have been applied; inspect destination before creating a fresh preview.'};saveStep(position,record);}
+      if(record.id&&['verified','submitted','skipped'].includes(record.status)){if(op.kind==='product')ids.set(op.sourceId,record.id);if(op.kind==='collection')collectionIds.set(op.sourceId,record.id);}
+      if(record.id&&record.metadataState==='pending')metadata.push({op,record,id:record.id,position});
+      if(record.metadataState==='started'){record.metadataState='uncertain';record.status='review_required';record.error='Metadata operation was interrupted; inspect before retry.';saveStep(position,record);}
+      results.push(record);checkpoint(results);continue;
+    }
+    if(!beginStep(position))throw Error('Operation already claimed');
     let record={kind:op.kind,sourceId:op.sourceId,title:op.title,action:op.action};
     try{
       if(op.kind==='product'){
@@ -47,7 +58,7 @@ export async function executePlan(api,shop,plan,{checkpoint=()=>{},mapping=()=>{
           ids.set(op.sourceId,id);mapping(plan.source,op.sourceId,id);
           record={...record,status:'submitted',id};
           if(reconcile){const state=await readProductState(api,shop,id);let verified=verifyProductState(state,op);if(expectedFiles.length){const actual=new Set(await productMediaIds(api,shop,id));verified=verified&&expectedFiles.every(id=>actual.has(id));record.media=verified?'verified':'review_required';}record.verification=verified?'catalog_fields_verified':'mismatch';record.status=verified?(op.input.files?.length&&!stage?'submitted':'verified'):'review_required';if(op.before&&verified&&!op.metafields?.length&&!op.variantMetadata?.some(x=>x.fields.length)&&!(op.input.files?.length)&&!(op.appendImages?.length)){const safe=Object.values(op.before.product).every(v=>v!==null)&&op.before.variants.every(v=>Object.values(v).every(x=>x!==null)&&Object.values(v.inventoryItem||{}).every(x=>x!==null));if(safe&&(Object.keys(op.before.product).length||op.before.variants.length||op.before.quantities.length))record.rollback={before:op.before,afterUpdatedAt:state.updatedAt,after:{product:snapshotFields(state,op.input),variants:op.variantUpdates.map(v=>variantSnapshot(state.variants.find(x=>x.id===v.id),v)),quantities:op.quantityUpdates||[]}};}if(!verified)record.error='Destination catalog fields differ from approved preview';}
-          if(op.metafields?.length||op.variantMetadata?.some(x=>x.fields.length))metadata.push({op,record,id});
+          if(op.metafields?.length||op.variantMetadata?.some(x=>x.fields.length)){record.metadataState='pending';metadata.push({op,record,id,position});}
         }
       }else if(op.kind==='collection'){
         let id=op.targetId;
@@ -60,7 +71,7 @@ export async function executePlan(api,shop,plan,{checkpoint=()=>{},mapping=()=>{
           id=created.collection.id;
         }
         record.id=id;collectionIds.set(op.sourceId,id);
-        if(op.automated){record={...record,status:'submitted',id,verification:'automated_membership_pending'};if(op.metafields?.length)metadata.push({op,record,id});results.push(record);checkpoint(results);continue;}
+        if(op.automated){record={...record,status:'submitted',id,verification:'automated_membership_pending'};if(op.metafields?.length){record.metadataState='pending';metadata.push({op,record,id,position});}results.push(record);saveStep(position,record);checkpoint(results);continue;}
         const {collection}=await api.gql(shop,'query CollectionCheck($id:ID!){collection(id:$id){id ruleSet{appliedDisjunctively}}}',{id});
         if(!collection||collection.ruleSet)throw Error('Destination collection unavailable or now automated');
         const current=await pages(async after=>(await api.gql(shop,'query Membership($id:ID!,$after:String){collection(id:$id){products(first:250,after:$after){nodes{id} pageInfo{hasNextPage endCursor}}}}',{id,after})).collection.products);
@@ -68,7 +79,7 @@ export async function executePlan(api,shop,plan,{checkpoint=()=>{},mapping=()=>{
         for(const productIds of chunks(members,100))checked(await api.gql(shop,'mutation Add($id:ID!,$productIds:[ID!]!){collectionAddProducts(id:$id,productIds:$productIds){collection{id} userErrors{field message}}}',{id,productIds}),'collectionAddProducts');
         record={...record,status:'submitted',id,missingMembers:op.memberIds.filter(id=>!ids.has(id)).length};
         if(reconcile){const actual=await pages(async after=>(await api.gql(shop,'query VerifyMembership($id:ID!,$after:String){collection(id:$id){products(first:250,after:$after){nodes{id} pageInfo{hasNextPage endCursor}}}}',{id,after})).collection.products);const members=new Set(actual.map(p=>p.id));record.verification=op.memberIds.every(s=>members.has(ids.get(s)))?'membership_verified':'mismatch';record.status=record.verification==='membership_verified'&&!op.input.image?'verified':record.verification==='mismatch'?'review_required':'submitted';}
-        if(op.metafields?.length)metadata.push({op,record,id});
+        if(op.metafields?.length){record.metadataState='pending';metadata.push({op,record,id,position});}
       }else if(op.kind==='menu'){
         const mapped=menuItems(op.items,plan.publicOrigin||plan.source,handles,ids,collectionIds);
         if(!mapped.items.length)throw Error('No safe, mapped navigation destinations');
@@ -80,12 +91,13 @@ export async function executePlan(api,shop,plan,{checkpoint=()=>{},mapping=()=>{
         record={...record,id:r.files[0]?.id,status:'submitted',fileStatus:r.files[0]?.fileStatus,assetMetadata:op.assetMetadata};}
       }
     }catch(e){record={...record,status:'review_required',error:String(e.message).slice(0,500)}}
-    results.push(record);checkpoint(results);
+    results.push(record);saveStep(position,record);checkpoint(results);
   }
   // Product references resolve only after all selected product IDs have been mapped.
-  for(const {op,record,id} of metadata){
-    try{await authorize();if(op.metafields?.length&&!(await writeMetafields(api,shop,id,op.metafields,ids)))throw Error('Metafield reconciliation failed');if(op.variantMetadata?.some(x=>x.fields.length)){const variants=await readVariants(api,shop,id);const key=v=>JSON.stringify(v.map(x=>[x.optionName,x.name]).sort((a,b)=>a[0].localeCompare(b[0])));const byOptions=new Map(variants.map(v=>[key(v.optionValues),v.id]));for(const m of op.variantMetadata.filter(x=>x.fields.length)){const owner=m.id||byOptions.get(key(m.options));if(!owner||!(await writeMetafields(api,shop,owner,m.fields,ids)))throw Error('Variant metafield reconciliation failed');}}record.metafields='verified';}
-    catch(e){record.status='review_required';record.error=String(e.message).slice(0,500)}checkpoint(results);
+  for(const {op,record,id,position} of metadata){
+    await authorize();record.metadataState='started';saveStep(position,record);
+    try{if(op.metafields?.length&&!(await writeMetafields(api,shop,id,op.metafields,ids)))throw Error('Metafield reconciliation failed');if(op.variantMetadata?.some(x=>x.fields.length)){const variants=await readVariants(api,shop,id);const key=v=>JSON.stringify(v.map(x=>[x.optionName,x.name]).sort((a,b)=>a[0].localeCompare(b[0])));const byOptions=new Map(variants.map(v=>[key(v.optionValues),v.id]));for(const m of op.variantMetadata.filter(x=>x.fields.length)){const owner=m.id||byOptions.get(key(m.options));if(!owner||!(await writeMetafields(api,shop,owner,m.fields,ids)))throw Error('Variant metafield reconciliation failed');}}record.metafields='verified';record.metadataState='done';}
+    catch(e){record.metadataState='failed';record.status='review_required';record.error=String(e.message).slice(0,500)}saveStep(position,record);checkpoint(results);
   }
   return results;
 }

@@ -31,3 +31,7 @@ No password or anti-bot bypass, no third-party paid-theme cloning, no unlicensed
 ## Catalog fidelity iteration
 
 Implemented portable product, variant and collection metafields, digest-based updates, explicit product-reference remapping, legacy simple automated rules converted to modern collection sources, user-supplied price conversion rate, independent variant fields, compare-and-swap stock updates, post-write verification and guarded rollback for supported existing-product scalar/variant/quantity fields. Do not claim full lossless fidelity: metaobject definitions/entries, non-product references, rich media, larger variant catalogs, image replacement and full rollback remain open. Live Shopify tests are mandatory.
+
+## Durability iteration
+
+Exclusive worker leasing, per-record import checkpoint ledger, interruption-safe continuation, safe stop, tenant daily/active quotas, source-authorized scheduled incremental previews, and explicit destination admin switching have been implemented. A 50k-record synthetic ledger test is included. Outstanding: true bulk JSONL discovery/ingestion, distributed workers and storage, live 5k/20k/50k benchmarks, managed billing, production App Store approval, and automatic scheduled writes (not enabled for safety).
