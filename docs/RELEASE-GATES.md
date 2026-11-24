@@ -35,3 +35,7 @@ Implemented portable product, variant and collection metafields, digest-based up
 ## Durability iteration
 
 Exclusive worker leasing, per-record import checkpoint ledger, interruption-safe continuation, safe stop, tenant daily/active quotas, source-authorized scheduled incremental previews, and explicit destination admin switching have been implemented. A 50k-record synthetic ledger test is included. Outstanding: true bulk JSONL discovery/ingestion, distributed workers and storage, live 5k/20k/50k benchmarks, managed billing, production App Store approval, and automatic scheduled writes (not enabled for safety).
+
+## Preflight (read-only)
+
+Run the credential-safe `npm run preflight:shopify` against two distinct development shops, using authorized Admin API tokens in a private environment. It verifies API version and access scopes, collects the actual statically resolvable `api.gql` call documents and validates their syntax and schema against each store. A nonzero exit blocks release. It does not execute mutations, test merchant session/token exchange, staff authorization, webhook delivery, media uploads, or embedded UX. Record its result, then perform the complete Gate A fixture migration and reconciliation; never use production stores as test fixtures.
