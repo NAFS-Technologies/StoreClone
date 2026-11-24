@@ -1,0 +1,29 @@
+# Release gates
+
+## Gate A — functional development-store validation
+
+- Install into two fresh development stores; verify App Bridge, token claims, managed install, offline exchange and refresh, source pairing/revocation and HMAC webhook delivery.
+- Test actual storefront endpoints on stores using current themes, market currency, pagination, password-protected stores and unavailable collections.
+- Validate all GraphQL documents against API 2026-10 and execute real imports (simple/default variant, three options, multi-variant, collection membership, images, SEO, taxonomy, inventory/cost/location mapping).
+- Re-scan destination after mutation; reconcile actual fields and media status. Check draft/unpublished behavior. Test repeated confirmation, stale preview, partial mutation failures and process interruption.
+- Confirm least-privilege staff behavior and shop deletion; verify public app security/compliance requirements.
+- Test embedded mobile/desktop UI, keyboard workflow, accessible labels and confirmation dialog.
+- Confirm theme block installs and renders in an unpublished Online Store 2.0 theme.
+
+## Gate B — fidelity and control
+
+- Stable bulk JSONL discovery and imports; performance and memory tests at 5k, 20k, 50k products.
+- Precise field-level variant overrides, full safe variant creation/update, image append/replace, cost and stock update with compare-and-set, per-field before/after diff, durable compensating rollback with post-write concurrency guards.
+- Automated collection conditions using current collection source schema; metafield definitions and reference remapping, metaobjects, variants >250, shipping/tax, video and 3D media, navigation and rich content.
+- Staged media download/upload, content hashes, image reconciliation, linked image handling, theme-aware slider/banner mapping and destination preview.
+- Connected-store destination picker via explicit authorization without cross-tenant access, location and taxonomy selectors, currency handling and optional publishing with exact channel selection.
+
+## Gate C — production architecture
+
+- Migrate queue/database to PostgreSQL and Valkey-backed workers, tenant-scoped rate limiting, job leasing, safe resumability/retries, cancellation, job progress and reports.
+- Add retention policy, source link revocation cleanup, credential rotation and backups, observability, secure deployment, abuse prevention, load tests and disaster recovery.
+- Validate policy and IP/content permission workflows, accessibility, Shopify App Store listing/billing, terms and privacy policy. No public release before gates pass.
+
+## Intentional boundaries
+
+No password or anti-bot bypass, no third-party paid-theme cloning, no unlicensed media reuse, no access to orders/customers/payments, no automatic live theme changes, no automatic publishing of new products. Do not label a submitted GraphQL mutation as verified until destination reconciliation completes.

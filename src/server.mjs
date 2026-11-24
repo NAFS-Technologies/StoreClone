@@ -1,0 +1,183 @@
+import {createServer} from 'node:http';
+import {readFileSync} from 'node:fs';
+import {randomBytes,createHash,createHmac} from 'node:crypto';
+import {openDb,jobs,purgeShop} from './db.mjs';
+import {verifySession,shopDomain,equal,publicUrl} from './security.mjs';
+import {shopify} from './shopify.mjs';
+import {discoverPublic,discoverAdmin} from './discovery.mjs';
+import {createPlan} from './planner.mjs';
+import {destinationCatalog,executePlan} from './execute.mjs';
+
+const env=process.env,key=env.SHOPIFY_API_KEY,secret=env.SHOPIFY_API_SECRET;
+const encryptionKey=Buffer.from(env.ENCRYPTION_KEY||'','hex');
+if(!key||!secret||encryptionKey.length!==32||!env.APP_URL)throw Error('Set SHOPIFY_API_KEY, SHOPIFY_API_SECRET, ENCRYPTION_KEY and APP_URL');
+const db=openDb(env.DATABASE_PATH||'./data/storeclone.sqlite'),store=jobs(db),api=shopify(db,{key,secret,encryptionKey});
+store.recover();
+const hash=s=>createHash('sha256').update(s).digest('hex');
+const linked=(destination,source)=>!!db.prepare('SELECT 1 FROM links WHERE destination=? AND source=?').get(destination,source);
+function authorize(job){
+  if(!store.get(job.shop,job.id))throw Error('Job authorization removed');
+  if(!db.prepare('SELECT 1 FROM shops WHERE shop=?').get(job.shop))throw Error('Destination authorization revoked');
+  if(job.data.sourceShop&&!linked(job.shop,job.data.sourceShop))throw Error('Source authorization revoked');
+}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function worker(){
+  while(true){
+    const job=store.next();
+    if(!job||!store.claim(job)){await sleep(1000);continue}
+    try{
+      authorize(job);
+      if(job.kind==='scan'){
+        const scan=job.data.sourceShop?await discoverAdmin(api,job.data.sourceShop):await discoverPublic(job.data.url,{media:job.data.media});
+        authorize(job);store.set(job,'complete',scan);
+      }else if(job.kind==='preview'){
+        const scan=store.get(job.shop,job.data.scanId);
+        if(scan?.status!=='complete'||scan.kind!=='scan')throw Error('Scan is not available');
+        const dest=await destinationCatalog(api,job.shop);
+        const mappings=Object.fromEntries(db.prepare('SELECT source_id,dest_id FROM mappings WHERE shop=? AND source=?').all(job.shop,scan.result.source).map(x=>[x.source_id,x.dest_id]));
+        const plan=createPlan(scan.result,job.data.rules,dest,mappings);
+        authorize(job);store.set(job,'complete',plan);
+      }else if(job.kind==='import'){
+        const preview=store.get(job.shop,job.data.previewId);
+        if(preview?.status!=='complete'||preview.kind!=='preview')throw Error('Preview is not available');
+        const results=await executePlan(api,job.shop,preview.result,{
+          authorize:()=>authorize(job),
+          checkpoint:r=>store.set(job,'running',{records:r}),
+          mapping:(source,id,dest)=>db.prepare('INSERT INTO mappings VALUES(?,?,?,?) ON CONFLICT(shop,source,source_id) DO UPDATE SET dest_id=excluded.dest_id').run(job.shop,source,id,dest)
+        });
+        store.set(job,results.some(r=>r.status==='review_required'||r.missingMembers)?'review_required':'complete',{records:results});
+      }
+    }catch(e){
+      const previous=store.get(job.shop,job.id)?.result;
+      store.set(job,'failed',{...previous,error:String(e.message).slice(0,500)});
+    }
+  }
+}
+worker().catch(()=>{console.error('Worker stopped');process.exit(1)});
+const index=readFileSync(new URL('../public/index.html',import.meta.url),'utf8').replaceAll('__SHOPIFY_API_KEY__',key.replace(/[^a-zA-Z0-9_-]/g,''));
+const staticFiles={'/app.js':['text/javascript; charset=utf-8',readFileSync(new URL('../public/app.js',import.meta.url))],'/style.css':['text/css; charset=utf-8',readFileSync(new URL('../public/style.css',import.meta.url))]};
+function send(res,code,payload){
+  res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+  res.end(JSON.stringify(payload));
+}
+async function body(req,limit=2_000_000){
+  const chunks=[];let count=0;
+  for await(const chunk of req){count+=chunk.length;if(count>limit)throw Error('Request exceeds size limit');chunks.push(chunk)}
+  return Buffer.concat(chunks);
+}
+function summarize(job,url){
+  const common={id:job.id,kind:job.kind,status:job.status,updated:job.updated};
+  if(job.kind==='scan'&&job.status==='complete'){
+    const r=job.result,query=(url.searchParams.get('q')||'').toLowerCase(),page=Math.max(1,Number(url.searchParams.get('page'))||1);
+    const products=r.products.filter(p=>[p.title,p.handle,p.vendor,p.productType].some(v=>String(v||'').toLowerCase().includes(query)));
+    return {...common,source:r.source,currency:r.currency,warnings:r.warnings,counts:{products:r.products.length,variants:r.products.reduce((a,p)=>a+p.variants.length,0),images:r.products.reduce((a,p)=>a+p.images.length,0),collections:r.collections.length,brands:new Set(r.products.map(p=>p.vendor).filter(Boolean)).size,types:new Set(r.products.map(p=>p.productType).filter(Boolean)).size,assets:r.assets.length},products:products.slice((page-1)*50,page*50).map(p=>({id:p.id,title:p.title,handle:p.handle,vendor:p.vendor,productType:p.productType,variants:p.variants.length,images:p.images.length,incomplete:p.incomplete})),totalFiltered:products.length,page,collections:r.collections.map(c=>({id:c.id,title:c.title,handle:c.handle,members:c.members.length})),assets:r.assets,locations:[...new Map(r.products.flatMap(p=>p.variants.flatMap(v=>(v.inventory||[]).map(l=>[l.location,{id:l.location,name:l.name}])))).values()]};
+  }
+  if(job.kind==='preview'&&job.status==='complete'){
+    const r=job.result;
+    return {...common,source:r.source,destinationCurrency:r.destinationCurrency,counts:r.operations.reduce((a,o)=>(a[o.kind+':'+o.action]=(a[o.kind+':'+o.action]||0)+1,a),{}),operations:r.operations.map(o=>({kind:o.kind,action:o.action,title:o.title,handle:o.handle,targetId:o.targetId,fields:Object.keys(o.input||{}),variantUpdates:o.variantUpdates?.length||0,members:o.memberIds?.length||0})),conflicts:r.conflicts,warnings:r.warnings};
+  }
+  return {...common,result:job.result};
+}
+const server=createServer(async(req,res)=>{
+  const url=new URL(req.url,'http://localhost');
+  const method=req.method;
+  try{
+    if(url.pathname==='/health'&&method==='GET')return send(res,200,{status:'ok'});
+    if(url.pathname==='/webhooks'&&method==='POST'){
+      const raw=await body(req),sig=String(req.headers['x-shopify-hmac-sha256']||'');
+      if(!equal(createHmac('sha256',secret).update(raw).digest('base64'),sig))return send(res,401,{error:'Invalid signature'});
+      const data=JSON.parse(raw.toString('utf8')),shop=shopDomain(String(req.headers['x-shopify-shop-domain']||''));
+      if(data.shop_domain&&shopDomain(data.shop_domain)!==shop)return send(res,400,{error:'Shop mismatch'});
+      const topic=req.headers['x-shopify-topic'];
+      if(topic==='app/uninstalled'||topic==='shop/redact')purgeShop(db,shop);
+      // No customer records are stored or accessed by this app.
+      return send(res,200,{ok:true});
+    }
+    if(url.pathname==='/'&&method==='GET'){
+      let shop;try{shop=shopDomain(url.searchParams.get('shop')||'')}catch{return send(res,400,{error:'Open StoreClone from Shopify Admin'})}
+      res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; script-src 'self' https://cdn.shopify.com; style-src 'self'; img-src 'self' https://cdn.shopify.com https://*.myshopify.com data:; connect-src 'self' https://*.shopify.com; frame-ancestors https://"+shop+" https://admin.shopify.com; base-uri 'none'; object-src 'none'",'Cache-Control':'no-store'});
+      return res.end(index);
+    }
+    if(staticFiles[url.pathname]&&method==='GET'){const [type,data]=staticFiles[url.pathname];res.writeHead(200,{'Content-Type':type,'X-Content-Type-Options':'nosniff'});return res.end(data)}
+    if(!url.pathname.startsWith('/api/'))return send(res,404,{error:'Not found'});
+    const session=String(req.headers.authorization||'').replace(/^Bearer /,'');
+    let shop;try{shop=verifySession(session,key,secret).shop}catch{return send(res,401,{error:'Open the app from Shopify Admin to authenticate'})}
+    await api.token(shop,session);
+    if(url.pathname==='/api/me'&&method==='GET'){
+      const sources=db.prepare('SELECT source FROM links WHERE destination=? ORDER BY source').all(shop).map(r=>r.source);
+      const locations=await api.gql(shop,'query Locations{locations(first:100){nodes{id name}}}');
+      return send(res,200,{shop,sources,locations:locations.locations.nodes});
+    }
+    if(url.pathname==='/api/jobs'&&method==='GET')return send(res,200,{jobs:store.list(shop)});
+    if(url.pathname==='/api/presets'&&method==='GET')return send(res,200,{presets:db.prepare('SELECT name,data FROM presets WHERE shop=? ORDER BY name').all(shop).map(r=>({name:r.name,rules:JSON.parse(r.data)}))});
+    const jobMatch=url.pathname.match(/^\/api\/jobs\/([a-f0-9-]{36})$/);
+    if(jobMatch&&method==='GET'){
+      const job=store.get(shop,jobMatch[1]);if(!job)return send(res,404,{error:'Job not found'});
+      if(job.data.sourceShop&&!linked(shop,job.data.sourceShop))return send(res,403,{error:'Source authorization revoked'});
+      return send(res,200,summarize(job,url));
+    }
+    if(method!=='POST')return send(res,404,{error:'Not found'});
+    if(!String(req.headers['content-type']||'').startsWith('application/json'))return send(res,415,{error:'JSON required'});
+    const data=JSON.parse((await body(req)).toString('utf8')||'{}');
+    if(url.pathname==='/api/link/create'){
+      const destination=shopDomain(data.destination);
+      if(destination===shop)throw Error('Source and destination must differ');
+      const code=randomBytes(24).toString('base64url');
+      db.prepare('DELETE FROM codes WHERE expires<? OR source=? AND destination=?').run(Date.now(),shop,destination);
+      db.prepare('INSERT INTO codes VALUES(?,?,?,?)').run(hash(code),shop,destination,Date.now()+600000);
+      return send(res,200,{code,expiresIn:600});
+    }
+    if(url.pathname==='/api/link/claim'){
+      const id=hash(String(data.code||''));
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        const row=db.prepare('SELECT * FROM codes WHERE hash=? AND destination=? AND expires>?').get(id,shop,Date.now());
+        if(!row)throw Error('Code expired, invalid or intended for another destination');
+        if(!db.prepare('SELECT 1 FROM shops WHERE shop=?').get(row.source))throw Error('Source authorization expired');
+        db.prepare('INSERT OR IGNORE INTO links VALUES(?,?)').run(shop,row.source);
+        db.prepare('DELETE FROM codes WHERE hash=?').run(id);db.exec('COMMIT');
+        return send(res,200,{source:row.source});
+      }catch(e){db.exec('ROLLBACK');throw e}
+    }
+    if(url.pathname==='/api/link/revoke'){
+      const other=shopDomain(data.shop);
+      db.prepare('DELETE FROM links WHERE (destination=? AND source=?) OR (destination=? AND source=?)').run(shop,other,other,shop);
+      return send(res,200,{ok:true});
+    }
+    if(url.pathname==='/api/presets'){
+      const name=String(data.name||'').trim().slice(0,100);
+      if(!name)throw Error('Preset name required');
+      const {rights,currencyConfirmed,...rules}=data.rules||{};
+      db.prepare('INSERT INTO presets VALUES(?,?,?) ON CONFLICT(shop,name) DO UPDATE SET data=excluded.data').run(shop,name,JSON.stringify(rules));
+      return send(res,200,{ok:true});
+    }
+    if(url.pathname==='/api/scan'){
+      let input;
+      if(data.sourceShop){const sourceShop=shopDomain(data.sourceShop);if(!linked(shop,sourceShop))throw Error('Source shop has not authorized this destination');input={sourceShop}}
+      else input={url:publicUrl(String(data.url||'')).href,media:data.media===true};
+      if(db.prepare("SELECT count(*) AS n FROM jobs WHERE shop=? AND status IN ('queued','running')").get(shop).n>=3)throw Error('Too many active jobs');
+      return send(res,202,{id:store.create(shop,'scan',input)});
+    }
+    if(url.pathname==='/api/preview'){
+      if(db.prepare("SELECT count(*) AS n FROM jobs WHERE shop=? AND status IN ('queued','running')").get(shop).n>=3)throw Error('Too many active jobs');
+      const scan=store.get(shop,data.scanId);
+      if(scan?.kind!=='scan'||scan.status!=='complete')throw Error('Complete a scan first');
+      if(scan.data.sourceShop&&!linked(shop,scan.data.sourceShop))throw Error('Source authorization revoked');
+      return send(res,202,{id:store.create(shop,'preview',{scanId:scan.id,sourceShop:scan.data.sourceShop,rules:data.rules})});
+    }
+    if(url.pathname==='/api/import'){
+      if(db.prepare("SELECT count(*) AS n FROM jobs WHERE shop=? AND status IN ('queued','running')").get(shop).n>=3)throw Error('Too many active jobs');
+      if(data.confirm!==true)throw Error('Explicit import confirmation required');
+      const preview=store.get(shop,data.previewId);
+      if(preview?.kind!=='preview'||preview.status!=='complete'||Date.now()-preview.updated>3600000)throw Error('Generate a fresh preview first');
+      if(preview.data.sourceShop&&!linked(shop,preview.data.sourceShop))throw Error('Source authorization revoked');
+      const previous=db.prepare("SELECT id FROM jobs WHERE shop=? AND kind='import' AND json_extract(data,'$.previewId')=?").get(shop,preview.id);
+      if(previous)return send(res,200,{id:previous.id});
+      return send(res,202,{id:store.create(shop,'import',{previewId:preview.id,sourceShop:preview.data.sourceShop})});
+    }
+    if(url.pathname==='/api/cancel')return send(res,200,{cancelled:store.cancel(shop,data.id)});
+    return send(res,404,{error:'Not found'});
+  }catch(e){return send(res,400,{error:String(e.message).slice(0,500)})}
+});
+server.requestTimeout=30000;
+server.listen(Number(env.PORT||3000),'0.0.0.0',()=>console.log('StoreClone listening'));

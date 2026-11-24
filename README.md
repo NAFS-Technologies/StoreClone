@@ -1,5 +1,35 @@
-# StoreClone
+# StoreClone · NAFS Technologies
 
-Shopify catalog migration and selective storefront media import by NAFS Technologies.
+**Development release (0.1.0), not yet production-certified.** An embedded Shopify app for merchants who own or have permission to reuse a source catalog. Paste a source URL or pair an authorized Shopify store, scan, select records, configure destination mappings and overrides, preview, and explicitly confirm an import.
 
-Development takes place on reviewable branches. No production deployment is implied.
+## Run locally / deploy
+
+1. Create a Shopify app in the Dev Dashboard and a development store. Enable embedded app, managed installation and the scopes in `shopify.app.toml`. Set the app URL and webhook URLs to your HTTPS endpoint, replace the client ID, and deploy the app configuration with Shopify CLI.
+2. Copy `.env.example` to `.env`. Populate `SHOPIFY_API_KEY`, `SHOPIFY_API_SECRET`, `APP_URL`, and a persistent random 32-byte `ENCRYPTION_KEY` (e.g. `openssl rand -hex 32`). Never commit credentials.
+3. Use Node.js 24: `npm install`, `npm test`, then `node --env-file=.env src/server.mjs`. Or run `docker compose up --build -d` behind an HTTPS reverse proxy. Persist the data volume and encryption key. The HTTP port is intentionally bound to loopback in Compose.
+4. Install/open StoreClone from the destination Shopify Admin. The app verifies App Bridge ID tokens, exchanges them for encrypted expiring offline tokens and refreshes those tokens as needed.
+5. For an authenticated source, install the same app on the source, open it there, generate a one-time destination-specific pairing code, and redeem it in the destination. Revoke pairing from either store when needed.
+6. Scan the public URL or authorized source, select individual products/collections/assets, set mappings and price adjustments, confirm rights and currency, review conflicts, and approve the immutable preview. New products are drafts; collections are created unpublished.
+7. Review submitted and review-required records in history. Shopify processes images asynchronously; inspect the actual Shopify catalog and Files after import. Download JSON reports. Never blindly rerun an interrupted import; scan and preview again first.
+
+## Implemented
+
+- Public homepage, product and collection URL discovery via exposed storefront JSON, plus heuristic homepage media candidate discovery. No password, anti-bot, or access-control bypass.
+- Authorized catalog discovery, including taxonomy, SEO, variants, inventory available quantities, unit cost and collection membership. Source-store pairing is explicit and destination-bound.
+- Catalog selection and individual exclusions, collection/media checkboxes, source/destination mappings, SKU prefix, price adjustment and reusable presets.
+- Existing-product matching by persisted source ID, exact handle, SKU or barcode; conflict exclusion for ambiguous matches.
+- Draft product creation via GraphQL productSet, with images, variants, vendor/type/tags, taxonomy and supported metadata. Explicitly mapped stock/cost on **new** products only.
+- Selected scalar field updates, non-destructive matched variant updates, skip/duplicate options, manual collection creation and additive membership. No existing variant deletion or existing image replacement.
+- Optional Shopify Files import of discovered Shopify CDN image candidates; portable result report with banner metadata. Theme block included for merchant-driven reuse of imported files.
+- Persistent single-process SQLite queue, checkpoints, history, idempotent confirmation, cancellation of queued jobs, encrypted shop tokens, signed webhooks, SSRF protections, sanitized descriptions.
+- Docker deployment files, development tests, and CI workflow.
+
+## Safety and limitations
+
+Public URLs do not expose exact stock, costs, private fields or unpublished products. Product and collection endpoints may be unavailable or incomplete. Media from custom/external CDNs is not yet supported. Automated collections are reconstructed as manual memberships, not as rules. Collections use the current compatible legacy GraphQL mutation arguments; migrate to the new collection source model before deprecation removal. Inventory import sets available quantities at explicitly mapped locations; source quantities may have changed by execution. Existing variant structure, images and inventory are preserved. No customer, order, payment or private theme data is accessed. The app does not overwrite or publish theme files.
+
+The initial backend intentionally uses Node.js, SQLite and a single-process queue rather than the eventual PostgreSQL/Valkey/worker stack. Do not run multiple replicas against the same database. 50k-product performance, Shopify GraphQL schema compatibility, live token exchange/refresh, staff authorization, app distribution, review and install flows are **not certified until validated in real development stores**. No claim of lossless migration or successful execution against live stores is made. Full rollback, automated rule recreation, reference metafields/metaobjects, videos, navigation, currency conversion, staged uploads, incremental/scheduled synchronization, billing and multi-worker operations remain outstanding. See `docs/RELEASE-GATES.md`.
+
+## Tests
+
+`npm test` runs local unit/integration tests with mocked Shopify and source responses. `npm run check` also checks the application entry points. GitHub Actions installs dependencies and runs these checks. Mock tests do not replace live Shopify sandbox validation. Use a fresh development store for the first end-to-end import, and take a backup before any production migration.

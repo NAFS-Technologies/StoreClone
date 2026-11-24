@@ -1,0 +1,128 @@
+import {createHash} from 'node:crypto';
+import sanitize from 'sanitize-html';
+const FIELDS=['description','vendor','type','tags','category','seo','variants','images','inventory','cost'];
+const text=(x,n=255)=>String(x??'').slice(0,n);
+const handle=x=>{if(typeof x!=='string'||!/^[a-z0-9][a-z0-9-]{0,254}$/.test(x))throw Error('Invalid handle: '+x);return x};
+const dict=x=>x&&typeof x==='object'&&!Array.isArray(x)?x:{};
+const pick=(map,key,fallback)=>Object.hasOwn(map,key)?String(map[key]):fallback;
+const html=x=>sanitize(x||'',{allowedTags:sanitize.defaults.allowedTags.concat(['img']),allowedAttributes:{a:['href','title'],img:['src','alt','width','height']},allowedSchemes:['https','mailto'],allowProtocolRelative:false});
+const optionKey=v=>JSON.stringify((v.optionValues||[]).map(o=>[o.optionName,o.name]).sort((a,b)=>a[0].localeCompare(b[0])));
+const slug=s=>createHash('sha256').update(s).digest('hex').slice(0,10);
+export function normalizeRules(raw){
+  const fields=Array.isArray(raw.fields)?[...new Set(raw.fields)]:[];
+  if(fields.some(f=>!FIELDS.includes(f)))throw Error('Unknown field selection');
+  const mode=raw.mode||'skip';
+  if(!['skip','merge','overwrite','duplicate'].includes(mode))throw Error('Unknown conflict mode');
+  const pricePct=Number(raw.pricePct??0);
+  if(!Number.isFinite(pricePct)||pricePct< -100||pricePct>10000)throw Error('Price adjustment must be between -100 and 10000 percent');
+  if((fields.includes('inventory')||fields.includes('cost'))&&!fields.includes('variants'))throw Error('Inventory and cost require variant import');
+  const selection=v=>v==='all'?'all':Array.isArray(v)?[...new Set(v.map(String))]:[];
+  return {fields,mode,pricePct,products:selection(raw.products),excludedProducts:selection(Array.isArray(raw.excludedProducts)?raw.excludedProducts:[]),collections:selection(raw.collections),assets:selection(raw.assets),vendorMap:dict(raw.vendorMap),typeMap:dict(raw.typeMap),collectionMap:dict(raw.collectionMap),locationMap:dict(raw.locationMap),categoryMap:dict(raw.categoryMap),skuPrefix:text(raw.skuPrefix,50),rights:raw.rights===true,currencyConfirmed:raw.currencyConfirmed===true,title:raw.title===true};
+}
+const has=(selection,id)=>selection==='all'||selection.includes(id);
+const price=(v,pct)=>{if(v==null||v==='')return undefined;const n=Number(v)*(1+pct/100);if(!Number.isFinite(n)||n<0||n>999999999)throw Error('Invalid adjusted price');return n.toFixed(2)};
+export function createPlan(scan,raw,destination,mappings={}){
+  const rules=normalizeRules(raw),warnings=[...scan.warnings],operations=[],conflicts=[];
+  if(!rules.rights)throw Error('Confirm authorization to reuse source data');
+  if(!rules.currencyConfirmed&&(rules.fields.includes('variants')||rules.fields.includes('cost')))throw Error('Confirm price currency and adjustment');
+  if((rules.fields.includes('inventory')||rules.fields.includes('cost'))&&!scan.currency)throw Error('Inventory and cost require an authorized source');
+  if(rules.fields.includes('cost')&&scan.currency!==destination.currency)throw Error('Cost import requires matching currencies');
+  const existingById=new Map(destination.products.map(p=>[p.id,p]));
+  const byHandle=new Map(destination.products.map(p=>[p.handle,p]));
+  const bySku=new Map(),byBarcode=new Map();
+  for(const p of destination.products)for(const v of p.variants||[]){
+    for(const [index,key] of [[bySku,v.sku],[byBarcode,v.barcode]])if(key){const a=index.get(key)||new Set();a.add(p.id);index.set(key,a)}
+  }
+  const reserved=new Set(byHandle.keys()),matched=new Set(),eligible=new Set();
+  for(const p of scan.products.filter(p=>has(rules.products,p.id)&&!rules.excludedProducts.includes(p.id))){
+    if(p.incomplete){conflicts.push({title:p.title,reason:'Source data incomplete'});continue}
+    const mapped=Object.hasOwn(mappings,p.id)?existingById.get(mappings[p.id]):undefined;
+    const candidates=new Set();
+    for(const v of p.variants||[])for(const [index,key] of [[bySku,v.sku],[byBarcode,v.barcode]])if(key)for(const id of index.get(key)||[])candidates.add(id);
+    const exact=byHandle.get(p.handle);if(exact)candidates.add(exact.id);
+    if(!mapped&&rules.mode!=='duplicate'&&candidates.size>1){conflicts.push({title:p.title,reason:'Ambiguous SKU, barcode or handle match'});continue}
+    const target=mapped||(candidates.size===1?existingById.get([...candidates][0]):undefined);
+    if(mapped&&[...candidates].some(id=>id!==mapped.id)&&rules.mode!=='duplicate'){conflicts.push({title:p.title,reason:'Prior source mapping conflicts with a different destination match'});continue}
+    if(target&&rules.mode==='skip'){operations.push({kind:'product',action:'skip',sourceId:p.id,title:p.title,targetId:target.id});eligible.add(p.id);continue}
+    const isNew=!target||rules.mode==='duplicate';
+    if(!isNew&&(matched.has(target.id)||target.incomplete)){conflicts.push({title:p.title,reason:'Destination match duplicated or incomplete'});continue}
+    if(!isNew)matched.add(target.id);
+    let productHandle=handle(p.handle);
+    if(isNew&&reserved.has(productHandle)){
+      if(rules.mode!=='duplicate'){conflicts.push({title:p.title,reason:'Destination handle reserved'});continue}
+      productHandle=handle(p.handle.slice(0,240)+'-clone-'+slug(scan.source+p.id));
+      if(reserved.has(productHandle)){conflicts.push({title:p.title,reason:'Duplicate copy already exists'});continue}
+    }
+    if(isNew)reserved.add(productHandle);
+    const f=new Set(rules.fields),input={},variantUpdates=[];
+    if(isNew){Object.assign(input,{title:text(p.title),handle:productHandle,status:'DRAFT'})}else if(rules.title)input.title=text(p.title);
+    if(f.has('description'))input.descriptionHtml=html(p.descriptionHtml);
+    if(f.has('vendor'))input.vendor=text(pick(rules.vendorMap,p.vendor,p.vendor));
+    if(f.has('type'))input.productType=text(pick(rules.typeMap,p.productType,p.productType));
+    if(f.has('tags'))input.tags=rules.mode==='merge'&&!isNew?[...new Set([...(target.tags||[]),...p.tags])]:p.tags;
+    if(f.has('category')){
+      const category=pick(rules.categoryMap,p.category||p.productType,p.category||'');
+      if(category){if(!/^gid:\/\/shopify\/TaxonomyCategory\/[a-z0-9-]+$/i.test(category))throw Error('Invalid taxonomy category ID');input.category=category}
+    }
+    if(f.has('seo')&&p.seo)input.seo={title:text(p.seo.title,70),description:text(p.seo.description,320)};
+    if(isNew&&f.has('images')&&p.images.length){if(p.images.length>250){conflicts.push({title:p.title,reason:'More than 250 images; split media import'});continue}input.files=p.images.map(i=>({originalSource:i.url,alt:text(i.alt),contentType:'IMAGE'}));}
+    if(!isNew&&f.has('images')&&p.images.length)warnings.push('Existing product images preserved: '+p.handle);
+    if(isNew&&!f.has('variants'))warnings.push('Draft will use Shopify default variant; no source prices or inventory imported: '+p.handle);
+    if(f.has('variants')&&isNew&&p.variants.length){
+      if(p.options.length>3||p.variants.length>250){conflicts.push({title:p.title,reason:'Variant or option count exceeds safe per-product limit'});continue}
+      input.productOptions=p.options.map(o=>({name:o.name,position:o.position,values:o.values.map(name=>({name}))}));
+      input.variants=p.variants.map(v=>{
+        if(v.optionValues.some(o=>!o.name||!o.optionName))throw Error('Invalid option values for '+p.handle);
+        const x={optionValues:v.optionValues,price:price(v.price,rules.pricePct),compareAtPrice:price(v.compareAtPrice,rules.pricePct)};
+        if(v.sku!=null)x.sku=text(rules.skuPrefix+v.sku);
+        if(v.barcode)x.barcode=v.barcode;
+        if(f.has('images')&&v.imageId){const i=p.images.find(i=>i.id===v.imageId);if(i)x.file={originalSource:i.url,alt:text(i.alt),contentType:'IMAGE'}}
+        if(f.has('inventory')||f.has('cost')){
+          x.inventoryItem={};
+          if(f.has('cost')&&v.cost!=null)x.inventoryItem.cost=v.cost;
+          if(f.has('inventory')&&v.tracked===true){
+            x.inventoryItem.tracked=true;
+            const quantities=(v.inventory||[]).map(l=>({locationId:rules.locationMap[l.location],name:'available',quantity:l.quantity}));
+            if(quantities.some(q=>!destination.locations.some(l=>l.id===q.locationId)||!Number.isInteger(q.quantity))||new Set(quantities.map(q=>q.locationId)).size!==quantities.length)throw Error('Map each source inventory location to a distinct destination location for '+p.handle);
+            if(quantities.length)x.inventoryQuantities=quantities;
+          }
+        }
+        return x;
+      });
+    }else if(f.has('variants')&&!isNew){
+      const destOptions=new Map((target.variants||[]).map(v=>[optionKey(v),v]));
+      for(const v of p.variants){
+        const found=destOptions.get(optionKey(v));
+        if(!found){warnings.push('Unmatched variant preserved/skipped: '+p.handle);continue}
+        const update={id:found.id};
+        if(v.price!=null)update.price=price(v.price,rules.pricePct);
+        if(v.compareAtPrice!=null)update.compareAtPrice=price(v.compareAtPrice,rules.pricePct);
+        if(v.sku!=null)update.inventoryItem={sku:text(rules.skuPrefix+v.sku)};
+        if(v.barcode)update.barcode=v.barcode;
+        if(Object.keys(update).length>1)variantUpdates.push(update);
+      }
+      if(f.has('inventory')||f.has('cost'))warnings.push('Existing inventory and costs preserved: '+p.handle);
+    }
+    operations.push({kind:'product',action:isNew?'create':'update',sourceId:p.id,title:p.title,handle:productHandle,targetId:isNew?null:target.id,expected:isNew?null:target.updatedAt,input,variantUpdates});
+    eligible.add(p.id);
+  }
+  const byCollection=new Map(destination.collections.map(c=>[c.handle,c]));
+  const usedCollections=new Set();
+  for(const c of scan.collections.filter(c=>has(rules.collections,c.id))){
+    const mapped=pick(rules.collectionMap,c.handle,c.handle);
+    if(mapped==='')continue;
+    const h=handle(mapped),target=byCollection.get(h);
+    if(target?.automated){conflicts.push({title:c.title,reason:'Destination collection is automated; no manual membership write'});continue}
+    if(usedCollections.has(h)){conflicts.push({title:c.title,reason:'Multiple source collections map to the same handle; import separately'});continue}
+    usedCollections.add(h);
+    if(c.ruleSet)warnings.push('Automated collection recreated as manual: '+c.title);
+    const memberIds=c.members.filter(id=>eligible.has(id));
+    if(c.members.length>memberIds.length)warnings.push('Collection '+c.title+': '+(c.members.length-memberIds.length)+' source members not selected or unresolved.');
+    const input={title:text(c.title),handle:h,descriptionHtml:html(c.descriptionHtml)};
+    if(rules.fields.includes('images')&&c.image)input.image={src:c.image.url,altText:text(c.image.alt)};
+    operations.push({kind:'collection',action:target?'merge':'create',sourceId:c.id,title:c.title,handle:h,targetId:target?.id,memberIds,input});
+  }
+  for(const a of scan.assets.filter(a=>has(rules.assets,a.id)))operations.push({kind:'asset',action:'create',title:a.alt||a.url,sourceId:a.id,assetMetadata:{kind:a.kind,heading:text(a.heading,200),link:text(a.link,1000)},input:{originalSource:a.url,alt:text(a.alt),contentType:'IMAGE'}});
+  if(operations.length===0)throw Error('No eligible records selected');
+  return {source:scan.source,rules,operations,conflicts,warnings:[...new Set(warnings)],destinationCurrency:destination.currency};
+}
