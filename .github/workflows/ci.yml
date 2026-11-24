@@ -16,7 +16,7 @@ jobs:
           node-version: '24'
       - run: npm install --ignore-scripts
       - name: Dependency advisory report
-        run: npm audit --omit=dev --audit-level=high
+        run: npm audit --omit=dev --audit-level=moderate
       - run: |
           for file in src/*.mjs public/*.js test/*.mjs; do node --check "$file"; done
           npm test
