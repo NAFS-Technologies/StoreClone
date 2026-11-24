@@ -122,7 +122,7 @@ export function createPlan(scan,raw,destination,mappings={}){
     if(rules.fields.includes('images')&&c.image)input.image={src:c.image.url,altText:text(c.image.alt)};
     operations.push({kind:'collection',action:target?'merge':'create',sourceId:c.id,title:c.title,handle:h,targetId:target?.id,memberIds,input});
   }
-  for(const a of scan.assets.filter(a=>has(rules.assets,a.id)))operations.push({kind:'asset',action:'create',title:a.alt||a.url,sourceId:a.id,input:{originalSource:a.url,alt:text(a.alt),contentType:'IMAGE'}});
+  for(const a of scan.assets.filter(a=>has(rules.assets,a.id)))operations.push({kind:'asset',action:'create',title:a.alt||a.url,sourceId:a.id,assetMetadata:{kind:a.kind,heading:text(a.heading,200),link:text(a.link,1000)},input:{originalSource:a.url,alt:text(a.alt),contentType:'IMAGE'}});
   if(operations.length===0)throw Error('No eligible records selected');
   return {source:scan.source,rules,operations,conflicts,warnings:[...new Set(warnings)],destinationCurrency:destination.currency};
 }

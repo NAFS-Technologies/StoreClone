@@ -56,7 +56,7 @@ export async function executePlan(api,shop,plan,{checkpoint=()=>{},mapping=()=>{
         record={...record,status:'submitted',id,missingMembers:op.memberIds.filter(id=>!ids.has(id)).length};
       }else if(op.kind==='asset'){
         const r=checked(await api.gql(shop,'mutation File($files:[FileCreateInput!]!){fileCreate(files:$files){files{id fileStatus} userErrors{field message}}}',{files:[op.input]}),'fileCreate');
-        record={...record,id:r.files[0]?.id,status:'submitted',fileStatus:r.files[0]?.fileStatus};
+        record={...record,id:r.files[0]?.id,status:'submitted',fileStatus:r.files[0]?.fileStatus,assetMetadata:op.assetMetadata};
       }
     }catch(e){record={...record,status:'review_required',error:String(e.message).slice(0,500)}}
     results.push(record);checkpoint(results);

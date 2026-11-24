@@ -24,7 +24,7 @@ export function jobs(db){
     list(shop){return db.prepare('SELECT id,kind,status,updated FROM jobs WHERE shop=? ORDER BY updated DESC LIMIT 100').all(shop)},
     next(){return parse(db.prepare("SELECT * FROM jobs WHERE status='queued' ORDER BY updated LIMIT 1").get())},
     set(job,status,result){db.prepare('UPDATE jobs SET status=?,result=?,updated=? WHERE id=? AND shop=?').run(status,JSON.stringify(result),Date.now(),job.id,job.shop)},
-    recover(){db.prepare("UPDATE jobs SET status='interrupted',updated=? WHERE status='running'").run()},
+    recover(){db.prepare("UPDATE jobs SET status='interrupted',updated=? WHERE status='running'").run(Date.now())},
     claim(job){return db.prepare("UPDATE jobs SET status='running',updated=? WHERE id=? AND status='queued'").run(Date.now(),job.id).changes===1},
     cancel(shop,id){return db.prepare("UPDATE jobs SET status='cancelled',updated=? WHERE shop=? AND id=? AND status='queued'").run(Date.now(),shop,id).changes===1},
   }

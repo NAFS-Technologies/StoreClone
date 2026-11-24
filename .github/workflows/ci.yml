@@ -14,7 +14,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: npm install --ignore-scripts --package-lock=false
+      - run: npm install --ignore-scripts
+      - name: Dependency advisory report
+        run: npm audit --omit=dev --audit-level=high
       - run: |
           for file in src/*.mjs public/*.js test/*.mjs; do node --check "$file"; done
           npm test
