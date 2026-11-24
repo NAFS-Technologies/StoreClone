@@ -2,11 +2,12 @@ import { load } from 'cheerio';
 import { publicUrl,safeGet,imageUrl } from './security.mjs';
 import { pages } from './shopify.mjs';
 import {readMetafields} from './fidelity.mjs';
+import {candidateImage,discoverContent,discoverAdminMenus} from './media.mjs';
 const CAP=50000;
 const str=v=>typeof v==='string'?v:'';
 const tags=v=>Array.isArray(v)?v.map(String):str(v).split(',').map(s=>s.trim()).filter(Boolean);
 const money=v=>v!==null&&v!==undefined&&v!==''&&Number.isFinite(Number(v))?String(v):undefined;
-function normalizedImage(i,origin){const url=imageUrl(i?.src||i?.url||'',origin);return url?{url,alt:str(i.alt||i.altText),id:String(i.id||url)}:null}
+function normalizedImage(i,origin){const url=candidateImage(i?.src||i?.url||'',origin);return url?{url,alt:str(i.alt||i.altText),id:String(i.id||url)}:null}
 export function normalizePublic(p,origin){
   if(!p?.id||!p.handle||!p.title)throw Error('Invalid source product');
   const options=(p.options||[]).map((o,i)=>({name:str(o.name),position:i+1,values:(o.values||[...new Set((p.variants||[]).map(v=>v['option'+(i+1)]).filter(x=>x!=null))]).map(String)}));
@@ -36,7 +37,7 @@ export async function discoverPublic(source,{media=false,get=safeGet}={}){
   if(!productMatch&&!collectionMatch&&url.pathname!=='/')throw Error('Use a store homepage, product or collection URL');
   const raw=productMatch?[JSON.parse(await get(origin+'/products/'+productMatch[1]+'.json')).product]:await publicPages(origin,collectionMatch?'/collections/'+collectionMatch[1]+'/products.json':'/products.json','products',get);
   const products=raw.map(p=>normalizePublic(p,origin));
-  const warnings=['Only Shopify-hosted image URLs are imported; external/custom-CDN assets may be omitted.','Public storefront data is incomplete: exact stock, cost, private metafields, taxonomy and unpublished products are not available.','Public prices may reflect the storefront market; confirm currency before importing.'];
+  const warnings=['Selected image URLs are fetched through the protected staged upload engine; unsupported or inaccessible files are reported.','Public storefront data is incomplete: exact stock, cost, private metafields, taxonomy and unpublished products are not available.','Public prices may reflect the storefront market; confirm currency before importing.'];
   let collections=[];
   if(!productMatch){
     try{
@@ -50,25 +51,16 @@ export async function discoverPublic(source,{media=false,get=safeGet}={}){
       }
     }catch{warnings.push('Collections endpoint unavailable; no collection membership inferred.')}
   }
-  let assets=[];
+  let assets=[],menus=[];
   if(media){
-    try{
-      const $=load(await get(origin+'/'));
-      const seen=new Set();
-      $('main img, [id*="slideshow"] img, [id*="banner"] img, [class*="slideshow"] img').each((_,el)=>{
-        const i=$(el),url=imageUrl(i.attr('data-src')||i.attr('src')||'',origin);
-        if(!url||seen.has(url)||assets.length>=500)return;seen.add(url);
-        const section=i.closest('[id*="slideshow"],[id*="banner"],[class*="slideshow"],[class*="banner"]');
-        assets.push({id:url,url,alt:i.attr('alt')||'',kind:section.length?'banner-candidate':'homepage-image',heading:section.find('h1,h2,h3').first().text().trim().slice(0,200),link:section.find('a[href]').first().attr('href')||''});
-      });
-      warnings.push('Homepage assets are heuristic candidates; no theme or layout is overwritten.');
-    }catch{warnings.push('Homepage media discovery failed.')}
+    try{({assets,menus}=discoverContent(await get(origin+'/'),origin));warnings.push('Homepage and navigation discovery is heuristic; review slide groups, links and images before import.')}
+    catch{warnings.push('Homepage media/navigation discovery failed.')}
   }
-  return {source:origin,products,collections,assets,warnings,currency:null};
+  return {source:origin,publicOrigin:origin,products,collections,assets,menus,warnings,currency:null};
 }
 const PRODUCT_FIELDS='id handle title descriptionHtml vendor productType tags status updatedAt category{id name} seo{title description} options{name position values}';
 const VARIANT_FIELDS='id sku barcode price compareAtPrice taxable inventoryPolicy selectedOptions{name value} inventoryItem{id tracked requiresShipping countryCodeOfOrigin harmonizedSystemCode measurement{weight{unit value}} unitCost{amount currencyCode} inventoryLevels(first:10){nodes{location{id name} quantities(names:["available"]){name quantity}} pageInfo{hasNextPage endCursor}}} media(first:1){nodes{id}}';
-export async function discoverAdmin(api,sourceShop,{metafields=false}={}){
+export async function discoverAdmin(api,sourceShop,{metafields=false,media=false}={}){
   const source='https://'+sourceShop;
   const raw=await pages(async after=>(await api.gql(sourceShop,'query Source($after:String){products(first:100,after:$after){nodes{'+PRODUCT_FIELDS+'} pageInfo{hasNextPage endCursor}}}',{after})).products);
   const warnings=[],products=[];
@@ -96,7 +88,9 @@ export async function discoverAdmin(api,sourceShop,{metafields=false}={}){
     const members=await pages(async after=>(await api.gql(sourceShop,'query Members($id:ID!,$after:String){collection(id:$id){products(first:250,after:$after){nodes{id} pageInfo{hasNextPage endCursor}}}}',{id:c.id,after})).collection.products);
     collections.push({...c,metafields:metafields?await readMetafields(api,sourceShop,c.id):undefined,image:normalizedImage(c.image,source),members:members.map(p=>p.id)});
   }
-  const {shop}=await api.gql(sourceShop,'query Currency{shop{currencyCode}}');
+  const {shop}=await api.gql(sourceShop,'query Currency{shop{currencyCode primaryDomain{url}}}');
   warnings.push('Supported automated collection rules can be recreated on request. Unsupported conditions fall back to manual memberships. Portable metafields require the authorized metadata scan; metaobject definitions, rich media and theme sections still require additional support.');
-  return {source,products,collections,assets:[],warnings,currency:shop.currencyCode};
+  let assets=[],menus=[];const publicOrigin=shop.primaryDomain?.url||source;
+  if(media){try{({assets}=discoverContent(await safeGet(new URL('/',publicOrigin).href),publicOrigin))}catch{warnings.push('Source homepage is unavailable for media discovery.')}try{menus=await discoverAdminMenus(api,sourceShop)}catch{warnings.push('Authorized navigation discovery unavailable; verify app scopes.')}}
+  return {source,publicOrigin,products,collections,assets,menus,warnings,currency:shop.currencyCode};
 }

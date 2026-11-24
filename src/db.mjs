@@ -13,7 +13,8 @@ export function openDb(path) {
     CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, shop TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL, result TEXT, updated INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS jobs_shop ON jobs(shop,updated);
     CREATE TABLE IF NOT EXISTS mappings(shop TEXT NOT NULL, source TEXT NOT NULL, source_id TEXT NOT NULL, dest_id TEXT NOT NULL, PRIMARY KEY(shop,source,source_id));
-    CREATE TABLE IF NOT EXISTS presets(shop TEXT NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(shop,name));`);
+    CREATE TABLE IF NOT EXISTS presets(shop TEXT NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(shop,name));
+    CREATE TABLE IF NOT EXISTS media_cache(shop TEXT NOT NULL, hash TEXT NOT NULL, dest_id TEXT NOT NULL, PRIMARY KEY(shop,hash));`);
   return db;
 }
 export function jobs(db){
@@ -34,7 +35,7 @@ export function purgeShop(db,shop){
   try{
     for(const [table,where,args] of [
       ['shops','shop=?',[shop]],['links','destination=? OR source=?',[shop,shop]],['codes','destination=? OR source=?',[shop,shop]],
-      ['jobs','shop=? OR json_extract(data,\'$.sourceShop\')=?',[shop,shop]],['mappings','shop=? OR source=?',[shop,shop]],['presets','shop=?',[shop]]
+      ['jobs','shop=? OR json_extract(data,\'$.sourceShop\')=?',[shop,shop]],['mappings','shop=? OR source=?',[shop,shop]],['presets','shop=?',[shop]],['media_cache','shop=?',[shop]]
     ])db.prepare('DELETE FROM '+table+' WHERE '+where).run(...args);
     db.exec('COMMIT');
   }catch(e){db.exec('ROLLBACK');throw e;}

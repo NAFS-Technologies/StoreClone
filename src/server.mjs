@@ -6,6 +6,7 @@ import {verifySession,shopDomain,equal,publicUrl} from './security.mjs';
 import {shopify} from './shopify.mjs';
 import {discoverPublic,discoverAdmin} from './discovery.mjs';
 import {createPlan} from './planner.mjs';
+import {stagedImage} from './media.mjs';
 import {destinationCatalog,executePlan,executeRollback} from './execute.mjs';
 
 const env=process.env,key=env.SHOPIFY_API_KEY,secret=env.SHOPIFY_API_SECRET;
@@ -28,12 +29,12 @@ async function worker(){
     try{
       authorize(job);
       if(job.kind==='scan'){
-        const scan=job.data.sourceShop?await discoverAdmin(api,job.data.sourceShop,{metafields:job.data.metafields}):await discoverPublic(job.data.url,{media:job.data.media});
+        const scan=job.data.sourceShop?await discoverAdmin(api,job.data.sourceShop,{metafields:job.data.metafields,media:job.data.media}):await discoverPublic(job.data.url,{media:job.data.media});
         authorize(job);store.set(job,'complete',scan);
       }else if(job.kind==='preview'){
         const scan=store.get(job.shop,job.data.scanId);
         if(scan?.status!=='complete'||scan.kind!=='scan')throw Error('Scan is not available');
-        const dest=await destinationCatalog(api,job.shop,{metafields:job.data.rules?.fields?.includes('metafields')});
+        const dest=await destinationCatalog(api,job.shop,{metafields:job.data.rules?.fields?.includes('metafields'),menus:job.data.rules?.menus==='all'||!!job.data.rules?.menus?.length});
         const mappings=Object.fromEntries(db.prepare('SELECT source_id,dest_id FROM mappings WHERE shop=? AND source=?').all(job.shop,scan.result.source).map(x=>[x.source_id,x.dest_id]));
         const plan=createPlan(scan.result,job.data.rules,dest,mappings);
         authorize(job);store.set(job,'complete',plan);
@@ -43,6 +44,7 @@ async function worker(){
         const results=await executePlan(api,job.shop,preview.result,{
           authorize:()=>authorize(job),
           checkpoint:r=>store.set(job,'running',{records:r}),reconcile:true,operationKey:job.id,
+          stage:asset=>stagedImage(api,job.shop,asset,{cacheGet:hash=>db.prepare('SELECT dest_id FROM media_cache WHERE shop=? AND hash=?').get(job.shop,hash)?.dest_id,cacheSet:(hash,id)=>db.prepare('INSERT INTO media_cache VALUES(?,?,?) ON CONFLICT(shop,hash) DO UPDATE SET dest_id=excluded.dest_id').run(job.shop,hash,id)}),
           mapping:(source,id,dest)=>db.prepare('INSERT INTO mappings VALUES(?,?,?,?) ON CONFLICT(shop,source,source_id) DO UPDATE SET dest_id=excluded.dest_id').run(job.shop,source,id,dest)
         });
         store.set(job,results.some(r=>r.status==='review_required'||r.missingMembers)?'review_required':'complete',{records:results});
@@ -76,11 +78,11 @@ function summarize(job,url){
   if(job.kind==='scan'&&job.status==='complete'){
     const r=job.result,query=(url.searchParams.get('q')||'').toLowerCase(),page=Math.max(1,Number(url.searchParams.get('page'))||1);
     const products=r.products.filter(p=>[p.title,p.handle,p.vendor,p.productType].some(v=>String(v||'').toLowerCase().includes(query)));
-    return {...common,source:r.source,currency:r.currency,warnings:r.warnings,counts:{products:r.products.length,variants:r.products.reduce((a,p)=>a+p.variants.length,0),images:r.products.reduce((a,p)=>a+p.images.length,0),collections:r.collections.length,brands:new Set(r.products.map(p=>p.vendor).filter(Boolean)).size,types:new Set(r.products.map(p=>p.productType).filter(Boolean)).size,assets:r.assets.length},products:products.slice((page-1)*50,page*50).map(p=>({id:p.id,title:p.title,handle:p.handle,vendor:p.vendor,productType:p.productType,variants:p.variants.length,images:p.images.length,incomplete:p.incomplete})),totalFiltered:products.length,page,collections:r.collections.map(c=>({id:c.id,title:c.title,handle:c.handle,members:c.members.length})),assets:r.assets,locations:[...new Map(r.products.flatMap(p=>p.variants.flatMap(v=>(v.inventory||[]).map(l=>[l.location,{id:l.location,name:l.name}])))).values()]};
+    return {...common,source:r.source,currency:r.currency,warnings:r.warnings,counts:{products:r.products.length,variants:r.products.reduce((a,p)=>a+p.variants.length,0),images:r.products.reduce((a,p)=>a+p.images.length,0),collections:r.collections.length,brands:new Set(r.products.map(p=>p.vendor).filter(Boolean)).size,types:new Set(r.products.map(p=>p.productType).filter(Boolean)).size,assets:r.assets.length,menus:(r.menus||[]).length},products:products.slice((page-1)*50,page*50).map(p=>({id:p.id,title:p.title,handle:p.handle,vendor:p.vendor,productType:p.productType,variants:p.variants.length,images:p.images.length,incomplete:p.incomplete})),totalFiltered:products.length,page,collections:r.collections.map(c=>({id:c.id,title:c.title,handle:c.handle,members:c.members.length})),assets:r.assets,menus:(r.menus||[]).map(m=>({id:m.id,title:m.title,handle:m.handle,items:m.items})),locations:[...new Map(r.products.flatMap(p=>p.variants.flatMap(v=>(v.inventory||[]).map(l=>[l.location,{id:l.location,name:l.name}])))).values()]};
   }
   if(job.kind==='preview'&&job.status==='complete'){
     const r=job.result;
-    return {...common,source:r.source,destinationCurrency:r.destinationCurrency,counts:r.operations.reduce((a,o)=>(a[o.kind+':'+o.action]=(a[o.kind+':'+o.action]||0)+1,a),{}),operations:r.operations.map(o=>({kind:o.kind,action:o.action,title:o.title,handle:o.handle,targetId:o.targetId,fields:Object.keys(o.input||{}),changes:o.before?{before:o.before.product,after:Object.fromEntries(Object.entries(o.input||{}).filter(([k])=>Object.hasOwn(o.before.product,k))),variants:o.variantUpdates,stock:o.quantityUpdates}:null,metafields:o.metafields?.length||0,variantUpdates:o.variantUpdates?.length||0,members:o.memberIds?.length||0})),conflicts:r.conflicts,warnings:r.warnings};
+    return {...common,source:r.source,destinationCurrency:r.destinationCurrency,counts:r.operations.reduce((a,o)=>(a[o.kind+':'+o.action]=(a[o.kind+':'+o.action]||0)+1,a),{}),operations:r.operations.map(o=>({kind:o.kind,action:o.action,title:o.title,handle:o.handle,targetId:o.targetId,fields:Object.keys(o.input||{}),changes:o.before?{before:o.before.product,after:Object.fromEntries(Object.entries(o.input||{}).filter(([k])=>Object.hasOwn(o.before.product,k))),variants:o.variantUpdates,stock:o.quantityUpdates}:null,metafields:o.metafields?.length||0,variantUpdates:o.variantUpdates?.length||0,appendImages:o.appendImages?.length||0,members:o.memberIds?.length||0})),conflicts:r.conflicts,warnings:r.warnings};
   }
   return {...common,result:job.result};
 }
@@ -159,7 +161,7 @@ const server=createServer(async(req,res)=>{
     }
     if(url.pathname==='/api/scan'){
       let input;
-      if(data.sourceShop){const sourceShop=shopDomain(data.sourceShop);if(!linked(shop,sourceShop))throw Error('Source shop has not authorized this destination');input={sourceShop,metafields:data.metafields===true}}
+      if(data.sourceShop){const sourceShop=shopDomain(data.sourceShop);if(!linked(shop,sourceShop))throw Error('Source shop has not authorized this destination');input={sourceShop,metafields:data.metafields===true,media:data.media===true}}
       else input={url:publicUrl(String(data.url||'')).href,media:data.media===true};
       if(db.prepare("SELECT count(*) AS n FROM jobs WHERE shop=? AND status IN ('queued','running')").get(shop).n>=3)throw Error('Too many active jobs');
       return send(res,202,{id:store.create(shop,'scan',input)});
