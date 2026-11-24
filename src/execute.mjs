@@ -48,6 +48,8 @@ export async function executePlan(api,shop,plan,{checkpoint=()=>{},mapping=()=>{
           id=created.collection.id;
         }
         record.id=id;
+        const {collection}=await api.gql(shop,'query CollectionCheck($id:ID!){collection(id:$id){id ruleSet{appliedDisjunctively}}}',{id});
+        if(!collection||collection.ruleSet)throw Error('Destination collection unavailable or now automated');
         const current=await pages(async after=>(await api.gql(shop,'query Membership($id:ID!,$after:String){collection(id:$id){products(first:250,after:$after){nodes{id} pageInfo{hasNextPage endCursor}}}}',{id,after})).collection.products);
         const existing=new Set(current.map(p=>p.id)),members=[...new Set(op.memberIds.map(id=>ids.get(id)).filter(Boolean))].filter(id=>!existing.has(id));
         for(const productIds of chunks(members,100))checked(await api.gql(shop,'mutation Add($id:ID!,$productIds:[ID!]!){collectionAddProducts(id:$id,productIds:$productIds){collection{id} userErrors{field message}}}',{id,productIds}),'collectionAddProducts');

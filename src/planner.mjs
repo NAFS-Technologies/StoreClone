@@ -17,10 +17,10 @@ export function normalizeRules(raw){
   if(!Number.isFinite(pricePct)||pricePct< -100||pricePct>10000)throw Error('Price adjustment must be between -100 and 10000 percent');
   if((fields.includes('inventory')||fields.includes('cost'))&&!fields.includes('variants'))throw Error('Inventory and cost require variant import');
   const selection=v=>v==='all'?'all':Array.isArray(v)?[...new Set(v.map(String))]:[];
-  return {fields,mode,pricePct,products:selection(raw.products),collections:selection(raw.collections),assets:selection(raw.assets),vendorMap:dict(raw.vendorMap),typeMap:dict(raw.typeMap),collectionMap:dict(raw.collectionMap),locationMap:dict(raw.locationMap),categoryMap:dict(raw.categoryMap),skuPrefix:text(raw.skuPrefix,50),rights:raw.rights===true,currencyConfirmed:raw.currencyConfirmed===true,title:raw.title===true};
+  return {fields,mode,pricePct,products:selection(raw.products),excludedProducts:selection(Array.isArray(raw.excludedProducts)?raw.excludedProducts:[]),collections:selection(raw.collections),assets:selection(raw.assets),vendorMap:dict(raw.vendorMap),typeMap:dict(raw.typeMap),collectionMap:dict(raw.collectionMap),locationMap:dict(raw.locationMap),categoryMap:dict(raw.categoryMap),skuPrefix:text(raw.skuPrefix,50),rights:raw.rights===true,currencyConfirmed:raw.currencyConfirmed===true,title:raw.title===true};
 }
 const has=(selection,id)=>selection==='all'||selection.includes(id);
-const price=(v,pct)=>v==null||v===''?undefined:(Number(v)*(1+pct/100)).toFixed(2);
+const price=(v,pct)=>{if(v==null||v==='')return undefined;const n=Number(v)*(1+pct/100);if(!Number.isFinite(n)||n<0||n>999999999)throw Error('Invalid adjusted price');return n.toFixed(2)};
 export function createPlan(scan,raw,destination,mappings={}){
   const rules=normalizeRules(raw),warnings=[...scan.warnings],operations=[],conflicts=[];
   if(!rules.rights)throw Error('Confirm authorization to reuse source data');
@@ -34,14 +34,15 @@ export function createPlan(scan,raw,destination,mappings={}){
     for(const [index,key] of [[bySku,v.sku],[byBarcode,v.barcode]])if(key){const a=index.get(key)||new Set();a.add(p.id);index.set(key,a)}
   }
   const reserved=new Set(byHandle.keys()),matched=new Set(),eligible=new Set();
-  for(const p of scan.products.filter(p=>has(rules.products,p.id))){
+  for(const p of scan.products.filter(p=>has(rules.products,p.id)&&!rules.excludedProducts.includes(p.id))){
     if(p.incomplete){conflicts.push({title:p.title,reason:'Source data incomplete'});continue}
-    const mapped=mappings[p.id]?existingById.get(mappings[p.id]):undefined;
+    const mapped=Object.hasOwn(mappings,p.id)?existingById.get(mappings[p.id]):undefined;
     const candidates=new Set();
     for(const v of p.variants||[])for(const [index,key] of [[bySku,v.sku],[byBarcode,v.barcode]])if(key)for(const id of index.get(key)||[])candidates.add(id);
     const exact=byHandle.get(p.handle);if(exact)candidates.add(exact.id);
     if(!mapped&&rules.mode!=='duplicate'&&candidates.size>1){conflicts.push({title:p.title,reason:'Ambiguous SKU, barcode or handle match'});continue}
     const target=mapped||(candidates.size===1?existingById.get([...candidates][0]):undefined);
+    if(mapped&&[...candidates].some(id=>id!==mapped.id)&&rules.mode!=='duplicate'){conflicts.push({title:p.title,reason:'Prior source mapping conflicts with a different destination match'});continue}
     if(target&&rules.mode==='skip'){operations.push({kind:'product',action:'skip',sourceId:p.id,title:p.title,targetId:target.id});eligible.add(p.id);continue}
     const isNew=!target||rules.mode==='duplicate';
     if(!isNew&&(matched.has(target.id)||target.incomplete)){conflicts.push({title:p.title,reason:'Destination match duplicated or incomplete'});continue}
@@ -64,15 +65,16 @@ export function createPlan(scan,raw,destination,mappings={}){
       if(category){if(!/^gid:\/\/shopify\/TaxonomyCategory\/[a-z0-9-]+$/i.test(category))throw Error('Invalid taxonomy category ID');input.category=category}
     }
     if(f.has('seo')&&p.seo)input.seo={title:text(p.seo.title,70),description:text(p.seo.description,320)};
-    if(isNew&&f.has('images')&&p.images.length)input.files=p.images.map(i=>({originalSource:i.url,alt:text(i.alt),contentType:'IMAGE'}));
+    if(isNew&&f.has('images')&&p.images.length){if(p.images.length>250){conflicts.push({title:p.title,reason:'More than 250 images; split media import'});continue}input.files=p.images.map(i=>({originalSource:i.url,alt:text(i.alt),contentType:'IMAGE'}));}
     if(!isNew&&f.has('images')&&p.images.length)warnings.push('Existing product images preserved: '+p.handle);
+    if(isNew&&!f.has('variants'))warnings.push('Draft will use Shopify default variant; no source prices or inventory imported: '+p.handle);
     if(f.has('variants')&&isNew&&p.variants.length){
       if(p.options.length>3||p.variants.length>250){conflicts.push({title:p.title,reason:'Variant or option count exceeds safe per-product limit'});continue}
       input.productOptions=p.options.map(o=>({name:o.name,position:o.position,values:o.values.map(name=>({name}))}));
       input.variants=p.variants.map(v=>{
         if(v.optionValues.some(o=>!o.name||!o.optionName))throw Error('Invalid option values for '+p.handle);
         const x={optionValues:v.optionValues,price:price(v.price,rules.pricePct),compareAtPrice:price(v.compareAtPrice,rules.pricePct)};
-        if(v.sku!=null)x.sku=rules.skuPrefix+v.sku;
+        if(v.sku!=null)x.sku=text(rules.skuPrefix+v.sku);
         if(v.barcode)x.barcode=v.barcode;
         if(f.has('images')&&v.imageId){const i=p.images.find(i=>i.id===v.imageId);if(i)x.file={originalSource:i.url,alt:text(i.alt),contentType:'IMAGE'}}
         if(f.has('inventory')||f.has('cost')){
@@ -95,9 +97,9 @@ export function createPlan(scan,raw,destination,mappings={}){
         const update={id:found.id};
         if(v.price!=null)update.price=price(v.price,rules.pricePct);
         if(v.compareAtPrice!=null)update.compareAtPrice=price(v.compareAtPrice,rules.pricePct);
-        if(v.sku!=null)update.inventoryItem={sku:rules.skuPrefix+v.sku};
+        if(v.sku!=null)update.inventoryItem={sku:text(rules.skuPrefix+v.sku)};
         if(v.barcode)update.barcode=v.barcode;
-        variantUpdates.push(update);
+        if(Object.keys(update).length>1)variantUpdates.push(update);
       }
       if(f.has('inventory')||f.has('cost'))warnings.push('Existing inventory and costs preserved: '+p.handle);
     }
@@ -115,6 +117,7 @@ export function createPlan(scan,raw,destination,mappings={}){
     usedCollections.add(h);
     if(c.ruleSet)warnings.push('Automated collection recreated as manual: '+c.title);
     const memberIds=c.members.filter(id=>eligible.has(id));
+    if(c.members.length>memberIds.length)warnings.push('Collection '+c.title+': '+(c.members.length-memberIds.length)+' source members not selected or unresolved.');
     const input={title:text(c.title),handle:h,descriptionHtml:html(c.descriptionHtml)};
     if(rules.fields.includes('images')&&c.image)input.image={src:c.image.url,altText:text(c.image.alt)};
     operations.push({kind:'collection',action:target?'merge':'create',sourceId:c.id,title:c.title,handle:h,targetId:target?.id,memberIds,input});

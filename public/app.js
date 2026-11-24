@@ -50,7 +50,7 @@ async function startSelection(job){
   requireComplete(job);scanId=job.id;selectedAll=true;selected.clear();excluded.clear();page=1;$('search').value='';show('selection-panel',2);
   await renderScan();chooseList('collections',scan.collections,'all-collections');chooseList('assets',scan.assets,'all-assets',true);
   $('source-locations').textContent=JSON.stringify(scan.locations,null,2);
-  notice(scan.warnings.slice(0,3).join(' '));
+  notice(scan.warnings.slice(0,4).join(' '));
 }
 function selectedList(target){return [...$(target).querySelectorAll('input:checked')].map(c=>c.dataset.record)}
 function rules(){

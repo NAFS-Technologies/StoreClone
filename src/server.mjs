@@ -16,6 +16,7 @@ store.recover();
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const linked=(destination,source)=>!!db.prepare('SELECT 1 FROM links WHERE destination=? AND source=?').get(destination,source);
 function authorize(job){
+  if(!store.get(job.shop,job.id))throw Error('Job authorization removed');
   if(!db.prepare('SELECT 1 FROM shops WHERE shop=?').get(job.shop))throw Error('Destination authorization revoked');
   if(job.data.sourceShop&&!linked(job.shop,job.data.sourceShop))throw Error('Source authorization revoked');
 }
@@ -112,9 +113,11 @@ const server=createServer(async(req,res)=>{
     const jobMatch=url.pathname.match(/^\/api\/jobs\/([a-f0-9-]{36})$/);
     if(jobMatch&&method==='GET'){
       const job=store.get(shop,jobMatch[1]);if(!job)return send(res,404,{error:'Job not found'});
+      if(job.data.sourceShop&&!linked(shop,job.data.sourceShop))return send(res,403,{error:'Source authorization revoked'});
       return send(res,200,summarize(job,url));
     }
     if(method!=='POST')return send(res,404,{error:'Not found'});
+    if(!String(req.headers['content-type']||'').startsWith('application/json'))return send(res,415,{error:'JSON required'});
     const data=JSON.parse((await body(req)).toString('utf8')||'{}');
     if(url.pathname==='/api/link/create'){
       const destination=shopDomain(data.destination);
@@ -130,6 +133,7 @@ const server=createServer(async(req,res)=>{
       try{
         const row=db.prepare('SELECT * FROM codes WHERE hash=? AND destination=? AND expires>?').get(id,shop,Date.now());
         if(!row)throw Error('Code expired, invalid or intended for another destination');
+        if(!db.prepare('SELECT 1 FROM shops WHERE shop=?').get(row.source))throw Error('Source authorization expired');
         db.prepare('INSERT OR IGNORE INTO links VALUES(?,?)').run(shop,row.source);
         db.prepare('DELETE FROM codes WHERE hash=?').run(id);db.exec('COMMIT');
         return send(res,200,{source:row.source});
@@ -155,12 +159,14 @@ const server=createServer(async(req,res)=>{
       return send(res,202,{id:store.create(shop,'scan',input)});
     }
     if(url.pathname==='/api/preview'){
+      if(db.prepare("SELECT count(*) AS n FROM jobs WHERE shop=? AND status IN ('queued','running')").get(shop).n>=3)throw Error('Too many active jobs');
       const scan=store.get(shop,data.scanId);
       if(scan?.kind!=='scan'||scan.status!=='complete')throw Error('Complete a scan first');
       if(scan.data.sourceShop&&!linked(shop,scan.data.sourceShop))throw Error('Source authorization revoked');
       return send(res,202,{id:store.create(shop,'preview',{scanId:scan.id,sourceShop:scan.data.sourceShop,rules:data.rules})});
     }
     if(url.pathname==='/api/import'){
+      if(db.prepare("SELECT count(*) AS n FROM jobs WHERE shop=? AND status IN ('queued','running')").get(shop).n>=3)throw Error('Too many active jobs');
       if(data.confirm!==true)throw Error('Explicit import confirmation required');
       const preview=store.get(shop,data.previewId);
       if(preview?.kind!=='preview'||preview.status!=='complete'||Date.now()-preview.updated>3600000)throw Error('Generate a fresh preview first');
