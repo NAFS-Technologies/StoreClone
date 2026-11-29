@@ -221,6 +221,7 @@ export async function scanRunDrafts(query=adminQuery){
  return {entity:'draft_archive',shop,records};
 }
 async function archiveRunDraft(p,query){
+ const {value:run}=await readRunLedger(query);if(!run||run.lease||run.id!==p.runId||!['complete','review'].includes(run.report.state))throw Error('Migration changed after rollback preview.');
  const {product}=await query('query RunDraftCheck($id:ID!){product(id:$id){id status updatedAt run:metafield(namespace:"$app",key:"storeclone_run_id"){value} source:metafield(namespace:"$app",key:"storeclone_source_identity"){value}}}',{id:p.id});
  if(product?.status==='ARCHIVED'&&runMarker(product,p.runId,p.origin))return null;
  if(!runMarker(product,p.runId,p.origin)||product.status!=='DRAFT'||product.updatedAt!==p.updatedAt)throw Error('Draft changed since rollback preview.');
