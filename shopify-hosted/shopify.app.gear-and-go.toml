@@ -26,7 +26,3 @@ name = "StoreClone source identity"
 type = "json"
 access.admin = "merchant_read"
 
-[product.metafields.app.storeclone_run_id]
-name = "StoreClone creation run"
-type = "single_line_text_field"
-access.admin = "merchant_read"
