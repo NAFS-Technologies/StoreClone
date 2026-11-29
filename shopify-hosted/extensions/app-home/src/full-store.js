@@ -20,7 +20,7 @@ export function fullStoreConfig(input){
  if(input.stock&&!/^gid:\/\/shopify\/Location\/\d+$/.test(input.stock))throw Error('Select an existing Shopify stock location.');
  if(selected.includes('posts')&&!/^[a-z0-9][a-z0-9-]{0,254}$/.test(input.blogHandle||''))throw Error('Choose an existing destination blog handle or exclude posts.');
  const window=cutoverWindow(input.modifiedAfter,input.modifiedBefore);
- return {selected,fx,window,stock:input.stock||'',blogHandle:selected.includes('posts')?input.blogHandle:'',demo:input.demo===true,terminalOrders:input.terminalOrders===true,reviewerIdentity:input.reviewerIdentity===true,fields:{...configFields,...Object.fromEntries(Object.keys(configFields).map(k=>[k,input.fields?.[k]!==false]))}};
+ return {selected,fx,window,stock:input.stock||'',blogHandle:selected.includes('posts')?input.blogHandle:'',bulk:input.bulk===true,demo:input.demo===true,terminalOrders:input.terminalOrders===true,reviewerIdentity:input.reviewerIdentity===true,fields:{...configFields,...Object.fromEntries(Object.keys(configFields).map(k=>[k,input.fields?.[k]!==false]))}};
 }
 async function totalFor(conn,entity,fetcher,window={}){
  const response=await sourcePage(conn,entity,1,fetcher,window,1);
@@ -31,7 +31,7 @@ async function totalFor(conn,entity,fetcher,window={}){
 export async function previewFullStore(conn,input,{query=adminQuery,fetcher=fetch,progress=()=>{},stop=()=>false,authorized=false}={}){
  if(!authorized)throw Error('Confirm authorization to access the source.');
  const config=fullStoreConfig(input);
- const target=await readDestination(query,{inventory:!!config.stock});
+ const target=await readDestination(query,{inventory:!!config.stock,bulk:config.bulk,bulkOptions:{fetcher,stop,progress:(kind,n)=>progress('Shopify bulk '+kind+': '+n),onFallback:kind=>progress('Bulk '+kind+' unavailable; using regular pagination')}});
  if(config.stock&&!target.locations.some(l=>l.id===config.stock))throw Error('Stock location is not active.');
  const read=wooRead(conn,fetcher),sourceCurrency=(await read('settings/general/woocommerce_currency')).body.value;
  if(!/^[A-Z]{3}$/.test(sourceCurrency||''))throw Error('Source currency could not be verified.');
@@ -125,7 +125,7 @@ async function runCatalogRows(plan,entity,config,summary,query,stop,progress,sav
   if(stop())return false;
   const sub={...plan,products:entity==='products'?batch:[],collections:entity==='collections'?batch:[],dependencies:entity==='collections'?[...deps.values()]:[]};
   const session=await beginSession(query,sub,{platform:'woocommerce',source:plan.origin,percentage:100,fx:config.fx,stock:config.stock,demo:config.demo,fields:config.fields,collectionOnly:entity==='collections'});
-  const results=await importCatalog(sub,()=>{},query,{persistent:true,deduplicate:true,prior:session.prior,stop,claim:r=>session.claim(r),checkpoint:async(_all,batch)=>session.finish(batch)});
+  const results=await importCatalog(sub,()=>{},query,{persistent:true,deduplicate:true,adaptive:true,prior:session.prior,stop,claim:r=>session.claim(r),checkpoint:async(_all,batch)=>session.finish(batch)});
   for(const r of results)summaryRecord(summary,{handle:r.handle,reason:r.detail||'Inspect destination.'},r.status);
   progress({...summary});await save();
   // Review or retryable write results are never blindly followed by a new batch.
