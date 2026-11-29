@@ -222,17 +222,17 @@
       <s-paragraph id="preview-summary"></s-paragraph>
     </s-section>
     <s-banner id="preview-warning" tone="warning" hidden><s-paragraph id="preview-warning-text"></s-paragraph><s-button id="preview-warning-open" slot="secondary-actions">Review conflicts and notes</s-button></s-banner>
-    <s-section id="preview-health-section" heading="Migration readiness" hidden><div id="preview-health" class="section-stack"></div></s-section><s-section id="mapping-suggestions" heading="Suggested mappings" hidden><s-paragraph>Exact, unambiguous name matches only. Suggestions are never applied automatically.</s-paragraph><div id="suggestion-list" class="section-stack"></div><s-button id="apply-suggestions">Apply selected suggestions and return to configuration</s-button></s-section><s-section id="conflict-section" heading="Conflicts to resolve" padding="none" hidden><s-box padding="base"><s-stack direction="inline" alignItems="center" justifyContent="space-between"><s-text color="subdued" id="conflict-count"></s-text><s-button id="exclude-conflicts" tone="critical">Exclude product conflicts</s-button></s-stack></s-box><s-table id="conflict-table" paginate><s-table-header-row><s-table-header listSlot="primary">Record</s-table-header><s-table-header listSlot="secondary">Reason</s-table-header><s-table-header>Action</s-table-header></s-table-header-row><s-table-body id="conflict-rows"></s-table-body></s-table></s-section>
+    <s-banner id="automatic-sync-note" hidden></s-banner><s-section id="preview-health-section" heading="Migration readiness" hidden><div id="preview-health" class="section-stack"></div></s-section><s-section id="mapping-suggestions" heading="Suggested mappings" hidden><s-paragraph>Exact, unambiguous name matches only. Suggestions are never applied automatically.</s-paragraph><div id="suggestion-list" class="section-stack"></div><s-button id="apply-suggestions">Apply selected suggestions and return to configuration</s-button></s-section><s-section id="conflict-section" heading="Conflicts to resolve" padding="none" hidden><s-box padding="base"><s-stack direction="inline" alignItems="center" justifyContent="space-between"><s-text color="subdued" id="conflict-count"></s-text><s-button id="exclude-conflicts" tone="critical">Exclude product conflicts</s-button></s-stack></s-box><s-table id="conflict-table" paginate><s-table-header-row><s-table-header listSlot="primary">Record</s-table-header><s-table-header listSlot="secondary">Reason</s-table-header><s-table-header>Action</s-table-header></s-table-header-row><s-table-body id="conflict-rows"></s-table-body></s-table></s-section>
     <s-section heading="Proposed changes" padding="none">
       <s-table id="preview-table" paginate>
         <s-table-header-row><s-table-header listSlot="primary">Record</s-table-header><s-table-header listSlot="inline">Action</s-table-header><s-table-header listSlot="secondary">Changes</s-table-header><s-table-header>Details</s-table-header></s-table-header-row>
         <s-table-body id="operations"></s-table-body>
       </s-table>
     </s-section>
-    <s-section id="schedule-create" heading="Recurring previews" hidden>
-      <s-paragraph>Prepare a fresh preview on a recurring schedule. Each run still requires your confirmation before changes are made.</s-paragraph>
+    <s-section id="schedule-create" heading="Recurring synchronization" hidden>
+      <s-paragraph>Prepare recurring previews, or opt in to automatic price, cost and stock updates for previously reviewed matching products when enabled by your app operator.</s-paragraph>
       <div class="form-grid two"><s-text-field id="schedule-name" label="Schedule name" value="Catalog review"></s-text-field><s-number-field id="schedule-interval" label="Interval (minutes)" value="1440" min="60" max="10080" step="1"></s-number-field></div>
-      <s-button id="create-schedule">Schedule preview</s-button>
+      <s-checkbox id="automatic-sync" label="Automatically update reviewed matching products" details="Only selected price, compare-at price, cost and inventory fields. No products created, deleted or published. Conflicts, changed matches or verification failures pause the schedule." hidden></s-checkbox><s-button id="create-schedule">Create schedule</s-button>
     </s-section>
     <s-stack direction="inline" justifyContent="space-between"><s-button id="back">Back to configuration</s-button><s-button variant="primary" id="review-confirm-bottom">Confirm import</s-button></s-stack>
   </s-page>
@@ -284,7 +284,7 @@
   <s-page id="schedule-panel" heading="Schedules" inlineSize="large" hidden>
     <s-button slot="primary-action" variant="primary" data-route="/imports">New import</s-button>
     <s-section heading="Recurring catalog previews" padding="none">
-      <s-box padding="base"><s-paragraph>Schedules scan an authorized source and prepare a reviewable preview. They do not automatically write to Shopify.</s-paragraph></s-box>
+      <s-box padding="base"><s-paragraph>Schedules scan an authorized source. Preview-only is the default; explicitly enabled automatic schedules update only reviewed matching products.</s-paragraph></s-box>
       <s-table id="schedule-table"><s-table-header-row><s-table-header listSlot="primary">Schedule</s-table-header><s-table-header listSlot="inline">Status</s-table-header><s-table-header listSlot="secondary">Next run</s-table-header><s-table-header>Actions</s-table-header></s-table-header-row><s-table-body id="schedule-list"></s-table-body></s-table>
       <s-box padding="large" id="schedule-empty" hidden><s-stack gap="base" alignItems="center"><s-heading>No schedules yet</s-heading><s-paragraph>Create an authorized source preview and choose Schedule preview.</s-paragraph><s-button data-route="/imports" variant="primary">Start an import</s-button></s-stack></s-box>
     </s-section>
@@ -305,7 +305,7 @@
       <s-button id="generate">Generate pairing code</s-button>
       <s-stack id="pair-code-box" gap="small" hidden><s-banner tone="success" heading="Pairing code generated"><s-text id="pair-code" type="strong"></s-text></s-banner><s-button id="copy-code">Copy code</s-button></s-stack>
     </s-section>
-    <s-section heading="Saved import presets"><s-paragraph>Load or save these reusable rules when configuring an import.</s-paragraph><div id="settings-presets"></div><s-button data-route="/imports">Configure a new import</s-button></s-section>
+    <s-section heading="Plan and usage"><s-stack gap="base"><div id="account-usage" class="metric-grid"><s-spinner accessibilityLabel="Loading usage"></s-spinner></div><div id="account-subscription" class="section-stack"></div><s-button id="refresh-account">Refresh account</s-button><s-text color="subdued">Job allowances are operational limits, not a billing meter. Shopify handles plan selection and payment approval.</s-text></s-stack></s-section><s-section heading="Saved import presets"><s-paragraph>Load or save these reusable rules when configuring an import.</s-paragraph><div id="settings-presets"></div><s-button data-route="/imports">Configure a new import</s-button></s-section>
     <s-section heading="Store" slot="aside"><s-text type="strong" id="settings-shop"></s-text><s-paragraph>Imports use the authorization of the current Shopify store.</s-paragraph></s-section>
     <s-section heading="Data and safety" slot="aside"><s-paragraph>StoreClone uses explicit source authorization, draft-first imports and verified changes. New records and media cannot be deleted through rollback.</s-paragraph></s-section>
   </s-page>

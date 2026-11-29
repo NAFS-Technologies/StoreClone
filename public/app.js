@@ -179,7 +179,7 @@ async function route(path){
   if(path==='/')return home();
   if(path==='/history'){show('history-panel');historyPage=1;return renderHistory(true)}
   if(path==='/schedules')return renderSchedules();
-  if(path==='/settings'||path==='/connections'){show('settings-panel');$('settings-panel').setAttribute('heading',path==='/connections'?'Connected stores':'Settings');await refreshMe();renderConnections();await loadPresets();return}
+  if(path==='/settings'||path==='/connections'){show('settings-panel');$('settings-panel').setAttribute('heading',path==='/connections'?'Connected stores':'Settings');await refreshMe();renderConnections();await loadPresets();void renderAccount().catch(handleError);return}
   const q=new URLSearchParams(location.search);
   if(path==='/catalogs'||path==='/media'){const id=q.get('scan');if(id){await openCatalog(id,path==='/media'?'assets':q.get('tab')||'products',q);return}return renderCatalogs(path==='/media')}
   if(path==='/operations'){if(q.get('job'))return poll(q.get('job'));show('history-panel');return renderHistory(true)}
@@ -255,12 +255,13 @@ async function renderScan(page=productPage){
   if(!scanId)return;
   const requestId=++productRequest;
   $('product-table').loading=true;
-  const params=new URLSearchParams({page:String(page),q:value('search'),vendor:value('vendor-filter'),type:value('type-filter')});
+  const params=new URLSearchParams({page:String(page),q:value('search'),vendor:value('vendor-filter'),type:value('type-filter'),compact:'1'});saveCatalogView(page);
   try{
     const next=await request('jobs/'+scanId+'?'+params);
     if(requestId!==productRequest||next.id!==scanId)return;
     if(next.status!=='complete')throw Error('Source scan is not available.');
-    scan=next;productPage=next.page||page;renderProducts();
+    const maxPage=Math.max(1,Math.ceil((next.totalFiltered||0)/50));if(page>maxPage)return renderScan(maxPage);
+    scan={...scan,...next};productPage=next.page||page;renderProducts();
   }finally{if(requestId===productRequest)$('product-table').loading=false}
 }
 function selectedResources(key){return [...(resourceState[key]?.selected||[])]}
@@ -322,11 +323,11 @@ async function startSelection(job,{restore=true,tab='products',writeRoute=true}=
   restoring=true;draftDirty=false;draftRevision=0;draftBaseline=null;recordRules={};assetRules={};
   scanId=job.id;scan=job;selectedAll=true;selected.clear();excluded.clear();productPage=1;groupPage=1;mediaPage=1;mediaMode='grid';catalogTab='products';
   $('search').value='';$('vendor-filter').value='__storeclone_all__';$('type-filter').value='__storeclone_all__';
-  show('selection-panel');filterOptions(job);setupResources(job);resetRules();
+  show('selection-panel');filterOptions(job);setupResources(job);resetRules();restoreCatalogView(job);
   text('scan-source',job.sourceLabel||job.source);
   stats('stats',[['Products',job.counts.products],['Variants',job.counts.variants],['Images',job.counts.images],['Collections',job.counts.collections],['Brands',job.counts.brands],['Product types',job.counts.types],['Storefront images',job.counts.assets],['Menus',job.counts.menus]]);
   visible('scan-warnings',!!job.warnings?.length);text('scan-warning-text',amount(job.warnings?.length)+' scan notes. Review what was discovered and what may be unavailable.');
-  try{await renderScan(1);if(restore){const {draft}=await request('drafts?scanId='+encodeURIComponent(scanId));if(draft){draftRevision=draft.revision;applyDraftRules(draft.rules);banner('draft-notice','Saved draft restored. Reconfirm permission and currency before reviewing.','info')}else banner('draft-notice');}draftBaseline=cloneRules();showCatalogTab(tab,writeRoute);renderProducts();refreshResources();}finally{restoring=false;draftDirty=false;updateSaveBar()}
+  try{await renderScan(productPage);if(restore){const {draft}=await request('drafts?scanId='+encodeURIComponent(scanId));if(draft){draftRevision=draft.revision;applyDraftRules(draft.rules);banner('draft-notice','Saved draft restored. Reconfirm permission and currency before reviewing.','info')}else banner('draft-notice');}draftBaseline=cloneRules();showCatalogTab(tab,writeRoute);renderProducts();refreshResources();}finally{restoring=false;draftDirty=false;updateSaveBar()}
 }
 function updateRuleAvailability(){
   const fileSource=['csv','backup'].includes(scan?.platform);const authorized=!fileSource&&(!!scan?.sourceShop||scan?.platform==='woocommerce');
@@ -439,12 +440,12 @@ function changeSummary(o){
   return [...(o.fields||[]).map(titleCase),...(o.variantUpdates?[o.variantUpdates+' variant updates']:[]),...(o.members?[o.members+' memberships']:[]),...(o.metafields?[o.metafields+' metafields']:[]),...(o.appendImages?[o.appendImages+' appended images']:[])].join(', ')||'No selected field changes';
 }
 function renderPreview(job){
-  preview=job;conflictPage=1;show('preview-panel');renderReadiness('preview-health',job.health);visible('preview-health-section',!!job.health);renderSuggestions(job);setRoute('/operations?job='+encodeURIComponent(job.id));renderConflicts();$('review-confirm').disabled=!job.totalOperations||!!job.health?.blocking;$('review-confirm-bottom').disabled=!job.totalOperations||!!job.health?.blocking;text('preview-source',job.source);text('preview-destination',me.shop);
+  preview=job;conflictPage=1;show('preview-panel');renderAutomaticNote(job);renderReadiness('preview-health',job.health);visible('preview-health-section',!!job.health);renderSuggestions(job);setRoute('/operations?job='+encodeURIComponent(job.id));renderConflicts();$('review-confirm').disabled=!job.totalOperations||!!job.health?.blocking||!!job.automaticSync;$('review-confirm-bottom').disabled=!job.totalOperations||!!job.health?.blocking||!!job.automaticSync;text('preview-source',job.source);text('preview-destination',me.shop);
   stats('preview-counts',previewMetrics(job.counts));
   text('preview-summary',(job.demo?'Demo · ':'')+amount(job.totalOperations)+' planned operations · '+amount(job.conflicts?.length)+' conflicts excluded · Destination currency '+(job.destinationCurrency||'unknown')+'. New products remain drafts.');
   visible('preview-warning',!!(job.warnings?.length||job.conflicts?.length));
   text('preview-warning-text',amount(job.conflicts?.length)+' conflicts and '+amount(job.warnings?.length)+' notes. Review these before confirming.');
-  visible('schedule-create',!!job.sourceShop&&!!job.totalOperations);visible('back',!!job.scanId);
+  visible('schedule-create',!!job.sourceShop&&!!job.totalOperations&&!job.automaticSync);visible('automatic-sync',!!me?.autoSyncEnabled&&job.rules?.mode==='merge'&&!job.conflicts?.length&&!job.health?.blocking);$('automatic-sync').checked=false;visible('back',!!job.scanId);
   table('operations',job.operations.map(o=>[stack([strong(o.title),sub((kindLabels[o.kind]||o.kind)+(o.handle?' · '+o.handle:''))],{gap:'small-200'}),badge(o.action),changeSummary(o),button('View changes',()=>showChanges(o))]));
   paginate('preview-table',job.page||1,job.totalOperations||0,100);
 }
@@ -491,7 +492,7 @@ function renderNotes(){
   text('notes-page','Page '+notesPage+' of '+pages);$('notes-prev').disabled=notesPage<=1;$('notes-next').disabled=notesPage>=pages;
 }
 function confirmImport(){
-  if(!preview||!preview.totalOperations||preview.health?.blocking)return;
+  if(!preview||!preview.totalOperations||preview.health?.blocking||preview.automaticSync)return;
   const id=preview.id;
   confirm('Confirm import','Apply '+amount(preview.totalOperations)+' reviewed operations to '+me.shop+'? New products will be drafts. Selected existing fields may change. Rollback is limited to supported existing-product fields.','Start import',async()=>{const r=await request('import',{previewId:id,confirm:true});void poll(r.id).catch(handleError)});
 }
@@ -539,11 +540,11 @@ async function renderSchedules(){
   try{
     const {schedules}=await request('schedules');
     table('schedule-list',schedules.map(s=>[
-      stack([strong(s.name),sub(s.source+' · Every '+s.interval_minutes+' minutes')],{gap:'small-200'}),
+      stack([strong(s.name),sub(s.source+' · Every '+s.interval_minutes+' minutes'),sub(s.automatic?'Automatic matched-product updates':'Preview only')],{gap:'small-200'}),
       badge(s.enabled?'enabled':'paused'),s.enabled?date(s.next_at):'—',
-      stack([button(s.enabled?'Pause':'Enable',async()=>{await request('schedules/state',{id:s.id,enabled:!s.enabled});await renderSchedules();toast(s.enabled?'Schedule paused':'Schedule enabled')}),
-        button('Run preview',async()=>{await request('schedules/run',{id:s.id});await renderSchedules();toast('Preview requested')},{disabled:!s.enabled}),
-        ...(s.last_job?[button('Latest preview',()=>openJob(s.last_job))]:[])],{direction:'inline',gap:'small-200'})
+      stack([button(s.enabled?'Pause':'Enable',async()=>{const change=async()=>{await request('schedules/state',{id:s.id,enabled:!s.enabled,confirmAutomatic:!!s.automatic&&!s.enabled});await renderSchedules();toast(s.enabled?'Schedule paused':'Schedule enabled')};if(s.automatic&&!s.enabled){confirm('Enable automatic synchronization','Resume recurring updates to reviewed matching products. Conflicts pause the schedule.','Enable synchronization',change)}else await change()}),
+        button(s.automatic?'Run synchronization':'Run preview',async()=>{const run=async()=>{await request('schedules/run',{id:s.id,confirmAutomatic:!!s.automatic});await renderSchedules();toast('Run requested')};if(s.automatic)confirm('Run automatic synchronization','Prepare a fresh preview and apply only safe, reviewed matching product updates.','Run synchronization',run);else await run()},{disabled:!s.enabled}),
+        ...(s.last_job?[button('Latest run',()=>openJob(s.last_job))]:[])],{direction:'inline',gap:'small-200'})
     ]));visible('schedule-empty',!schedules.length);
   }finally{$('schedule-table').loading=false}
 }
@@ -601,7 +602,7 @@ function initActions(){
   action('content-pack',async()=>{if(!report)return;const records=report.result?.records||[];download('storeclone-content-'+report.id+'.json',{version:1,destination:me.shop,instructions:'Use the StoreClone slider app block in an unpublished theme. Select the imported files and verify destination links before publishing.',assets:records.filter(r=>r.kind==='asset'&&r.fileUrl).map(r=>({fileId:r.id,url:r.fileUrl,...r.assetMetadata})),menus:records.filter(r=>r.kind==='menu')})});
   action('rollback',async()=>{const ids=[...rollbackIds];if(!ids.length)throw Error('Select supported records to roll back.');const importId=report.id;confirm('Rollback selected changes','Restore previous supported values for '+amount(ids.length)+' products? Changes made after import will be protected.','Rollback changes',async()=>{const r=await request('rollback',{importId,recordIds:ids,confirm:true});void poll(r.id).catch(handleError)},true)});
   action('resume-import',async()=>{const id=report.id;confirm('Continue interrupted import','Continue remaining operations. Uncertain records will be excluded and marked for review.','Continue import',async()=>{const r=await request('resume',{id,confirm:true});void poll(r.id).catch(handleError)})});
-  action('create-schedule',async()=>{const name=value('schedule-name').trim(),intervalMinutes=Number(value('schedule-interval')),id=preview?.id;if(!name||!Number.isInteger(intervalMinutes)||intervalMinutes<60||intervalMinutes>10080)throw Error('Enter a schedule name and interval between 60 and 10,080 minutes.');confirm('Schedule recurring previews','StoreClone will scan the authorized source and prepare recurring previews. Each import still requires explicit confirmation.','Enable schedule',async()=>{await request('schedules/create',{previewId:id,name,intervalMinutes,confirm:true});toast('Schedule enabled');await go('/schedules')})});
+  action('create-schedule',async()=>{const name=value('schedule-name').trim(),intervalMinutes=Number(value('schedule-interval')),id=preview?.id,automatic=!!me?.autoSyncEnabled&&checked('automatic-sync');if(!name||!Number.isInteger(intervalMinutes)||intervalMinutes<60||intervalMinutes>10080)throw Error('Enter a schedule name and interval between 60 and 10,080 minutes.');confirm(automatic?'Enable automatic synchronization':'Schedule recurring previews',automatic?'StoreClone will automatically update selected price, compare-at price, cost and stock fields for previously reviewed matching products. New products and changed matches require manual review. Pause this schedule to stop future writes.':'StoreClone will scan the authorized source and prepare recurring previews. Each import still requires explicit confirmation.','Enable schedule',async()=>{await request('schedules/create',{previewId:id,name,intervalMinutes,confirm:true,automatic,automaticConfirm:automatic});toast('Schedule enabled');await go('/schedules')})});
   action('switch-store',async()=>{const s=value('destination-select');if(s===me.shop)return;if(!me.destinations?.includes(s))throw Error('Destination is not authorized.');window.open('https://'+s+'/admin/apps/'+encodeURIComponent(me.appKey),'_blank','noopener,noreferrer')});
   action('connect-open',async()=>{banner('connect-error');$('link-code').value='';openModal('connect-modal')});
   $('claim').addEventListener('click',async()=>{const b=$('claim');if(b.loading)return;b.loading=true;try{const code=value('link-code').trim();if(!code)throw Error('Enter a pairing code.');await request('link/claim',{code});closeModal('connect-modal');await refreshMe();renderConnections();toast('Source store connected')}catch(e){banner('connect-error',errorMessage(e),'critical')}finally{b.loading=false}});
@@ -1024,7 +1025,64 @@ function initControlCenter(){
   action('bulk-add',async()=>editBulk());$('bulk-scope').addEventListener('change',()=>setBulkScope(value('bulk-scope')));$('bulk-exclude').addEventListener('change',()=>visible('bulk-transform',!checked('bulk-exclude')));$('bulk-price-enable').addEventListener('change',()=>{$('bulk-price').disabled=!checked('bulk-price-enable')});
   action('bulk-save',async()=>saveBulk());
   action('run-readiness',async()=>{const r=await request('catalog/check',{scanId,rules:rules()});renderReadiness('readiness-summary',r)});
-  action('apply-suggestions',applySuggestions);
+  action('apply-suggestions',applySuggestions);action('refresh-account',renderAccount);
+}
+
+
+function viewKey(){return 'storeclone-catalog-view:'+me?.shop+':'+scanId}
+function saveCatalogView(page){
+  if(!scanId||!me?.shop)return;
+  try{sessionStorage.setItem(viewKey(),JSON.stringify({q:value('search').slice(0,200),vendor:value('vendor-filter'),type:value('type-filter'),page}))}catch{}
+}
+function restoreCatalogView(job){
+  try{
+    const cached=JSON.parse(sessionStorage.getItem(viewKey())||'null');if(!cached)return;
+    $('search').value=String(cached.q||'').slice(0,200);
+    if(job.brands?.includes(cached.vendor))$('vendor-filter').value=cached.vendor;
+    if(job.productTypes?.includes(cached.type))$('type-filter').value=cached.type;
+    productPage=Math.max(1,Math.min(Math.ceil((job.counts?.products||1)/50),Math.floor(Number(cached.page)||1)));
+  }catch{}
+}
+function renderAutomaticNote(job){
+  const a=job.automaticSync;
+  if(!a){banner('automatic-sync-note');return}
+  const text=a.state==='queued'?'A guarded automatic import has been queued. Open its result from Schedules or Import history.':a.state==='no_changes'?'No changes detected for the reviewed products.':'Automatic synchronization paused. '+(a.reason||'Review a fresh preview before enabling again.');
+  banner('automatic-sync-note',text,a.state==='blocked'?'warning':'info');
+}
+async function renderAccount(){
+  const root=$('account-subscription');
+  root.replaceChildren(element('s-spinner',null,{accessibilityLabel:'Loading Shopify pricing'}));
+  try{
+    const a=await request('account');const u=a.usage,s=a.subscription;
+    $('account-usage').replaceChildren(...[['Active jobs',u.active],['Jobs updated in 24h',u.daily],['Schedules',u.schedules],['Saved drafts',u.drafts]].map(([name,v])=>element('s-box',stack([sub(name),element('s-heading',amount(v.used)+' / '+amount(v.limit))],{gap:'small-200'}),{padding:'base',borderWidth:'small',borderRadius:'base'})));
+    const label={not_configured:'Shopify App Pricing has not been configured',none:'No active Shopify App Pricing contract',active:'Active Shopify App Pricing contract',unavailable:'Subscription status is temporarily unavailable'}[s.status]||'Subscription status unknown';
+    root.replaceChildren(element('s-banner',label,{tone:s.status==='active'?'success':s.status==='unavailable'?'warning':'info'}));
+    if(s.status==='active'){
+      root.append(sub('Billing period: '+titleCase(s.billingPeriod||'unknown')),sub(s.trialEndsAt?'Trial ends '+date(s.trialEndsAt):s.cycle?.endTime?'Current cycle ends '+date(s.cycle.endTime):'Billing cycle not available'));
+      if(s.cancelAtEndOfCycle)root.append(element('s-banner','This subscription is scheduled to end after the current cycle.',{tone:'warning'}));
+      if(s.items?.length)root.append(detailTable(s.items.map(i=>[i.description||i.handle,i.price?.amount!=null?i.price.amount+' '+i.price.currency:'Usage based',i.usage?.quantity??'—',i.usage?.cost?i.usage.cost.amount+' '+i.usage.cost.currencyCode:'—']),['Subscription item','Price','Usage','Usage cost']));
+    }
+    if(s.url)root.append(element('s-link','View plans in Shopify Admin',{href:s.url,target:'_top'}));
+  }catch(e){$('account-usage').replaceChildren();root.replaceChildren(element('s-banner','Unable to load account usage: '+errorMessage(e),{tone:'warning'}))}
+}
+let notificationTimer,trackedJobs=new Map(),notificationsReady=false,notificationBusy=false;
+async function checkNotifications(){
+  if(!started||document.hidden||notificationBusy)return;notificationBusy=true;
+  try{
+    const {jobs:list}=await request('jobs');
+    const next=new Map(list.map(j=>[j.id,j.status]));
+    if(notificationsReady){
+      for(const j of list){const previous=trackedJobs.get(j.id);if(activeStatuses.has(previous)&&!activeStatuses.has(j.status)&&j.id!==activeJob){
+        toast((kindLabels[j.kind]||j.kind)+' · '+(statusLabels[j.status]||j.status),['failed','review_required','interrupted'].includes(j.status));
+      }}
+    }
+    trackedJobs=next;notificationsReady=true;
+  }catch{}finally{notificationBusy=false}
+}
+function startNotifications(){
+  if(notificationTimer)return;
+  void checkNotifications();notificationTimer=setInterval(checkNotifications,20000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)void checkNotifications()});
 }
 
 async function start(){
@@ -1033,6 +1091,6 @@ async function start(){
   let timer;
   try{await Promise.race([Promise.all(names.map(n=>customElements.whenDefined(n))),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Shopify UI components could not load. Reload the app in Shopify Admin.')),15000)})])}
   catch(e){const main=$('app');main.replaceChildren(element('p',errorMessage(e)));return}finally{clearTimeout(timer)}
-  attachNav();initActions();initWorkspaceActions();initControlCenter();await boot();
+  attachNav();initActions();initWorkspaceActions();initControlCenter();await boot();startNotifications();
 }
 start().catch(e=>{text('startup-error',errorMessage(e));show('error-panel')});

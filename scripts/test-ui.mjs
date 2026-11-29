@@ -20,6 +20,7 @@ const server=createServer(async(req,res)=>{
     if(path==='/api/drafts')return json(res,{draft});
     if(path==='/api/drafts/save'){draft={rules:{...data.rules,rights:false,currencyConfirmed:false},revision:(draft?.revision||0)+1,updated:Date.now()};return json(res,{draft})}
     if(path==='/api/catalogs')return json(res,{catalogs:[{id:'scan1',source,updated:Date.now(),revision:draft?.revision||0}]});
+    if(path==='/api/account')return json(res,{usage:{active:{used:0,limit:3},daily:{used:3,limit:50},schedules:{used:0,limit:10},drafts:{used:1,limit:50}},subscription:{status:'not_configured'}});
     if(path==='/api/dashboard')return json(res,{totals:{verifiedProducts:0,needsReview:0},imports:{},active:[],attention:[],schedules:0,connections:1,activity:[]});
     if(path==='/api/catalog/check')return json(res,{selectedProducts:1,blocking:0,warnings:1,checks:[{label:'Products without discovered images',severity:'warning',count:1,examples:['Silk dress']}]});
     if(path==='/api/jobs')return json(res,{jobs:posts.some(x=>x.path==='/api/import')?[{id:'import1',kind:'import',status:'complete',updated:Date.now()}]:[]});
@@ -95,6 +96,7 @@ try{
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2));
   await page.goto(origin+'/settings?shop='+dest,{waitUntil:'domcontentloaded'});await waitPanel('settings-panel');
   await page.waitForFunction(()=>document.getElementById('connected-stores').textContent.includes('source.myshopify.com'));
+  await page.waitForFunction(()=>document.getElementById('account-subscription').textContent.includes('Shopify App Pricing has not been configured'));
   assert.deepEqual(errors,[]);
   console.log('PASS: native Polaris workflow, mapping, permissions, confirmation, results, history and mobile layout (mocked Shopify API).');
 }finally{await browser.close();await new Promise(r=>server.close(r))}
