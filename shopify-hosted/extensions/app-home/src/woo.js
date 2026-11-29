@@ -112,8 +112,10 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
     try{
       if(handleCounts.get(handle)>1||seen.has(handle))throw Error('Duplicate normalized source handle; both records excluded');
       seen.add(handle);
-      const existingId=target.products.get(handle);
-      if(existingId){products.push({...row,existingId});}
+      const identity=JSON.stringify([conn.url,row.sourceId]),mapped=target.productMappings?.get(identity);
+      if(target.productMappings?.has(identity)&&!mapped)throw Error('Multiple destination products share this migration identity');
+      const existingId=mapped?.id||target.products.get(handle);
+      if(existingId){products.push({...row,existingId,...(mapped?{destinationHandle:mapped.handle}:{})});}
       else{
         const vars=p.type==='variable'?await wooPages(read,'products/'+p.id+'/variations',{cap:250,stop}):[];
         const {product,stock}=normalized(p,vars,fx,location);
@@ -138,7 +140,8 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
       if(occupied.has(handle))handle=safeSlug(handle+'-'+kind+'-'+c.id,c.id);
       occupied.add(handle);
       const row={handle,title:c.name,sourceId:'woo:'+kind+':'+c.id};
-      const existingId=target.collections.get(handle);if(existingId){collections.push({...row,existingId});continue}
+      const identity=JSON.stringify([conn.url,row.sourceId]),mapped=target.collectionMappings?.get(identity);if(target.collectionMappings?.has(identity)&&!mapped){collections.push({...row,issue:'Multiple destination collections share this migration identity'});continue}
+      const existingId=mapped?.id||target.collections.get(handle);if(existingId){collections.push({...row,existingId,...(mapped?{destinationHandle:mapped.handle}:{})});continue}
       if(handles.length>2500){collections.push({...row,issue:'More than 2,500 selected members; use a smaller migration sample'});continue}
       let image;try{if(c.image?.src&&fields.images!==false)image={src:publicHttps(c.image.src,conn.url).href,altText:str(c.image.alt)}}catch{}
       collections.push({...row,handles,input:{handle,title:c.name,descriptionHtml:descriptionHtml(c.description),...(image?{image}:{})}});

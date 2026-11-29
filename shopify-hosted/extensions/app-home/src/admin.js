@@ -4,13 +4,13 @@ const DESTINATION = `query Destination {
 }`;
 const PRODUCTS = `query ProductHandles($after: String) {
   products(first: 250, after: $after) {
-    nodes { id handle vendor productType }
+    nodes { id handle vendor productType metafield(namespace:"$app:storeclone",key:"source_identity"){value} }
     pageInfo { hasNextPage endCursor }
   }
 }`;
 const COLLECTIONS = `query CollectionHandles($after: String) {
   collections(first: 250, after: $after) {
-    nodes { id handle }
+    nodes { id handle metafield(namespace:"$app:storeclone",key:"source_identity"){value} }
     pageInfo { hasNextPage endCursor }
   }
 }`;
@@ -53,17 +53,17 @@ export async function adminQuery(query, variables) {
 }
 
 async function destinationHandles(query, operation, key) {
-  const handles = new Map();const vendors=new Set(),types=new Set();let pages=0;
+  const handles = new Map();const vendors=new Set(),types=new Set(),identities=new Map();let pages=0;
   let after = null;
   do {
     const {[key]: connection} = await query(operation, {after});
     if(++pages>2000)throw Error('Destination catalog exceeds scan limit.');
-    for (const record of connection.nodes){handles.set(record.handle,record.id);if(record.vendor)vendors.add(record.vendor);if(record.productType)types.add(record.productType);}
+    for (const record of connection.nodes){handles.set(record.handle,record.id);if(record.vendor)vendors.add(record.vendor);if(record.productType)types.add(record.productType);const marker=record.metafield?.value;if(marker){if(identities.has(marker))identities.set(marker,null);else identities.set(marker,{id:record.id,handle:record.handle});}}
     const next = connection.pageInfo.hasNextPage ? connection.pageInfo.endCursor : null;
     if (connection.pageInfo.hasNextPage && (!next || next === after)) throw new Error(`Shopify pagination stalled for ${key}.`);
     after = next;
   } while (after);
-  return {handles,vendors:[...vendors],types:[...types]};
+  return {handles,vendors:[...vendors],types:[...types],identities};
 }
 
 export async function readDestination(query = adminQuery, {inventory=false}={}) {
@@ -73,7 +73,7 @@ export async function readDestination(query = adminQuery, {inventory=false}={}) 
     destinationHandles(query, COLLECTIONS, 'collections'),
   ]);
   const locations=inventory?await destinationLocations(query):[];
-  return {name: shop.name, domain: shop.myshopifyDomain, primaryUrl: shop.primaryDomain?.url, currency: shop.currencyCode, products:products.handles,collections:collections.handles,vendors:products.vendors,types:products.types,locations};
+  return {name: shop.name, domain: shop.myshopifyDomain, primaryUrl: shop.primaryDomain?.url, currency: shop.currencyCode, products:products.handles,collections:collections.handles,vendors:products.vendors,types:products.types,productMappings:products.identities,collectionMappings:collections.identities,locations};
 }
 
 function checked(payload, key) {
@@ -87,7 +87,7 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
   if (shop.myshopifyDomain !== plan.target.domain || shop.currencyCode !== plan.target.currency) {
     throw new Error('The destination store or currency changed. Generate a new preview.');
   }
-  const productIds = new Map();
+  const productIds = new Map(),destinationHandles=new Map(plan.products.map(r=>[r.handle,r.destinationHandle||r.handle]));
   const results = [...prior];
   const priorByKey=new Map(prior.map(r=>[r.kind+':'+r.handle,r]));
   for(const r of prior)if(r.kind==='product'&&r.id&&['created','verified','skipped'].includes(r.status))productIds.set(r.handle,r.id);
@@ -108,7 +108,7 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
         if (row.issue) return {...item, status: 'skipped', detail: row.issue};
         let attempted=false;
         try {
-          const {[key]: existing} = await query(lookup, {handle: row.handle});
+          const {[key]: existing} = await query(lookup, {handle: row.destinationHandle||row.handle});
           if (row.existingId && existing?.id === row.existingId) {
             if(kind==='product')productIds.set(row.handle, existing.id);
             return {...item, status: 'skipped', id:existing.id, detail: 'Handle already exists.'};
@@ -140,7 +140,7 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
   await run(plan.collections, 'collection', async row => {
     const sources = [];
     const members = row.handles.map(handle => productIds.get(handle));
-    if(persistent)for(let i=0;i<members.length;i++){const id=members[i];if(!id)continue;const r=await query(PRODUCT,{handle:row.handles[i]});if(r.productByIdentifier?.id!==id)throw Error('Collection member changed; generate a new preview.');}
+    if(persistent)for(let i=0;i<members.length;i++){const id=members[i];if(!id)continue;const r=await query(PRODUCT,{handle:destinationHandles.get(row.handles[i])||row.handles[i]});if(r.productByIdentifier?.id!==id)throw Error('Collection member changed; generate a new preview.');}
     if (members.some(id => !id)) throw new Error('Some previewed members were unavailable. Resolve the product results and preview again.');
     for (let offset = 0; offset < members.length; offset += 250) {
       sources.push({source: {

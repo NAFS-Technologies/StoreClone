@@ -15,13 +15,13 @@ export function safeSettings(value={}){
  const platform=value.platform==='woocommerce'?'woocommerce':'shopify';
  const pct=Number(value.percentage),fx=Number(value.fx??1),markup=Number(value.markup??0);
  if(!Number.isInteger(pct)||pct<1||pct>100||!Number.isFinite(fx)||fx<=0||fx>1e6||!Number.isFinite(markup)||markup< -99||markup>1000)throw Error('Invalid percentage, currency multiplier or price adjustment.');
- const settings={platform,source:url.href,percentage:pct,fx,markup,demo:value.demo===true,stock:gid(value.stock,'Location')?value.stock:'',fields:Object.fromEntries(fieldsList.map(k=>[k,value.fields?.[k]!==false])),vendor:clip(value.vendor),type:clip(value.type)};
+ const settings={platform,source:url.href,percentage:pct,fx,markup,demo:value.demo===true,stock:gid(value.stock,'Location')?value.stock:'',fields:Object.fromEntries(fieldsList.map(k=>[k,value.fields?.[k]!==false])),vendor:clip(value.vendor),type:clip(value.type),suggestions:value.suggestions===true};
  if(secretPattern.test(JSON.stringify(settings)))throw Error('Do not include API credentials in migration settings.');
  return settings;
 }
-const empty=()=>({version:1,presets:[],history:[],active:null});
+const empty=()=>({version:1,presets:[],history:[],blocked:[],active:null});
 function checkedState(value){
- if(!value||value.version!==1||!Array.isArray(value.presets)||!Array.isArray(value.history)||value.presets.length>12||value.history.length>20||size(value)>MAX_BYTES)throw Error('Stored migration state is invalid or exceeds its limit. Do not overwrite it automatically.');
+ if(!value||value.version!==1||!Array.isArray(value.presets)||!Array.isArray(value.history)||!Array.isArray(value.blocked??[])||(value.blocked?.length??0)>500||value.presets.length>12||value.history.length>20||size(value)>MAX_BYTES)throw Error('Stored migration state is invalid or exceeds its limit. Do not overwrite it automatically.');
  if(value.active&&(!Array.isArray(value.active.rows)||value.active.rows.length>MAX_BATCH||value.active.rows.some(r=>!states.has(r.state)||!['product','collection'].includes(r.kind)||typeof r.handle!=='string')))throw Error('Stored migration journal is invalid.');
  return value;
 }
@@ -90,7 +90,10 @@ function report(a){
  return {id:a.id,platform:a.settings.platform,source:a.origin,destination:a.destination,currency:a.currency,counts:{products:a.rows.filter(r=>r.kind==='product').length,collections:a.rows.filter(r=>r.kind==='collection').length},outcomes,processed:Object.values(outcomes).reduce((a,b)=>a+b,0),total:a.rows.length,completed:!unfinished(a),updated:a.updated,demo:a.settings.demo};
 }
 function changed(s,active){
- return {...s,active,history:[report(active),...s.history.filter(h=>h.id!==active.id)].slice(0,20)};
+ const blocked=new Map((s.blocked||[]).map(r=>[JSON.stringify(r),r]));
+ for(const r of active.rows)if(r.state==='review'){const item=[active.origin,r.kind,r.sourceId];blocked.set(JSON.stringify(item),item)}
+ if(blocked.size>500)throw Error('Unresolved migration records reached the safety limit. Resolve them before further writes.');
+ return {...s,active,blocked:[...blocked.values()],history:[report(active),...s.history.filter(h=>h.id!==active.id)].slice(0,20)};
 }
 export async function beginSession(query,plan,settings,{resume=false,now=Date.now()}={}){
  let snapshot=await readState(query);
@@ -108,8 +111,13 @@ export async function beginSession(query,plan,settings,{resume=false,now=Date.no
    active={...active,updated:now};
  }else{
    if(unfinished(active))throw Error('An unfinished migration already exists. Resume or resolve it before starting a new one.');
-   active={id:String(now)+'-'+Math.random().toString(36).slice(2),origin:plan.origin,destination:plan.target.domain,currency:plan.target.currency,settings:safeSettings(settings),rows:journalRows(plan),updated:now};
+   const rows=journalRows(plan),blocked=new Set((snapshot.value.blocked||[]).map(r=>JSON.stringify(r))),inputs=new Set([...plan.products.map(x=>['product',x]),...plan.collections.map(x=>['collection',x])].filter(([,x])=>x.input).map(([k,x])=>keyOf(k,x.handle)));
+   if(rows.some(r=>blocked.has(JSON.stringify([plan.origin,r.kind,r.sourceId]))&&inputs.has(keyOf(r.kind,r.handle))))throw Error('Selection contains a previous uncertain write. Exclude that record and inspect it in Shopify Admin; it will not be replayed.');
+   active={id:String(now)+'-'+Math.random().toString(36).slice(2),origin:plan.origin,destination:plan.target.domain,currency:plan.target.currency,settings:safeSettings(settings),rows,updated:now};
  }
+ // Reserve capacity before writes, including worst-case result IDs, timestamps and new blocked identities.
+ const projected={...active,rows:active.rows.map(r=>({...r,state:'review',id:'gid://shopify/'+(r.kind==='product'?'Product':'Collection')+'/99999999999999999999',updatedAt:'9999-12-31T23:59:59.999Z'}))};
+ if(size(changed(snapshot.value,projected))>MAX_BYTES)throw Error('The journal is too large to checkpoint safely. Select a smaller batch or clear reviewed records.');
  snapshot=await writeState(query,snapshot,changed(snapshot.value,active));
  // No automatic compare-and-set retry. A losing session stops before any further mutation.
  const save=async rows=>{
@@ -163,3 +171,5 @@ export async function archiveDraft(query,handle){
  }catch{await update('review');throw Error('Archive not confirmed; inspect the product in Shopify Admin. No automatic retry.')}
  await update('archived');return s;
 }
+
+export async function resolveBlocked(query,origin,kind,sourceId){const s=await readState(query);if(unfinished(s.value.active))throw Error('Close the active batch before resolving previous uncertain records.');return writeState(query,s,{...s.value,blocked:(s.value.blocked||[]).filter(r=>JSON.stringify(r)!==JSON.stringify([origin,kind,sourceId]))});}
