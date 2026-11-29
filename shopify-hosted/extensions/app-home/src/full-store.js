@@ -1,3 +1,4 @@
+import {auditProduct,auditCollection} from './catalog-audit.js';
 import {prepareWooImport,wooRead} from './woo.js';
 import {adminQuery,readDestination,importCatalog} from './admin.js';
 import {readState,beginSession,unfinished} from './state.js';
@@ -62,7 +63,7 @@ export async function previewFullStore(conn,input,{query=adminQuery,fetcher=fetc
  return {origin:conn.url,target,sourceCurrency,config,counts,catalog,warnings};
 }
 function newModule(entity,total){
- return {entity,total,processed:0,created:0,skipped:0,review:0,exported:0,verified:0,auditMissing:0,state:'pending',exceptions:[],omittedExceptions:0};
+ return {entity,total,processed:0,created:0,skipped:0,review:0,exported:0,verified:0,mapped:0,auditMissing:0,state:'pending',exceptions:[],omittedExceptions:0};
 }
 function addException(summary,record){
  if(summary.exceptions.length<500)summary.exceptions.push(record);
@@ -78,12 +79,19 @@ async function verifyCatalogMappings(plan,query,summary,progress,stop){
  const dest=await readDestination(query,{inventory:false});
  const rows=summary.entity==='products'?plan.products:plan.collections;
  const mapping=summary.entity==='products'?dest.productMappings:dest.collectionMappings;
+ const byHandle=new Map(plan.products.map(p=>[p.handle,dest.productMappings.get(sourceKey(plan.origin,p))?.id]));
  for(const row of rows){
   if(stop())return false;
   if(row.issue)continue;
   const current=mapping.get(sourceKey(plan.origin,row));
   if(!current?.id){summary.auditMissing++;addException(summary,{handle:row.handle,reason:'No verified app-owned destination mapping.'});continue}
-  summary.verified++;
+  summary.mapped++;
+  try{
+   const result=summary.entity==='products'?await auditProduct(row,current.id,query):await auditCollection(row,current.id,(row.handles||[]).map(h=>byHandle.get(h)),query);
+   if(result.identityOnly)continue;
+   if(result.issues.length){summary.auditMissing++;addException(summary,{handle:row.handle,reason:result.issues.join('; ')});}else summary.verified++;
+  }catch{summary.auditMissing++;addException(summary,{handle:row.handle,reason:'Destination field reconciliation could not be completed.'})}
+  progress({...summary});
  }
  progress({...summary});
  return true;
@@ -167,7 +175,7 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
     summary.state=ok?(summary.review||summary.auditMissing?'review':'complete'):'interrupted';
     if(!ok){report.state=stop()?'paused':'interrupted';await publish();break;}
    }else{
-    const options={...(summary.entity==='product_updates'?{location:config.stock}:{}),...(summary.entity==='reviews'?{reviewerIdentity:config.reviewerIdentity}:{}),...(['orders','orders_audit'].includes(summary.entity)?{terminalOrders:config.terminalOrders}:{})};
+    const options={...(summary.entity==='product_updates'?{location:config.stock,updateFields:{title:true,descriptionHtml:config.fields.description,vendor:config.fields.vendor,productType:true,seo:config.fields.metadata,prices:true,cost:config.fields.metadata}}:{}),...(summary.entity==='reviews'?{reviewerIdentity:config.reviewerIdentity}:{}),...(['orders','orders_audit'].includes(summary.entity)?{terminalOrders:config.terminalOrders}:{})};
     const first=await scanAdditional(conn,{entity:summary.entity,blogHandle:config.blogHandle,authorized:true,demo:config.demo,options,...(!special.has(summary.entity)&&summary.total!=null?{expectedTotal:summary.total}:{})},query,fetcher);
     if(first.shop.myshopifyDomain!==preview.target.domain||first.shop.currencyCode!==preview.target.currency)throw Error('Destination changed during migration.');
     if(exportOnly(summary.entity)){
