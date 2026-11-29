@@ -4,53 +4,280 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="shopify-api-key" content="__SHOPIFY_API_KEY__">
-<title>StoreClone · NAFS Technologies</title>
+<title>StoreClone</title>
 <script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script>
+<script src="https://cdn.shopify.com/shopifycloud/polaris-2.js"></script>
 <link rel="stylesheet" href="/style.css">
 <script src="/app.js" defer></script>
 </head>
 <body>
-<header class="top"><div class="mark">S</div><div><strong>StoreClone</strong><small>NAFS Technologies</small></div><span id="shop" class="shop"></span></header>
-<main>
-<div class="intro"><div><p class="eyebrow">CATALOG MIGRATION</p><h1>Import a Shopify store</h1><p class="muted">Discover the source, select what to copy, and review every change before importing.</p></div><button id="schedules" class="secondary">Schedules</button><button id="history" class="secondary">Import history</button></div>
-<div id="notice" role="status" aria-live="polite"></div>
-<nav class="steps" aria-label="Import steps"><span id="step1" class="current">1 · Source</span><span id="step2">2 · Select &amp; map</span><span id="step3">3 · Review</span><span id="step4">4 · Results</span></nav>
-<section class="panel" id="source-panel">
-<h2>Choose a source</h2><div id="destination-switch" hidden><label for="destination-select">Authorized destination store</label><select id="destination-select"></select><button id="switch-store" class="secondary">Open selected store</button></div><p class="muted">Only import content you are authorized to reuse. Public storefronts do not expose exact stock or private inventory data.</p>
-<form id="scan-form">
-<label for="source">Public Shopify URL</label><div class="line"><input type="url" id="source" placeholder="https://example.myshopify.com" autocomplete="off"><button type="submit">Scan store</button></div>
-<label class="check"><input type="checkbox" id="media"> Discover homepage images, slider/banner candidates and navigation</label>
-<label class="check"><input type="checkbox" id="scan-metafields"> Discover portable metafields (authorized source; slower scan)</label><label for="source-shop">Or import from an authorized store</label><select id="source-shop"><option value="">Public URL mode</option></select>
-</form>
-<details><summary>Connect or revoke a source store</summary><p>Open StoreClone inside the source store, enter the destination's myshopify.com domain, and generate a one-time pairing code. Redeem it in the destination store.</p>
-<div class="line"><input id="link-destination" placeholder="destination.myshopify.com" aria-label="Destination shop"><button id="generate" class="secondary">Generate code</button></div><output id="pair-code"></output>
-<div class="line"><input id="link-code" placeholder="One-time code" aria-label="Pairing code"><button id="claim" class="secondary">Connect source</button></div>
-<div class="line"><input id="revoke-shop" placeholder="other.myshopify.com" aria-label="Shop to revoke"><button id="revoke" class="secondary">Revoke connection</button></div>
-</details>
-</section>
-<section id="wait-panel" class="panel" hidden><h2 id="wait-title">Working on your request</h2><p id="wait-detail" class="muted"></p><progress></progress><button id="cancel" class="secondary">Stop job safely</button></section>
-<section id="selection-panel" hidden>
-<div id="stats" class="stats"></div>
-<div class="panel"><h2>Products</h2><div class="line"><input type="search" id="search" placeholder="Search titles, vendors or product types" aria-label="Search products"><button id="select-all" class="secondary">Select all products</button><button id="clear" class="secondary">Clear</button></div><p id="selection-count" class="muted"></p><div class="table-wrap"><table><thead><tr><th>Select</th><th>Product</th><th>Vendor</th><th>Type</th><th>Variants</th><th>Images</th></tr></thead><tbody id="products"></tbody></table></div><div class="line"><button id="prev" class="secondary">Previous</button><span id="page"></span><button id="next" class="secondary">Next</button></div></div>
-<div class="panel"><h2>Collections &amp; storefront media</h2><label class="check"><input id="all-collections" type="checkbox" checked> Import selected collections and memberships</label><div id="collections" class="choices"></div><label class="check"><input id="all-assets" type="checkbox"> Select homepage media (Shopify Files only)</label><div id="assets" class="choices"></div><label class="check"><input id="all-menus" type="checkbox"> Import selected navigation as new menus (existing menus preserved)</label><div id="menus" class="choices"></div></div>
-<form id="rules-form" class="panel">
-<h2>Destination &amp; field overrides</h2><p>Destination: <strong id="destination"></strong>. New products are created as drafts; existing status is preserved.</p>
-<div id="fields" class="field-grid"></div>
-<label for="image-mode">Existing product images</label><select id="image-mode"><option value="preserve">Preserve existing images</option><option value="append">Append selected source images without removing existing files</option></select><h3>Variant field overrides</h3><div id="variant-fields" class="field-grid"></div><label class="check"><input type="checkbox" id="automated-collections"> Recreate supported automated collection rules (may include other matching destination products)</label><label for="mode">Existing product behavior</label><select id="mode"><option value="skip">Skip existing products</option><option value="merge">Update selected fields and merge tags</option><option value="overwrite">Replace selected scalar fields and tags</option><option value="duplicate">Create separate draft copy</option></select>
-<label class="check"><input id="title-field" type="checkbox"> Update existing titles</label>
-<div class="field-grid"><div><label for="price">Price adjustment (%)</label><input type="number" id="price" value="0" min="-100" max="10000" step="0.01"></div><div><label for="fx">Currency multiplier (source to destination)</label><input type="number" id="fx" value="1" min="0.000001" max="1000000" step="any"><label for="sku">SKU prefix</label><input id="sku" maxlength="50" placeholder="Optional"></div></div>
-<details><summary>Advanced mappings</summary><p class="muted">Use JSON objects: source value → destination value. Empty collection mapping skips that collection. Use taxonomy and location GIDs for category and inventory mapping.</p>
-<div id="mappings"></div><h3>Available destination locations</h3><pre id="locations"></pre><h3>Source inventory locations</h3><pre id="source-locations"></pre></details>
-<div class="line"><input id="preset-name" placeholder="Preset name" aria-label="Preset name"><button id="save-preset" type="button" class="secondary">Save preset</button><select id="presets" aria-label="Load preset"><option value="">Load preset</option></select></div>
-<label class="check"><input type="checkbox" id="rights" required> I have permission to reuse the selected products and media.</label>
-<label class="check"><input type="checkbox" id="currency"> I have verified source and destination currency and price adjustments.</label>
-<button type="submit">Build import preview</button></form>
-</section>
-<section id="preview-panel" class="panel" hidden><h2>Review the proposed changes</h2><div id="preview-counts" class="stats"></div><div id="warnings"></div><div class="table-wrap"><table><thead><tr><th>Action</th><th>Record</th><th>Fields / membership</th></tr></thead><tbody id="operations"></tbody></table></div><div class="line"><button id="back" class="secondary">Back to configuration</button><button id="review-confirm">Confirm import</button><div class="line"><button id="preview-prev" class="secondary">Previous preview page</button><span id="preview-page"></span><button id="preview-next" class="secondary">Next preview page</button></div><div id="schedule-create" hidden><h3>Schedule recurring change previews</h3><p>Every run scans your authorized source and prepares a fresh incremental preview. No writes occur until you confirm.</p><label for="schedule-name">Schedule name</label><input id="schedule-name" value="Catalog review"><label for="schedule-interval">Minutes between scans (60–10080)</label><input id="schedule-interval" type="number" min="60" max="10080" value="1440"><button id="create-schedule" class="secondary">Enable scheduled previews</button></div></div></section>
-<dialog id="confirm-dialog"><h2>Confirm import</h2><p>Only the reviewed selection will be submitted. New products are drafts. Existing selected fields may change. Supported existing-product fields may be rolled back only if the destination has not changed. Newly created records and media are not deleted.</p><div class="line"><button id="dismiss" class="secondary">Cancel</button><button id="execute">Start import</button></div></dialog>
-<section id="result-panel" class="panel" hidden><h2>Import results</h2><p id="result-summary"></p><div class="line"><button id="download" class="secondary">Download JSON report</button><button id="resume-import" class="secondary" hidden>Continue interrupted import</button><button id="content-pack" class="secondary" hidden>Download storefront content package</button><button id="rollback" class="secondary" hidden>Rollback selected changes</button><button id="restart">Start another import</button></div><div class="table-wrap"><table><thead><tr><th>Rollback</th><th>Status</th><th>Record</th><th>Details</th></tr></thead><tbody id="results"></tbody></table></div></section>
-<section id="schedule-panel" hidden class="card"><h2>Scheduled previews</h2><p>Authorized source scans with manual approval before writes.</p><div id="schedule-list"></div><button id="schedule-back" class="secondary">Back</button></section><section id="history-panel" class="panel" hidden><h2>Import history</h2><div class="table-wrap"><table><thead><tr><th>Job</th><th>Status</th><th>Date</th><th></th></tr></thead><tbody id="history-rows"></tbody></table></div><button id="close-history" class="secondary">Back to import</button></section>
-<footer>StoreClone · Draft-first catalog migration · NAFS Technologies</footer>
+<s-app-nav>
+  <s-link href="/" rel="home">Home</s-link>
+  <s-link href="/imports">Imports</s-link>
+  <s-link href="/history">Import history</s-link>
+  <s-link href="/schedules">Schedules</s-link>
+  <s-link href="/settings">Settings</s-link>
+</s-app-nav>
+<main id="app" aria-busy="true">
+  <s-page id="loading-panel" heading="StoreClone"><s-section><s-stack alignItems="center" gap="base"><s-spinner accessibilityLabel="Loading StoreClone"></s-spinner><s-text color="subdued">Loading your store…</s-text></s-stack></s-section></s-page>
+  <s-page id="error-panel" heading="StoreClone" hidden><s-banner tone="critical" heading="Unable to load StoreClone"><s-paragraph id="startup-error"></s-paragraph><s-button id="reload-app" slot="secondary-actions">Retry</s-button></s-banner></s-page>
+
+  <s-page id="home-panel" heading="StoreClone" hidden>
+    <s-button slot="primary-action" variant="primary" data-route="/imports">New import</s-button>
+    <s-button slot="secondary-actions" data-route="/settings">Settings</s-button>
+    <s-section heading="Get started">
+      <s-stack gap="base">
+        <s-paragraph>Move a catalog from another Shopify store into <s-text type="strong" id="home-shop"></s-text>. Choose exactly which products, collections, inventory and storefront content to import.</s-paragraph>
+        <s-box borderWidth="small" borderRadius="base" padding="base">
+          <s-stack direction="inline" gap="base" alignItems="center">
+            <s-icon type="product" size="large"></s-icon>
+            <s-stack gap="small-200"><s-text type="strong">Import from a store URL</s-text><s-text color="subdued">Discover public catalog data and optional storefront images.</s-text></s-stack>
+            <s-button data-route="/imports">Start import</s-button>
+          </s-stack>
+        </s-box>
+        <s-box borderWidth="small" borderRadius="base" padding="base">
+          <s-stack direction="inline" gap="base" alignItems="center">
+            <s-icon type="store" size="large"></s-icon>
+            <s-stack gap="small-200"><s-text type="strong">Connect a source store</s-text><s-text color="subdued">Authorize another store for private catalog fields and exact stock.</s-text></s-stack>
+            <s-button data-route="/settings">Connect store</s-button>
+          </s-stack>
+        </s-box>
+      </s-stack>
+    </s-section>
+    <s-section heading="Recent activity">
+      <s-button slot="secondary-actions" data-route="/history">View all</s-button>
+      <div id="home-activity"><s-spinner accessibilityLabel="Loading activity"></s-spinner></div>
+    </s-section>
+    <s-section heading="How imports work" slot="aside">
+      <s-ordered-list>
+        <s-list-item>Scan a source store.</s-list-item>
+        <s-list-item>Select records and configure import rules.</s-list-item>
+        <s-list-item>Review proposed changes and confirm.</s-list-item>
+        <s-list-item>Track results and resolve any issues.</s-list-item>
+      </s-ordered-list>
+      <s-divider></s-divider>
+      <s-paragraph>New products are drafts. No live theme is overwritten.</s-paragraph>
+    </s-section>
+  </s-page>
+
+  <s-page id="source-panel" heading="New import" hidden>
+    <s-link slot="breadcrumb-actions" href="/" data-route="/">StoreClone</s-link>
+    <s-button slot="primary-action" variant="primary" id="scan-submit">Scan source</s-button>
+    <s-section>
+      <s-text color="subdued">Step 1 of 4 · Source</s-text>
+      <s-heading>Choose a source store</s-heading>
+      <s-paragraph>Enter a public Shopify store, product or collection URL, or select an authorized source.</s-paragraph>
+      <s-select id="source-mode" label="Source type" value="public">
+        <s-option value="public">Public storefront URL</s-option>
+        <s-option value="connected">Connected Shopify store</s-option>
+      </s-select>
+      <s-box id="public-source"><s-url-field id="source" label="Shopify store URL" placeholder="https://example.com" details="A storefront, product or collection URL"></s-url-field></s-box>
+      <s-stack id="connected-source" gap="small" hidden>
+        <s-select id="source-shop" label="Source store"><s-option value="">Select a store</s-option></s-select>
+        <s-text id="no-connected" color="subdued" hidden>No authorized source stores yet.</s-text>
+        <s-link href="/settings" data-route="/settings">Manage connected stores</s-link>
+      </s-stack>
+      <s-banner id="source-limits" tone="info"><s-paragraph>Public storefronts do not expose exact stock quantities, costs, private metafields or unpublished products.</s-paragraph></s-banner>
+    </s-section>
+    <s-section heading="Additional data">
+      <s-checkbox id="media" label="Storefront content" details="Discover homepage banners, slider images and navigation candidates."></s-checkbox>
+      <s-checkbox id="scan-metafields" label="Portable metafields" details="Available only with an authorized source. May increase scan time." disabled></s-checkbox>
+    </s-section>
+    <s-section heading="Destination" slot="aside">
+      <s-stack gap="small"><s-text type="strong" id="destination"></s-text><s-badge tone="success">Current store</s-badge><s-paragraph>Imports will be created in this Shopify store. New products are drafts.</s-paragraph></s-stack>
+      <s-stack id="destination-switch" gap="small" hidden><s-divider></s-divider><s-select id="destination-select" label="Other authorized destinations"></s-select><s-button id="switch-store">Open selected store</s-button></s-stack>
+    </s-section>
+    <s-section heading="Before you import" slot="aside"><s-paragraph>Only import catalog content and media you have permission to reuse. You can review all discovered data before approving any changes.</s-paragraph></s-section>
+    <s-banner id="source-notice" hidden></s-banner>
+    <s-stack direction="inline" justifyContent="end"><s-button variant="primary" id="scan-submit-bottom">Scan source</s-button></s-stack>
+  </s-page>
+
+  <s-page id="selection-panel" heading="Select data" inlineSize="large" hidden>
+    <s-link slot="breadcrumb-actions" href="/imports" id="selection-back">New import</s-link>
+    <s-button slot="primary-action" variant="primary" id="selection-next">Configure import</s-button>
+    <s-section>
+      <s-stack direction="inline" justifyContent="space-between" alignItems="center"><s-text color="subdued">Step 2 of 4 · Selection</s-text><s-text id="scan-source" color="subdued"></s-text></s-stack>
+      <div id="stats" class="metric-grid"></div>
+    </s-section>
+    <s-banner id="scan-warnings" tone="info" hidden><s-paragraph id="scan-warning-text"></s-paragraph><s-button id="scan-warning-open" slot="secondary-actions">View scan notes</s-button></s-banner>
+    <s-section heading="Products" padding="none">
+      <s-text id="product-count" slot="accessory" color="subdued"></s-text>
+      <s-table id="product-table" paginate>
+        <s-box slot="filters" padding="base">
+          <s-stack gap="small">
+            <s-search-field id="search" label="Search products" placeholder="Search by title, handle, brand or product type"></s-search-field>
+            <div class="form-grid two"><s-select id="vendor-filter" label="Brand / vendor"><s-option value="">All brands</s-option></s-select><s-select id="type-filter" label="Product type"><s-option value="">All types</s-option></s-select></div>
+            <s-stack direction="inline" alignItems="center" justifyContent="space-between">
+              <s-text id="selection-count" type="strong"></s-text>
+              <s-button-group><s-button id="select-all">Select all products</s-button><s-button id="select-page">Select page</s-button><s-button id="clear">Clear selection</s-button></s-button-group>
+            </s-stack>
+          </s-stack>
+        </s-box>
+        <s-table-header-row><s-table-header listSlot="primary">Product</s-table-header><s-table-header listSlot="secondary">Vendor</s-table-header><s-table-header>Type</s-table-header><s-table-header format="numeric">Variants</s-table-header><s-table-header format="numeric">Images</s-table-header></s-table-header-row>
+        <s-table-body id="products"></s-table-body>
+      </s-table>
+      <s-box id="product-empty" padding="large" hidden><s-paragraph color="subdued">No products match your filters.</s-paragraph></s-box>
+    </s-section>
+    <div id="resource-sections" class="section-stack"></div>
+    <s-stack direction="inline" justifyContent="space-between" alignItems="center"><s-button id="selection-source">Back</s-button><s-button id="selection-next-bottom" variant="primary">Configure import</s-button></s-stack>
+  </s-page>
+
+  <s-page id="config-panel" heading="Configure import" hidden>
+    <s-link slot="breadcrumb-actions" href="/imports" id="config-back">Select data</s-link>
+    <s-button slot="primary-action" variant="primary" id="build-preview">Review import</s-button>
+    <s-section heading="Import behavior">
+      <s-text color="subdued">Step 3 of 4 · Configuration</s-text>
+      <s-select id="mode" label="When a matching product already exists" value="skip">
+        <s-option value="skip">Skip existing products</s-option><s-option value="merge">Update selected fields and merge tags</s-option><s-option value="overwrite">Replace selected fields and tags</s-option><s-option value="duplicate">Create separate draft copies</s-option>
+      </s-select>
+      <s-banner tone="warning" id="overwrite-warning" hidden>Selected scalar fields and tags on existing products can be replaced. Review the changes before importing.</s-banner>
+      <s-checkbox id="title-field" label="Update existing product titles"></s-checkbox>
+      <s-select id="image-mode" label="Existing product images" value="preserve"><s-option value="preserve">Keep existing images</s-option><s-option value="append">Append source images</s-option></s-select>
+      <s-checkbox id="automated-collections" label="Recreate supported automated collections" details="Conditions may match other products already in your destination. Unsupported rules fall back to manual collections."></s-checkbox>
+    </s-section>
+    <s-section heading="Product fields">
+      <s-paragraph>Unselected fields are left unchanged on existing products. Choose the data to copy.</s-paragraph>
+      <div class="form-grid two" id="fields"></div>
+      <s-banner id="metadata-warning" tone="info" hidden>To import portable metafields, select an authorized source and enable metafield discovery before scanning.</s-banner>
+    </s-section>
+    <s-section heading="Variants and pricing" id="variant-section">
+      <div class="form-grid two" id="variant-fields"></div>
+      <s-divider></s-divider>
+      <div class="form-grid two"><s-number-field id="price" label="Price adjustment" value="0" suffix="%" min="-100" max="10000" step="0.01"></s-number-field><s-number-field id="fx" label="Currency multiplier" value="1" min="0.000001" max="1000000" step="any" details="Source amount × multiplier"></s-number-field></div>
+      <s-text-field id="sku" label="SKU prefix" placeholder="Optional" maxLength="50"></s-text-field>
+    </s-section>
+    <s-section heading="Destination mapping">
+      <s-paragraph>Map source values to your destination instead of editing JSON. Unmapped values follow the default import rules.</s-paragraph>
+      <div id="mapping-list" class="section-stack"></div>
+    </s-section>
+    <s-section heading="Import presets">
+      <s-stack gap="small"><s-select id="presets" label="Load saved rules"><s-option value="">Select a preset</s-option></s-select><div class="form-grid action-field"><s-text-field id="preset-name" label="Save current rules as" placeholder="e.g. Supplier catalog"></s-text-field><s-button id="save-preset">Save preset</s-button></div><s-text color="subdued">Presets save rules, not your selection or confirmations.</s-text></s-stack>
+    </s-section>
+    <s-section heading="Confirm permissions and pricing">
+      <s-checkbox id="rights" label="I have permission to reuse the selected products and media."></s-checkbox>
+      <s-checkbox id="currency" label="I verified source and destination currencies and price adjustments."></s-checkbox>
+      <s-banner id="config-notice" tone="critical" hidden></s-banner>
+    </s-section>
+    <s-section heading="Import summary" slot="aside"><div id="selection-summary" class="section-stack"></div><s-divider></s-divider><s-text color="subdued">No store changes are made when you generate a preview.</s-text></s-section>
+    <s-section heading="Destination store" slot="aside"><s-text type="strong" id="config-destination"></s-text><s-paragraph>New products will be created as drafts.</s-paragraph></s-section>
+    <s-stack direction="inline" justifyContent="space-between" alignItems="center"><s-button id="config-back-bottom">Back</s-button><s-button id="build-preview-bottom" variant="primary">Review import</s-button></s-stack>
+  </s-page>
+
+  <s-page id="preview-panel" heading="Review import" inlineSize="large" hidden>
+    <s-link slot="breadcrumb-actions" href="/imports" id="preview-back-link">Imports</s-link>
+    <s-button slot="primary-action" variant="primary" id="review-confirm">Confirm import</s-button>
+    <s-section>
+      <s-text color="subdued">Step 4 of 4 · Review</s-text>
+      <s-stack direction="inline" gap="base" alignItems="center"><s-text type="strong" id="preview-source"></s-text><s-icon type="arrow-right"></s-icon><s-text type="strong" id="preview-destination"></s-text></s-stack>
+      <div id="preview-counts" class="metric-grid"></div>
+      <s-paragraph id="preview-summary"></s-paragraph>
+    </s-section>
+    <s-banner id="preview-warning" tone="warning" hidden><s-paragraph id="preview-warning-text"></s-paragraph><s-button id="preview-warning-open" slot="secondary-actions">Review conflicts and notes</s-button></s-banner>
+    <s-section heading="Proposed changes" padding="none">
+      <s-table id="preview-table" paginate>
+        <s-table-header-row><s-table-header listSlot="primary">Record</s-table-header><s-table-header listSlot="inline">Action</s-table-header><s-table-header listSlot="secondary">Changes</s-table-header><s-table-header>Details</s-table-header></s-table-header-row>
+        <s-table-body id="operations"></s-table-body>
+      </s-table>
+    </s-section>
+    <s-section id="schedule-create" heading="Recurring previews" hidden>
+      <s-paragraph>Prepare a fresh preview on a recurring schedule. Each run still requires your confirmation before changes are made.</s-paragraph>
+      <div class="form-grid two"><s-text-field id="schedule-name" label="Schedule name" value="Catalog review"></s-text-field><s-number-field id="schedule-interval" label="Interval (minutes)" value="1440" min="60" max="10080" step="1"></s-number-field></div>
+      <s-button id="create-schedule">Schedule preview</s-button>
+    </s-section>
+    <s-stack direction="inline" justifyContent="space-between"><s-button id="back">Back to configuration</s-button><s-button variant="primary" id="review-confirm-bottom">Confirm import</s-button></s-stack>
+  </s-page>
+
+  <s-page id="wait-panel" heading="Import in progress" hidden>
+    <s-section>
+      <s-stack gap="base">
+        <s-stack direction="inline" gap="base" alignItems="center"><s-spinner accessibilityLabel="Processing job"></s-spinner><s-heading id="wait-title">Processing</s-heading></s-stack>
+        <s-badge id="wait-status">Queued</s-badge>
+        <s-paragraph id="wait-detail"></s-paragraph>
+        <s-paragraph>Processing continues on the server if you leave this page. Open Import history to check its status.</s-paragraph>
+        <s-stack direction="inline" gap="small"><s-button id="cancel" tone="critical">Stop job safely</s-button><s-button data-route="/history">View import history</s-button></s-stack>
+      </s-stack>
+    </s-section>
+  </s-page>
+
+  <s-page id="result-panel" heading="Import results" inlineSize="large" hidden>
+    <s-link slot="breadcrumb-actions" href="/history" data-route="/history">Import history</s-link>
+    <s-button slot="primary-action" variant="primary" id="restart">New import</s-button>
+    <s-button slot="secondary-actions" id="download">Download report</s-button>
+    <s-section>
+      <s-stack direction="inline" alignItems="center" gap="small"><s-heading id="result-heading">Import results</s-heading><s-badge id="result-status"></s-badge></s-stack>
+      <div id="result-counts" class="metric-grid"></div><s-paragraph id="result-summary"></s-paragraph>
+      <s-banner id="result-error" tone="warning" hidden></s-banner>
+      <s-stack direction="inline" gap="small"><s-button id="resume-import" hidden>Continue interrupted import</s-button><s-button id="content-pack" hidden>Download storefront content</s-button><s-button id="rollback" tone="critical" hidden>Rollback selected changes</s-button></s-stack>
+    </s-section>
+    <s-section heading="Import records" padding="none">
+      <s-table id="result-table" paginate>
+        <s-box slot="filters" padding="base"><div class="form-grid two"><s-search-field id="result-search" label="Search records" placeholder="Search by record name or ID"></s-search-field><s-select id="result-filter" label="Status"><s-option value="">All statuses</s-option><s-option value="verified">Verified</s-option><s-option value="submitted">Submitted</s-option><s-option value="review_required">Needs review</s-option><s-option value="skipped">Skipped</s-option></s-select></div></s-box>
+        <s-table-header-row><s-table-header listSlot="primary">Record</s-table-header><s-table-header listSlot="inline">Status</s-table-header><s-table-header listSlot="secondary">Type</s-table-header><s-table-header>Details</s-table-header></s-table-header-row><s-table-body id="results"></s-table-body>
+      </s-table>
+      <s-box id="result-empty" padding="large" hidden><s-paragraph>No records match this view.</s-paragraph></s-box>
+    </s-section>
+  </s-page>
+
+  <s-page id="history-panel" heading="Import history" inlineSize="large" hidden>
+    <s-button slot="primary-action" variant="primary" data-route="/imports">New import</s-button>
+    <s-button slot="secondary-actions" id="refresh-history">Refresh</s-button>
+    <s-section padding="none" heading="Recent jobs">
+      <s-table id="history-table" paginate>
+        <s-box slot="filters" padding="base"><div class="form-grid two"><s-search-field id="history-search" label="Search jobs" placeholder="Search by job ID or type"></s-search-field><s-select id="history-filter" label="Status"><s-option value="">All statuses</s-option><s-option value="queued">Queued</s-option><s-option value="running">Running</s-option><s-option value="complete">Complete</s-option><s-option value="review_required">Needs review</s-option><s-option value="failed">Failed</s-option><s-option value="interrupted">Interrupted</s-option><s-option value="cancelled">Cancelled</s-option><s-option value="stopping">Stopping</s-option></s-select></div></s-box>
+        <s-table-header-row><s-table-header listSlot="primary">Job</s-table-header><s-table-header listSlot="inline">Status</s-table-header><s-table-header listSlot="secondary">Updated</s-table-header><s-table-header>Actions</s-table-header></s-table-header-row><s-table-body id="history-rows"></s-table-body>
+      </s-table>
+      <s-box id="history-empty" padding="large" hidden><s-stack gap="base" alignItems="center"><s-heading>No jobs found</s-heading><s-paragraph>Start an import or change the current filters.</s-paragraph><s-button variant="primary" data-route="/imports">New import</s-button></s-stack></s-box>
+    </s-section>
+    <s-text color="subdued">Showing up to 100 recent jobs.</s-text>
+  </s-page>
+
+  <s-page id="schedule-panel" heading="Schedules" inlineSize="large" hidden>
+    <s-button slot="primary-action" variant="primary" data-route="/imports">New import</s-button>
+    <s-section heading="Recurring catalog previews" padding="none">
+      <s-box padding="base"><s-paragraph>Schedules scan an authorized source and prepare a reviewable preview. They do not automatically write to Shopify.</s-paragraph></s-box>
+      <s-table id="schedule-table"><s-table-header-row><s-table-header listSlot="primary">Schedule</s-table-header><s-table-header listSlot="inline">Status</s-table-header><s-table-header listSlot="secondary">Next run</s-table-header><s-table-header>Actions</s-table-header></s-table-header-row><s-table-body id="schedule-list"></s-table-body></s-table>
+      <s-box padding="large" id="schedule-empty" hidden><s-stack gap="base" alignItems="center"><s-heading>No schedules yet</s-heading><s-paragraph>Create an authorized source preview and choose Schedule preview.</s-paragraph><s-button data-route="/imports" variant="primary">Start an import</s-button></s-stack></s-box>
+    </s-section>
+  </s-page>
+
+  <s-page id="settings-panel" heading="Settings" hidden>
+    <s-section heading="Connected stores">
+      <s-paragraph>Authorize catalog access between stores with one-time, destination-specific pairing codes.</s-paragraph>
+      <div id="connected-stores"></div>
+      <s-button id="connect-open">Connect source store</s-button>
+    </s-section>
+    <s-section heading="Share this store as a source">
+      <s-paragraph>Generate a one-time code in this source store. Redeem it in the destination store within 10 minutes.</s-paragraph>
+      <s-text-field id="link-destination" label="Destination Shopify domain" placeholder="destination.myshopify.com"></s-text-field>
+      <s-button id="generate">Generate pairing code</s-button>
+      <s-stack id="pair-code-box" gap="small" hidden><s-banner tone="success" heading="Pairing code generated"><s-text id="pair-code" type="strong"></s-text></s-banner><s-button id="copy-code">Copy code</s-button></s-stack>
+    </s-section>
+    <s-section heading="Saved import presets"><s-paragraph>Load or save these reusable rules when configuring an import.</s-paragraph><div id="settings-presets"></div><s-button data-route="/imports">Configure a new import</s-button></s-section>
+    <s-section heading="Store" slot="aside"><s-text type="strong" id="settings-shop"></s-text><s-paragraph>Imports use the authorization of the current Shopify store.</s-paragraph></s-section>
+    <s-section heading="Data and safety" slot="aside"><s-paragraph>StoreClone uses explicit source authorization, draft-first imports and verified changes. New records and media cannot be deleted through rollback.</s-paragraph></s-section>
+  </s-page>
 </main>
+<s-modal id="confirm-dialog" heading="Confirm action">
+  <s-paragraph id="confirm-text"></s-paragraph>
+  <s-button id="dismiss" slot="secondary-actions" variant="secondary" commandFor="confirm-dialog" command="--hide">Cancel</s-button>
+  <s-button id="execute" slot="primary-action" variant="primary">Confirm</s-button>
+</s-modal>
+<s-modal id="mapping-modal" heading="Edit mapping" size="large">
+  <s-paragraph id="mapping-help"></s-paragraph>
+  <div id="mapping-rows" class="section-stack"></div>
+  <s-button id="add-mapping">Add mapping</s-button>
+  <s-banner id="mapping-error" tone="critical" hidden></s-banner>
+  <s-button slot="secondary-actions" commandFor="mapping-modal" command="--hide">Cancel</s-button>
+  <s-button slot="primary-action" variant="primary" id="save-mapping">Save mapping</s-button>
+</s-modal>
+<s-modal id="detail-modal" heading="Details" size="large"><div id="detail-content" class="section-stack"></div><s-button slot="secondary-actions" commandFor="detail-modal" command="--hide">Close</s-button></s-modal>
+<s-modal id="connect-modal" heading="Connect source store">
+  <s-paragraph>In the source store, open StoreClone settings and generate a pairing code for this destination. Paste the code below.</s-paragraph>
+  <s-text-field id="link-code" label="Pairing code" autocomplete="off"></s-text-field>
+  <s-banner id="connect-error" tone="critical" hidden></s-banner>
+  <s-button slot="secondary-actions" commandFor="connect-modal" command="--hide">Cancel</s-button>
+  <s-button slot="primary-action" variant="primary" id="claim">Connect store</s-button>
+</s-modal>
+<s-modal id="notes-modal" heading="Import notes" size="large"><div id="notes-content" class="section-stack"></div><s-stack direction="inline" alignItems="center" justifyContent="space-between"><s-button id="notes-prev">Previous</s-button><s-text id="notes-page"></s-text><s-button id="notes-next">Next</s-button></s-stack><s-button slot="secondary-actions" commandFor="notes-modal" command="--hide">Close</s-button></s-modal>
 </body>
 </html>
