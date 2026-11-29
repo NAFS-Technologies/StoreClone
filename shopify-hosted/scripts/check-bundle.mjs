@@ -11,6 +11,9 @@ for(const name of ['shopify.app.toml','shopify.app.gear-and-go.toml']){
  assert.match(app,/embedded_app_direct_api_access\s*=\s*true/);
  assert.match(app,/direct_api_mode\s*=\s*"online"/);
  assert.match(app,/read_files/);
+ assert.match(app,/\[product\.metafields\.app\.storeclone_source_identity\]/);
+ assert.match(app,/\[collection\.metafields\.app\.storeclone_source_identity\]/);
+ assert.equal((app.match(/access\.admin\s*=\s*"merchant_read"/g)||[]).length,2);
 }
 const result=await build({entryPoints:[fileURLToPath(new URL('extensions/app-home/src/AppHome.jsx',base))],bundle:true,write:false,format:'esm',platform:'browser',jsx:'automatic',jsxImportSource:'preact',target:'es2022',minify:true,logLevel:'warning'});
 const js=result.outputFiles[0].contents,compressed=gzipSync(js,{level:9}).length;

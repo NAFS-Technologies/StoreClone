@@ -40,4 +40,8 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci
+      - name: Runtime dependency security gate
+        run: npm audit --omit=dev --audit-level=moderate
+      - name: Build-tool advisory report (high/critical gate)
+        run: npm audit --audit-level=high
       - run: npm run check:bundle
