@@ -100,7 +100,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
   const record={token,position:records.length+1};
   try{
    if(entity==='customers')record.payload=normalizeCustomer(r,tag);
-   else if(entity==='orders')record.payload=normalizeOrder(r,tag,shop.currencyCode);
+   else if(entity==='orders')record.payload=await normalizeHistorical(r,tag,shop.currencyCode,read,options);
    else if(entity==='coupons')record.payload=normalizeCoupon(r,shop.currencyCode,sourceCurrency,{productIds:list(r.product_ids).map(id=>mappedProduct(mapping,conn.url,id).id),collectionIds:list(r.product_categories).map(id=>{const c=catalog?.collectionMappings?.get(JSON.stringify([conn.url,'woo:category:'+id]));if(!c?.id)throw Error('Coupon category mapping missing.');return c.id})});
    else if(entity==='reviews')record.payload={...reviewExport(r,mappedProduct(mapping,conn.url,r.product_id).handle),...reviewExtras(r,conn.url,options)};
    else if(entity==='refund_archive'){if(!list(r.refunds).length){record.skip=true}else record.payload=refundExport(r)}
@@ -112,7 +112,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
    else if(entity==='product_updates')record.payload=await previewMappedProduct(r,conn.url,mappedProduct(mapping,conn.url,r.id),read,query,{location:options.location||'',fields:options.updateFields});
    else if(entity==='orders_audit'){
     let normalized,reason='';
-    try{normalized=normalizeOrder(r,tag,shop.currencyCode)}catch(e){reason=e.message}
+    try{normalized=await normalizeHistorical(r,tag,shop.currencyCode,read,options)}catch(e){reason=e.message}
     const matches=await readOrderAudit(query,tag);
     const a=matches.length===1?matches[0]:null;
     const expected=normalized&&a&&orderMatches(normalized,a);
@@ -129,14 +129,38 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  }
  return {entity,shop,origin:conn.url,page,...counts,records,mapping,demo,options,lastSourceId:response.body.at(-1)?.id??null};
 }
+async function normalizeHistorical(r,tag,currency,read,options){
+ const terminal=options.terminalOrders===true;
+ const refundDetails=terminal&&list(r.refunds).length?await wooPages(read,'orders/'+r.id+'/refunds',{cap:250}):[];
+ return normalizeOrder(r,tag,currency,{terminal,refundDetails});
+}
+async function orderMoneyCheck(query,id){
+ const {order}=await query('query ImportedOrderMoney($id:ID!){order(id:$id){id cancelledAt displayFinancialStatus totalReceivedSet{shopMoney{amount}} totalRefundedSet{shopMoney{amount}} netPaymentSet{shopMoney{amount}} transactions{kind status}}}',{id});
+ if(!order||order.id!==id)throw Error('Created order could not be reconciled.');
+ return order;
+}
+async function cancelImportedUnpaid(query,id){
+ // Only called for a freshly created, unpaid order with zero Shopify
+ // transactions. Never cancel an existing order or release an authorization.
+ const current=await orderMoneyCheck(query,id);
+ if(current.cancelledAt||current.transactions.length||cents(current.totalReceivedSet.shopMoney.amount)!==0||cents(current.totalRefundedSet.shopMoney.amount)!==0||current.displayFinancialStatus!=='PENDING')throw Error('Imported unpaid order unexpectedly has payment or cancellation history.');
+ const {orderCancel:r}=await query('mutation ImportUnpaidCancellation($id:ID!){orderCancel(orderId:$id,reason:OTHER,refundMethod:{originalPaymentMethodsRefund:false},restock:false,notifyCustomer:false,staffNote:"Imported unpaid WooCommerce cancellation; original date in order attributes."){job{id done} orderCancelUserErrors{code field}}}',{id});
+ if(r?.orderCancelUserErrors?.length||!r?.job?.id)throw Error('Cancellation was not confirmed; inspect created order.');
+ for(let i=0;i<20;i++){
+  const a=await orderMoneyCheck(query,id);
+  if(a.cancelledAt){if(cents(a.totalReceivedSet.shopMoney.amount)!==0||cents(a.totalRefundedSet.shopMoney.amount)!==0)throw Error('Unexpected payment activity during cancellation.');return a;}
+  await new Promise(resolve=>setTimeout(resolve,500));
+ }
+ throw Error('Cancellation is still unconfirmed; inspect the destination before resuming.');
+}
 async function readOrderAudit(query,tag){
- const {orders}=await query('query CutoverOrderAudit($q:String!){orders(first:3,query:$q){nodes{id tags totalPriceSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} displayFinancialStatus displayFulfillmentStatus processedAt} pageInfo{hasNextPage}}}',{q:'tag:'+quote(tag)});
+ const {orders}=await query('query CutoverOrderAudit($q:String!){orders(first:3,query:$q){nodes{id tags totalPriceSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} displayFinancialStatus displayFulfillmentStatus processedAt cancelledAt totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}}} pageInfo{hasNextPage}}}',{q:'tag:'+quote(tag)});
  const matches=orders.nodes.filter(o=>o.tags.includes(tag));
  if(orders.pageInfo.hasNextPage||matches.length!==orders.nodes.length)throw Error('Order lookup is ambiguous or access is incomplete.');
  return matches;
 }
 function orderMatches(p,a){
- try{return cents(a.totalPriceSet.shopMoney.amount)===p.expectedTotal&&cents(a.totalTaxSet.shopMoney.amount)===p.expectedTax&&a.totalPriceSet.shopMoney.currencyCode===p.input.currency&&a.displayFinancialStatus===p.financialStatus&&new Date(a.processedAt).getTime()===new Date(p.input.processedAt).getTime()&&(!p.input.fulfillmentStatus||a.displayFulfillmentStatus===p.input.fulfillmentStatus)}catch{return false}
+ try{return cents(a.totalPriceSet.shopMoney.amount)===p.expectedTotal&&cents(a.totalTaxSet.shopMoney.amount)===p.expectedTax&&a.totalPriceSet.shopMoney.currencyCode===p.input.currency&&(p.cancellation?['VOIDED','PENDING','EXPIRED'].includes(a.displayFinancialStatus):a.displayFinancialStatus===p.financialStatus)&&new Date(a.processedAt).getTime()===new Date(p.input.processedAt).getTime()&&(!p.input.fulfillmentStatus||a.displayFulfillmentStatus===p.input.fulfillmentStatus)&&(!p.cancellation||!!a.cancelledAt)&&(!p.expectedRefund||cents(a.totalRefundedSet.shopMoney.amount)===p.expectedRefund&&cents(a.netPaymentSet.shopMoney.amount)===p.expectedTotal-p.expectedRefund)}catch{return false}
 }
 async function exactCustomer(query,mail){
  if(!mail)return null;
@@ -205,7 +229,7 @@ async function action(plan,row,query){
  if(entity==='orders'){
   const tag=p.input.tags[0],{orders}=await query('query HistoryOrder($q:String!){orders(first:2,query:$q){nodes{id tags} pageInfo{hasNextPage}}}',{q:'tag:'+quote(tag)});
   const matches=orders.nodes.filter(o=>o.tags.includes(tag));
-  if(matches.length===1&&orders.nodes.length===1&&!orders.pageInfo.hasNextPage){if(plan.options?.modifiedAfter){const actual=await readOrderAudit(query,tag);if(actual.length!==1||!orderMatches(p,actual[0]))throw Error('Existing order differs from source; reconcile instead of rewriting financial history.');}return null;}
+  if(matches.length===1&&orders.nodes.length===1&&!orders.pageInfo.hasNextPage){if(plan.options?.modifiedAfter||p.cancellation||p.expectedRefund){const actual=await readOrderAudit(query,tag);if(actual.length!==1||!orderMatches(p,actual[0]))throw Error('Existing order differs from source; reconcile instead of rewriting financial history.');}return null;}
   if(orders.nodes.length||orders.pageInfo.hasNextPage)throw Error('Order duplicate lookup ambiguous.');
   const customer=await exactCustomer(query,p.mail),order={...p.input,lineItems:await historicalLines(plan,p.lineItems,query)};
   if(p.sourceCustomerId&&!customer)throw Error('Registered customer not mapped by exact email. Migrate customers first.');
@@ -213,6 +237,8 @@ async function action(plan,row,query){
   return async()=>{
    const result=checked(await query('mutation HistoryOrderCreate($order:OrderCreateOrderInput!,$options:OrderCreateOptionsInput){orderCreate(order:$order,options:$options){order{id totalPriceSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} displayFinancialStatus displayFulfillmentStatus} userErrors{field}}}',{order,options:{inventoryBehaviour:'BYPASS',sendReceipt:false,sendFulfillmentReceipt:false}}),'orderCreate','order');
    if(cents(result.totalPriceSet.shopMoney.amount)!==p.expectedTotal||cents(result.totalTaxSet.shopMoney.amount)!==p.expectedTax||result.totalPriceSet.shopMoney.currencyCode!==order.currency||result.displayFinancialStatus!==p.financialStatus||order.fulfillmentStatus==='FULFILLED'&&result.displayFulfillmentStatus!=='FULFILLED')throw Error('Order totals or statuses require reconciliation.');
+   if(p.expectedRefund){const actual=await orderMoneyCheck(query,result.id);if(cents(actual.totalRefundedSet.shopMoney.amount)!==p.expectedRefund||cents(actual.netPaymentSet.shopMoney.amount)!==p.expectedTotal-p.expectedRefund||actual.displayFinancialStatus!==p.financialStatus)throw Error('Recorded refund ledger could not be reconciled.');}
+   if(p.cancellation)await cancelImportedUnpaid(query,result.id);
    return result;
   };
  }
