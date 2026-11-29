@@ -15,9 +15,11 @@ function useRoute(){
   useEffect(()=>{
     const update=()=>setPath(window.location.pathname||'/');
     window.addEventListener('popstate',update);
+    const onClick=e=>{if(e.defaultPrevented||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;const target=(e.composedPath?.()||[e.target]).find(n=>typeof n?.getAttribute==='function'&&['s-link','s-button'].includes(String(n.localName||'').toLowerCase())&&n.getAttribute('href')?.startsWith('/'));if(!target)return;const href=target.getAttribute('href');if(target.hasAttribute('disabled')||target.disabled||target.getAttribute('target')==='_blank')return;e.preventDefault();go(href)};
+    document.addEventListener('click',onClick);
     const nav=window.navigation;
     nav?.addEventListener?.('currententrychange',update);
-    return ()=>{window.removeEventListener('popstate',update);nav?.removeEventListener?.('currententrychange',update)};
+    return ()=>{window.removeEventListener('popstate',update);document.removeEventListener('click',onClick);nav?.removeEventListener?.('currententrychange',update)};
   },[]);
   function go(path,replace=false){
     if(window.location.pathname!==path)window.history[replace?'replaceState':'pushState']({},'',path);
@@ -36,7 +38,7 @@ function StoreClone(){
   const [plan,setPlan]=useState(null),[activeId,setActiveId]=useState(null),[excluded,setExcluded]=useState(new Set()),[excludedCollections,setExcludedCollections]=useState(new Set());
   const [permission,setPermission]=useState(false),[currency,setCurrency]=useState(false),[busy,setBusy]=useState(''),[error,setError]=useState(''),[scanProgress,setScanProgress]=useState('');
   const [progress,setProgress]=useState(null),[results,setResults]=useState([]),[phase,setPhase]=useState('draft'),[storageWarning,setStorageWarning]=useState(false);
-  const running=useRef(false),stop=useRef(false),current=useRef(null);
+  const running=useRef(false),stop=useRef(false),checkpointed=useRef([]);
   const [prefs,setPrefs]=useState({demo:false,percentage:'100',fields:{...defaultFields}});
   const activePlan=useMemo(()=>plan?selectCatalog(plan,excluded,excludedCollections,fields):null,[plan,excluded,excludedCollections,fields]);
   const selectionLocked=busy==='import'||phase!=='draft';
@@ -55,7 +57,7 @@ function StoreClone(){
   useEffect(()=>{void boot()},[]);
   // A new route does not recreate the migration engine or discard the scanned plan.
   useEffect(()=>{
-    if(busy==='import'&&route.page!=='activity'){stop.current=true;go(migrationPath(activeId,'activity'),true)}
+    if(busy==='import'&&(route.page!=='activity'||route.id!==activeId)){stop.current=true;go(migrationPath(activeId,'activity'),true)}
     if(busy==='scan'&&route.page!=='options'){stop.current=true;go('/migrations/new/options',true)}
   },[route.page,busy,activeId]);
   useEffect(()=>()=>{stop.current=true;loading(false)},[]);
@@ -105,17 +107,17 @@ function StoreClone(){
   }
   async function saveSelection(){
     if(!activePlan||selectionLocked)return;
-    await storeRecord(migrationSummary(activePlan,activeId,'draft'));toast('Migration selection saved');
+    if(await storeRecord(migrationSummary(activePlan,activeId,'draft')))toast('Migration summary saved');
   }
   async function runImport(){
     if(running.current||!activePlan||!permission||!currency||!['draft','paused'].includes(phase)||!activePlan.products.some(p=>p.input)&&!activePlan.collections.some(c=>c.input))return;
     running.current=true;stop.current=false;setBusy('import');setError('');setPhase('running');loading(true);
     const immutable=activePlan,id=activeId,prior=results;
-    current.current={id,plan:immutable};
+    checkpointed.current=prior;
     setProgress([prior.length,immutable.products.length+immutable.collections.length]);go(migrationPath(id,'activity'),true);
     try{
       await storeRecord(migrationSummary(immutable,id,'running',prior));
-      const finished=await importCatalog(immutable,(done,total)=>setProgress([done,total]),adminQuery,{stop:()=>stop.current,prior,checkpoint:async partial=>{setResults(partial);await storeRecord(migrationSummary(immutable,id,'running',partial))}});
+      const finished=await importCatalog(immutable,(done,total)=>setProgress([done,total]),adminQuery,{stop:()=>stop.current,prior,checkpoint:async partial=>{checkpointed.current=partial;setResults(partial);await storeRecord(migrationSummary(immutable,id,'running',partial))}});
       setResults(finished);
       const paused=finished.length<immutable.products.length+immutable.collections.length;
       const state=paused?'paused':finished.some(x=>x.status==='review')?'review':'complete';
@@ -123,8 +125,8 @@ function StoreClone(){
     }catch(e){
       setError(e.message||'Migration stopped. Generate a fresh preview before attempting further writes.');setPhase('interrupted');
       // Keep previously checkpointed results, but never allow an uncertain batch to be replayed.
-      setResults(old=>{void storeRecord(migrationSummary(immutable,id,'interrupted',old));return old});toast('Migration interrupted. Review the destination before continuing.',true)
-    }finally{running.current=false;current.current=null;setBusy('');setProgress(null);loading(false)}
+      setResults(checkpointed.current);await storeRecord(migrationSummary(immutable,id,'interrupted',checkpointed.current));toast('Migration interrupted. Review the destination before continuing.',true)
+    }finally{running.current=false;setBusy('');setProgress(null);loading(false)}
   }
   async function savePrefs(value){
     if(!identity)return;
@@ -149,7 +151,8 @@ function StoreClone(){
   else if(route.page==='index')page=<Migrations {...context}/>;
   else if(route.page==='catalogs')page=<SourceCatalogs {...context}/>;
   else if(route.page==='settings')page=<Settings identity={identity} prefs={prefs} save={savePrefs}/>;
-  else if(route.page==='new')page=<SourceForm {...{go,platform,source,key,secret,setKey,setSecret,error}} choosePlatform={choosePlatform} setSource={sourceChanged} next={nextSource}/>;
+  else if(route.page==='new')page=<SourceForm {...{go,platform,source,secret,setKey,setSecret,error}} consumerKey={key} choosePlatform={choosePlatform} setSource={sourceChanged} next={nextSource}/>;
+  else if(route.page==='options'&&(!source||platform==='woocommerce'&&(!key||!secret)&&busy!=='scan'))page=<SourceForm {...{go,platform,source,secret,setKey,setSecret,error}} consumerKey={key} choosePlatform={choosePlatform} setSource={sourceChanged} next={nextSource}/>;
   else if(route.page==='options')page=<OptionsForm {...{go,platform,source,percentage,setPercentage,fx,setFx,stock,setStock,locations,locationError,demo,setDemo,fields,setFields,busy,error,scanProgress,scan}} stop={()=>{stop.current=true}}/>;
   else if(route.id&&isActive){
     if(route.handle)page=<ResourceDetail {...context} kind={route.page} handle={route.handle}/>;

@@ -22,6 +22,11 @@ jobs:
         run: |
           for file in src/*.mjs public/*.js test/*.mjs scripts/*.mjs; do node --check "$file"; done
           npm test
+      - name: Compile Shopify-hosted App Home and enforce bundle limit
+        working-directory: shopify-hosted
+        run: |
+          npm ci --ignore-scripts
+          node ../scripts/check-hosted-build.mjs
       - name: Install Chromium for merchant UI tests
         run: npx playwright install --with-deps chromium
       - name: Test merchant workflow in Chromium

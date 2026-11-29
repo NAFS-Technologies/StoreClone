@@ -16,6 +16,7 @@ function Counts({counts={}}){return <s-stack direction="inline" gap="large">{['p
 function Table({rows,columns,renderRow,filters,empty='No matching records.'}){
   const [page,setPage]=useState(0);
   const p=pageRows(rows,page);
+  useEffect(()=>setPage(0),[rows.length]);
   useEffect(()=>{if(page!==p.index)setPage(p.index)},[p.index,page]);
   return <s-section padding="none">
     <s-table paginate={rows.length>25} hasPreviousPage={p.hasPrevious} hasNextPage={p.hasNext} onNextpage={()=>setPage(p.index+1)} onPreviouspage={()=>setPage(p.index-1)}>
@@ -56,15 +57,15 @@ export function SourceCatalogs({history,activeId,activePlan,beginNew}){
     {history.length?<Table rows={sources} columns={[{label:'Source',slot:'primary'},{label:'Platform',slot:'inline'},{label:'Products',numeric:true,slot:'labeled'},{label:'Last scanned',slot:'secondary'},{label:'Action',slot:'labeled'}]} filters={<Filters query={q} setQuery={setQ} label="Search source catalogs"/>} renderRow={r=>[<s-link href={migrationPath(r.id)}>{r.source}</s-link>,platformName(r.platform),fmt(r.sourceProductCount),when(r.updated),activePlan&&r.id===activeId?<s-link href={linkTo(activeId,'products')}>View catalog</s-link>:<s-button onClick={()=>beginNew(r)}>Scan again</s-button>]}/>:<Empty heading="No source catalogs" action={<s-button onClick={()=>beginNew()} variant="primary">Scan a source</s-button>}>Catalogs appear here after a successful scan. Catalog contents are retained only during the active extension session.</Empty>}
   </s-page>
 }
-export function SourceForm({go,platform,source,key,secret,setKey,setSecret,error,choosePlatform,setSource,next}){
+export function SourceForm({go,platform,source,consumerKey,secret,setKey,setSecret,error,choosePlatform,setSource,next}){
   return <s-page heading="New migration" inlineSize="small">
-    <Back href="/migrations">Migrations</Back><s-button slot="primary-action" variant="primary" disabled={!source.trim()||platform==='woocommerce'&&(!key.trim()||!secret.trim())} onClick={next}>Continue</s-button>
+    <Back href="/migrations">Migrations</Back><s-button slot="primary-action" variant="primary" disabled={!source.trim()||platform==='woocommerce'&&(!consumerKey.trim()||!secret.trim())} onClick={next}>Continue</s-button>
     <Notice error={error}/>
     <s-section heading="Source store">
       <s-stack gap="base">
         <s-select label="Source platform" value={platform} onChange={e=>choosePlatform(inputValue(e))}><s-option value="shopify">Shopify</s-option><s-option value="woocommerce">WooCommerce</s-option></s-select>
         <s-text-field label={platform==='woocommerce'?'WooCommerce installation URL':'Shopify storefront or collection URL'} placeholder="https://example.com" value={source} onInput={e=>setSource(inputValue(e))}/>
-        {platform==='woocommerce'&&<><s-text-field label="Consumer key" type="password" value={key} onInput={e=>setKey(inputValue(e))}/><s-text-field label="Consumer secret" type="password" value={secret} onInput={e=>setSecret(inputValue(e))}/><s-paragraph>Create a read-only REST API key in WooCommerce settings. Your source must allow HTTPS requests from the extension. Credentials stay in memory and are cleared after scanning.</s-paragraph></>}
+        {platform==='woocommerce'&&<><s-text-field label="Consumer key" type="password" value={consumerKey} onInput={e=>setKey(inputValue(e))}/><s-text-field label="Consumer secret" type="password" value={secret} onInput={e=>setSecret(inputValue(e))}/><s-paragraph>Create a read-only REST API key in WooCommerce settings. Your source must allow HTTPS requests from the extension. Credentials stay in memory and are cleared after scanning.</s-paragraph></>}
         {platform==='shopify'&&<s-paragraph>Use a publicly accessible storefront or collection. Password-protected catalogs are not supported.</s-paragraph>}
       </s-stack>
     </s-section>
@@ -98,7 +99,7 @@ export function MigrationDetail({activePlan,activeId,phase,history,record,header
   return <s-page heading={source} >
     <Back href="/migrations">Migrations</Back>
     {canReview?<s-button slot="primary-action" variant="primary" href={linkTo(id,'review')}>Review migration</s-button>:p?<s-button slot="primary-action" variant="primary" href={linkTo(id,'activity')}>View activity</s-button>:<s-button slot="primary-action" variant="primary" onClick={()=>beginNew(r)}>Scan source again</s-button>}
-    {canReview&&<s-button slot="secondary-actions" onClick={saveSelection}>Save selection</s-button>}
+    {canReview&&<s-button slot="secondary-actions" onClick={saveSelection}>Save summary</s-button>}
     {headerWarning}
     <s-section heading="Overview"><s-stack gap="base"><Status value={status}/><Info label="Source platform">{platformName(p?.platform||r?.platform)}</Info><Info label="Source store">{source}</Info><Info label="Last updated">{when(r?.updated)}</Info></s-stack></s-section>
     <s-section heading="Selected resources"><s-stack gap="base">
@@ -106,7 +107,7 @@ export function MigrationDetail({activePlan,activeId,phase,history,record,header
       <Info label="Variants">{fmt(counts.variants)}</Info>
     </s-stack></s-section>
     {p?.warnings?.length>0&&<s-section heading="Scan notices"><s-stack gap="small">{p.warnings.slice(0,10).map((w,i)=><s-text key={i}>{w}</s-text>)}{p.warnings.length>10&&<s-text color="subdued">{p.warnings.length-10} additional notices. Review skipped records.</s-text>}</s-stack></s-section>}
-    <s-section heading="Activity"><s-stack gap="small"><Info label="Scan completed">{fmt(p?.sourceProductCount??r?.sourceProductCount)} source products discovered</Info>{status!=='draft'&&<><s-divider/><Info label="Records processed">{fmt(p?results.length:r?.processed)} / {fmt(p?p.products.length+p.collections.length:r?.total)}</Info><Info label="Status">{statusLabels[status]}</Info></>}{!p&&<s-banner tone="info">Only a local summary is saved. Reconnect and scan again to recover the catalog; uncertain writes must not be replayed.</s-banner>}</s-stack></s-section>
+    <s-section heading="Activity"><s-stack gap="small"><Info label="Scan completed">{fmt(p?.sourceProductCount??r?.sourceProductCount)} source products discovered</Info>{status!=='draft'&&<><s-divider/><Info label="Records processed">{fmt(p?results.length:r?.processed)} / {fmt(p?p.products.length+p.collections.length:r?.total)}</Info><Info label="Status">{statusLabels[status]}</Info></>}{!p&&<s-banner tone="info">Only a local summary is saved. Reconnect and scan again to recover the catalog; selections and credentials are not retained across sessions, and uncertain writes must not be replayed.</s-banner>}</s-stack></s-section>
     <s-section slot="aside" heading="Destination"><s-stack gap="base"><Info label="Shop">{p?.target?.name||r?.destination}</Info><Info label="Currency">{p?.target?.currency||r?.currency}</Info><s-divider/><Info label="New products">Draft</Info><Info label="Existing handles">Preserved</Info>{p?.demo&&<s-badge>Demo migration</s-badge>}</s-stack></s-section>
   </s-page>
 }
@@ -118,15 +119,15 @@ export function Catalog({kind,plan,activePlan,activeId,excluded,excludedCollecti
   const rows=kind==='images'?raw.filter(r=>[r.title,r.alt,r.url].some(v=>String(v||'').toLowerCase().includes(query.toLowerCase()))):filterResources(raw,query,status);
   const selection=kind==='products'?excluded:excludedCollections;
   const editable=!selectionLocked&&kind!=='images';
-  const selected=raw.filter(r=>!selection.has(r.handle)).length;
-  const columns=kind==='images'?[{label:'Image',slot:'primary'},{label:'Resource',slot:'secondary'},{label:'Source',slot:'labeled'}]:kind==='products'?[{label:'Product',slot:'primary'},{label:'Import',slot:'inline'},{label:'Status',slot:'inline'},{label:'Vendor',slot:'labeled'},{label:'Variants',numeric:true,slot:'labeled'},{label:'Price',numeric:true,slot:'labeled'}]:[{label:'Collection',slot:'primary'},{label:'Import',slot:'inline'},{label:'Status',slot:'inline'},{label:'Members',numeric:true,slot:'labeled'}];
+  const selected=kind==='images'?raw.length:raw.filter(r=>!selection.has(r.handle)).length;
+  const columns=kind==='images'?[{label:'Image',slot:'primary'},{label:'Resource',slot:'secondary'},{label:'Source',slot:'labeled'}]:kind==='products'?[{label:'Product',slot:'primary'},{label:'Import',slot:'inline'},{label:'Status',slot:'secondary'},{label:'Vendor',slot:'labeled'},{label:'Variants',numeric:true,slot:'labeled'},{label:'Price',numeric:true,slot:'labeled'}]:[{label:'Collection',slot:'primary'},{label:'Import',slot:'inline'},{label:'Status',slot:'secondary'},{label:'Members',numeric:true,slot:'labeled'}];
   return <s-page heading={kind==='images'?'Images':titleCase(kind)} inlineSize="large">
     <Back href={migrationPath(activeId)}>Migration</Back>
     {phase==='draft'&&<s-button slot="primary-action" variant="primary" href={linkTo(activeId,'review')}>Review migration</s-button>}
-    {editable&&<s-button slot="secondary-actions" onClick={saveSelection}>Save selection</s-button>}
-    <Table key={kind+':'+query+':'+status} rows={rows} columns={columns} filters={<s-stack gap="base"><Filters {...{query,setQuery,status,setStatus}} label={'Search '+kind} options={kind==='images'?null:[['new','New drafts'],['existing','Already exists'],['review','Needs review']]}/>{editable&&<s-stack direction="inline" gap="small" alignItems="center"><s-text>{fmt(selected)} of {fmt(raw.length)} included</s-text><s-button onClick={()=>selectRows(kind,rows,true)}>Include results</s-button><s-button onClick={()=>selectRows(kind,rows,false)}>Exclude results</s-button></s-stack>}</s-stack>} renderRow={r=>kind==='images'?[<s-thumbnail src={r.url} alt={r.alt||''} size="base"/>,r.title,<s-link href={r.url} target="_blank">Open image</s-link>]:[
+    {editable&&<s-button slot="secondary-actions" onClick={saveSelection}>Save summary</s-button>}
+    <Table key={kind} rows={rows} columns={columns} filters={<s-stack gap="base"><Filters {...{query,setQuery,status,setStatus}} label={'Search '+kind} options={kind==='images'?null:[['new','New drafts'],['existing','Already exists'],['review','Needs review']]}/>{editable&&<s-stack direction="inline" gap="small" alignItems="center"><s-text>{fmt(selected)} of {fmt(raw.length)} included</s-text><s-button onClick={()=>selectRows(kind,rows,true)}>Include results</s-button><s-button onClick={()=>selectRows(kind,rows,false)}>Exclude results</s-button></s-stack>}</s-stack>} renderRow={r=>kind==='images'?[<s-thumbnail src={r.url} alt={r.alt||''} size="base"/>,r.title,<s-link href={r.url} target="_blank">Open image</s-link>]:[
       recordName(r,linkTo(activeId,kind+'/'+encodeURIComponent(r.handle))),
-      <s-checkbox label={'Include '+r.title} labelAccessibilityVisibility="exclusive" checked={!selection.has(r.handle)} disabled={!editable} onChange={e=>selectRows(kind,[r],checkedValue(e))}/>,
+      <s-checkbox label="Include" accessibilityLabel={'Include '+r.title} checked={!selection.has(r.handle)} disabled={!editable} onChange={e=>selectRows(kind,[r],checkedValue(e))}/>,
       <Status value={resourceStatus(r)}/>,
       ...(kind==='products'?[r.input?.vendor||'—',r.input?fmt(r.input.variants?.length):'—',productPrice(r,plan.target.currency)]:[r.handles?fmt(r.handles.length):'—'])
     ]}/>

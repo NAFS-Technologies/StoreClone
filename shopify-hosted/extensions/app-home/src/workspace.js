@@ -2,7 +2,7 @@
 // customer data, raw orders, or source response bodies.
 export const historyKey=shop=>'storeclone:history:v1:'+shop;
 export function summarize(plan,results=[]){
- const counts={products:plan.products.length,collections:plan.collections.length,images:plan.products.reduce((a,r)=>a+(r.input?.files?.length||0),0),variants:plan.products.reduce((a,r)=>a+(r.input?.variants?.length||0),0)};
+ const counts={products:plan.products.length,collections:plan.collections.length,images:plan.products.reduce((a,r)=>a+(r.input?.files?.length||0),0)+plan.collections.filter(c=>c.input?.image).length,variants:plan.products.reduce((a,r)=>a+(r.input?.variants?.length||0),0)};
  const outcomes={created:0,verified:0,skipped:0,review:0};
  for(const r of results)if(Object.hasOwn(outcomes,r.status))outcomes[r.status]++;
  return {platform:plan.platform||'shopify',source:plan.origin,destination:plan.target.domain,currency:plan.target.currency,demo:!!plan.demo,counts,outcomes,processed:results.length,total:counts.products+counts.collections,sourceProductCount:plan.sourceProductCount,completed:results.length===counts.products+counts.collections,updated:Date.now()};
