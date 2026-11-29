@@ -115,7 +115,7 @@ async function runCatalogRows(plan,entity,config,summary,query,stop,progress,sav
  for(const row of rows){
   if(row.issue){summaryRecord(summary,{handle:row.handle,reason:row.issue},'review');continue}
   const m=(entity==='products'?target.productMappings:target.collectionMappings).get(sourceKey(plan.origin,row));
-  if(m?.id){summaryRecord(summary,{handle:row.handle},'skipped');continue}
+  if(m?.id){if(entity==='collections'&&config.mergeCollections&&row.expectedInput&&!row.handles.some(h=>!deps.has(h))){eligible.push({...row,existingId:m.id,destinationHandle:m.handle,input:row.expectedInput,mergeMembers:true});continue}summaryRecord(summary,{handle:row.handle},'skipped');continue}
   const existing=(entity==='products'?target.products:target.collections).get(row.handle);
   if(existing||row.existingId){summaryRecord(summary,{handle:row.handle,reason:'Existing handle lacks explicit source mapping. No overwrite.'},'review');continue}
   if(!row.input||entity==='collections'&&row.handles.some(h=>!deps.has(h))){summaryRecord(summary,{handle:row.handle,reason:'Missing mapped source record or collection members.'},'review');continue}
