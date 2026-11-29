@@ -20,7 +20,7 @@ try{
  await page.addInitScript(()=>{
    // This tests the compiled Preact flow with mocked Shopify host services, not
    // the visual appearance of the real extension-native Admin renderer.
-   const store=new Map(),writes=[];let saved=null,digest=null,rev=0,history=null,historyDigest=null,historyRev=0;
+   const store=new Map(),writes=[];let saved=null,digest=null,rev=0,history=null,historyDigest=null,historyRev=0,fullRun=null,fullDigest=null,fullRev=0;
    window.__writes=writes;
    window.shopify={storage:{get:async k=>store.get(k),set:async(k,v)=>store.set(k,v)},loading(){},toast:{show(){}},resourcePicker:async()=>undefined};
    // Custom-element hosts expose the same public value/checked props. No native UI
@@ -44,6 +44,8 @@ try{
        else if(query.startsWith('query StoreCloneState'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:saved?{value:JSON.stringify(saved),compareDigest:digest}:null}};
        else if(query.startsWith('mutation StoreCloneSave')){const f=variables.fields[0];if(f.compareDigest!==digest)throw Error('Checkpoint digest mismatch');saved=JSON.parse(f.value);window.__saved=saved;digest='r'+(++rev);data={metafieldsSet:{metafields:[{compareDigest:digest}],userErrors:[]}}}
        else if(query.startsWith('query HistoryPermissions'))data={shop,currentAppInstallation:{accessScopes:[{handle:'write_customers'}]}};
+       else if(query.startsWith('query FullRunLedger'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:fullRun?{value:JSON.stringify(fullRun),compareDigest:fullDigest}:null}};
+       else if(query.startsWith('mutation FullRunSave')){const f=variables.fields[0];if(f.compareDigest!==fullDigest)throw Error('Full run checkpoint mismatch');fullRun=JSON.parse(f.value);fullDigest='f'+(++fullRev);data={metafieldsSet:{metafields:[{compareDigest:fullDigest}],userErrors:[]}}}
        else if(query.startsWith('query HistoryLock'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:history?{value:JSON.stringify(history),compareDigest:historyDigest}:null}};
        else if(query.startsWith('mutation HistoryCheckpoint')){const f=variables.fields[0];if(f.compareDigest!==historyDigest)throw Error('History checkpoint mismatch');history=JSON.parse(f.value);historyDigest='h'+(++historyRev);data={metafieldsSet:{metafields:[{compareDigest:historyDigest}],userErrors:[]}}}
        else if(query.startsWith('query HistoryCustomer'))data={customers:{nodes:[],pageInfo:{hasNextPage:false}}};
