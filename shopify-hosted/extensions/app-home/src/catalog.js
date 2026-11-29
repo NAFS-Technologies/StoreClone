@@ -1,6 +1,19 @@
 const PAGE_SIZE = 250;
 const MAX_PAGES = 200;
 const handlePattern = /^[a-z0-9][a-z0-9_-]{0,254}$/i;
+const sourceHandlePattern = /^(?!\.{1,2}$)[^/\\?#%\s\p{Cc}\p{Cs}]{1,255}$/u;
+
+function destinationHandle(record, kind, reserved) {
+  if (handlePattern.test(record.handle)) return record.handle;
+  const id = String(record.id ?? '');
+  if (!/^\d{1,20}$/.test(id)) throw new Error('The source record needs a Shopify ID to generate a destination handle.');
+  const base = record.handle.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').slice(0, 220).replace(/^-+|-+$/g, '');
+  const handle = `${base || kind}-storeclone-${id}`;
+  if (reserved.has(handle)) throw new Error('The generated handle is already used by another source record.');
+  reserved.add(handle);
+  return handle;
+}
 
 function publicHttps(value, base) {
   const url = new URL(value, base);
@@ -11,19 +24,52 @@ function publicHttps(value, base) {
   return url;
 }
 
+function storefrontRequests(fetchPage) {
+  let queue = Promise.resolve();
+  let nextStart = 0;
+  let spacing = 0;
+  let rateLimitError;
+  return async url => {
+    for (let attempt = 0; ; attempt++) {
+      const turn = queue.then(async () => {
+        while (!rateLimitError && nextStart > Date.now()) {
+          await new Promise(resolve => setTimeout(resolve, nextStart - Date.now()));
+        }
+        nextStart = Date.now() + spacing;
+      });
+      queue = turn;
+      await turn;
+      if (rateLimitError) throw rateLimitError;
+
+      const response = await fetchPage(url, {credentials: 'omit', signal: AbortSignal.timeout(30000)});
+      if (response.status !== 429) return response;
+      void response.body?.cancel().catch(() => {});
+      const retryAfter = response.headers?.get('retry-after');
+      const requestedDelay = /^\d+$/.test(retryAfter ?? '') ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+      if (requestedDelay > 60000) {
+        rateLimitError = new Error('The source is rate limiting catalog requests. Try again later or preview a single collection.');
+        throw rateLimitError;
+      }
+      spacing = Math.min(Math.max(spacing, 250 * 2 ** attempt), 1000);
+      nextStart = Math.max(nextStart, Date.now() + Math.max(requestedDelay || 0, 1000 * 2 ** attempt));
+      if (attempt === 3) return response;
+    }
+  };
+}
+
 async function publicPages(origin, path, key, fetchPage) {
   const records = new Map();
   for (let page = 1; page <= MAX_PAGES; page++) {
     const url = new URL(path, origin);
     url.searchParams.set('limit', String(PAGE_SIZE));
     url.searchParams.set('page', String(page));
-    const response = await fetchPage(url.href, {credentials: 'omit', signal: AbortSignal.timeout(30000)});
+    const response = await fetchPage(url.href);
     if (!response.ok) throw new Error(`Source ${url.pathname} returned HTTP ${response.status}.`);
     const rows = (await response.json())[key];
     if (!Array.isArray(rows)) throw new Error(`The source did not return a public ${key} list.`);
     const size = records.size;
     for (const row of rows) {
-      if (!handlePattern.test(row?.handle ?? '') || typeof row.title !== 'string' || !row.title.trim()) {
+      if (typeof row?.handle !== 'string' || !sourceHandlePattern.test(row.handle) || typeof row.title !== 'string' || !row.title.trim()) {
         throw new Error(`The source returned an invalid ${key} record.`);
       }
       records.set(row.handle, row);
@@ -78,7 +124,7 @@ function descriptionHtml(html) {
     });
 }
 
-function toProduct(product, origin) {
+function toProduct(product, origin, handle) {
   const variants = product.variants ?? [];
   const options = (product.options ?? []).map((option, index) => {
     const position = index + 1;
@@ -101,7 +147,7 @@ function toProduct(product, origin) {
   }
 
   const input = {
-    handle: product.handle,
+    handle,
     title: product.title,
     descriptionHtml: descriptionHtml(product.body_html),
     vendor: product.vendor ?? '',
@@ -144,14 +190,18 @@ export async function prepareImport(source, percentage, destination, fetchPage =
     throw new Error('Enter a whole percentage from 1 to 100.');
   }
   const url = publicHttps(source.trim());
-  const collectionMatch = /^\/collections\/([a-z0-9_-]+)\/?$/i.exec(url.pathname);
-  if (url.pathname !== '/' && !collectionMatch) throw new Error('Enter a Shopify storefront homepage or collection URL.');
+  const collectionMatch = /^\/collections\/([^/]+)\/?$/i.exec(url.pathname);
+  const collectionHandle = collectionMatch && decodeURIComponent(collectionMatch[1]);
+  if (url.pathname !== '/' && (!collectionHandle || !sourceHandlePattern.test(collectionHandle))) {
+    throw new Error('Enter a Shopify storefront homepage or collection URL.');
+  }
   const {origin} = url;
   const warnings = [];
-  const collectionPath = collectionMatch ? `/collections/${collectionMatch[1]}/products.json` : null;
+  const request = storefrontRequests(fetchPage);
+  const collectionPath = collectionHandle ? `/collections/${encodeURIComponent(collectionHandle)}/products.json` : null;
   const [allProducts, allCollections, target] = await Promise.all([
-    publicPages(origin, collectionPath || '/products.json', 'products', fetchPage),
-    publicPages(origin, '/collections.json', 'collections', fetchPage).catch(error => {
+    publicPages(origin, collectionPath || '/products.json', 'products', request),
+    publicPages(origin, '/collections.json', 'collections', request).catch(error => {
       warnings.push(`Collections unavailable. ${error.message}`);
       return [];
     }),
@@ -160,31 +210,40 @@ export async function prepareImport(source, percentage, destination, fetchPage =
   const sourceOrigin = new Set([target.primaryUrl, `https://${target.domain}`].filter(Boolean).map(value => new URL(value).origin));
   if (sourceOrigin.has(origin)) throw new Error('Choose a source different from the destination store.');
 
+  const selected = new Map();
+  const productHandles = new Set(allProducts.map(product => product.handle));
   const products = selectProducts(allProducts, percentage).map(product => {
     const row = {handle: product.handle, title: product.title};
-    const existingId = target.products.get(product.handle);
-    if (existingId) return {...row, existingId};
     try {
-      const input = toProduct(product, origin);
+      if (!target.products.has(row.handle)) row.handle = destinationHandle(product, 'product', productHandles);
+      const existingId = target.products.get(row.handle);
+      if (existingId) {
+        selected.set(product.handle, row.handle);
+        return {...row, existingId};
+      }
+      const input = toProduct(product, origin, row.handle);
       const omitted = (product.images?.length ?? 0) - (input.files?.length ?? 0);
       if (omitted > 0) warnings.push(`${product.title}: ${omitted} duplicate or unsupported image URLs omitted.`);
+      selected.set(product.handle, row.handle);
       return {...row, input};
     } catch (error) {
       return {...row, issue: error.message};
     }
   });
 
-  const selected = new Set(products.filter(product => !product.issue).map(product => product.handle));
   const collections = [];
-  const candidates = allCollections.filter(collection => !collectionMatch || collection.handle === collectionMatch[1]);
+  const collectionHandles = new Set(allCollections.map(collection => collection.handle));
+  const candidates = allCollections.filter(collection => !collectionHandle || collection.handle === collectionHandle);
   // Fetch a bounded batch so large catalogs leave room for Shopify storefront rate limits.
   for (let offset = 0; offset < candidates.length; offset += 4) {
     const batch = await Promise.all(candidates.slice(offset, offset + 4).map(async collection => {
       const row = {handle: collection.handle, title: collection.title};
-      if (target.collections.has(row.handle)) return {...row, existingId: target.collections.get(row.handle)};
       try {
-        const members = collectionMatch ? allProducts : await publicPages(origin, `/collections/${row.handle}/products.json`, 'products', fetchPage);
-        const handles = members.filter(product => selected.has(product.handle)).map(product => product.handle);
+        if (!target.collections.has(row.handle)) row.handle = destinationHandle(collection, 'collection', collectionHandles);
+        const existingId = target.collections.get(row.handle);
+        if (existingId) return {...row, existingId};
+        const members = collectionPath ? allProducts : await publicPages(origin, `/collections/${encodeURIComponent(collection.handle)}/products.json`, 'products', request);
+        const handles = members.map(product => selected.get(product.handle)).filter(Boolean);
         if (percentage < 100 && !handles.length) return null;
         if (handles.length > PAGE_SIZE * 10) return {...row, issue: 'More than 2,500 selected members. Preview a smaller sample.'};
         const src = imageUrl(collection.image, origin);
