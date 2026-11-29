@@ -30,7 +30,7 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
  verifyIdentity(dest,origin,source.id);
  if(dest.variants.pageInfo.hasNextPage)throw Error('Destination has more than 250 variants.');
  const raw=source.type==='variable'?await wooPages(read,'products/'+source.id+'/variations',{cap:250}):[source];
- if(!raw.length||!fields.addVariants&&raw.length!==dest.variants.nodes.length||source.type==='variable'&&Array.isArray(source.variations)&&(source.variations.length!==raw.length||source.variations.some(id=>!raw.some(v=>v.id===id))))throw Error('Source and destination variant structures differ; manual mapping required.');
+ if(!raw.length||!fields.addVariants&&raw.length!==dest.variants.nodes.length||source.type==='variable'&&Array.isArray(source.variations)&&(source.variations.length!==raw.length||source.variations.some(id=>!raw.some(v=>v.id===id))))throw Error('Variant structure mismatch. Review mapping.');
  const scalar={},desired=scalarPatch(source),before={};
  for(const k of ['title','descriptionHtml','vendor','productType','seo']){
   if(!fields[k]||desired[k]===undefined)continue;
@@ -45,10 +45,10 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
   const matches=sku?dest.variants.nodes.filter(x=>x.sku===sku):source.type==='simple'&&dest.variants.nodes.length===1&&!dest.variants.nodes[0].sku?dest.variants.nodes:[];
   if(!matches.length&&fields.addVariants&&source.type==='variable'&&dest.status==='DRAFT'&&sku){
    const attrs=list(source.attributes).filter(a=>a.variation===true),opts=dest.options||[];
-   if(attrs.length!==opts.length||attrs.some(a=>!opts.some(o=>o.name===a.name)))throw Error('New variants must use existing option names.');
+   if(attrs.length!==opts.length||attrs.some(a=>!opts.some(o=>o.name===a.name)))throw Error('Option names must match.');
    const optionValues=opts.map(o=>{const a=attrs.find(a=>a.name===o.name),values=list(v.attributes).filter(b=>a.id?b.id===a.id:b.name===a.name);if(values.length!==1||!text(values[0].option))throw Error('Wildcard variant.');return {optionId:o.id,name:text(values[0].option)}});
    const tuple=JSON.stringify(optionValues.map(o=>o.name));
-   if(combos.has(tuple)||dest.variants.nodes.some(d=>JSON.stringify(opts.map(o=>d.selectedOptions?.find(x=>x.name===o.name)?.value))===tuple))throw Error('Variant option combination already exists.');
+   if(combos.has(tuple)||dest.variants.nodes.some(d=>JSON.stringify(opts.map(o=>d.selectedOptions?.find(x=>x.name===o.name)?.value))===tuple))throw Error('Duplicate option combination.');
    combos.add(tuple);
    const price=money(v.price),regular=money(v.regular_price);if(price===null||regular===null)throw Error('Variant price unavailable.');
    const inventoryItem={sku,tracked:true,requiresShipping:v.virtual!==true},addition={optionValues,price,inventoryItem,inventoryPolicy:'DENY',published:false};
@@ -79,7 +79,7 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
    }
   }
  }
- if(used.size!==dest.variants.nodes.length||dest.variants.nodes.length+additions.length>250)throw Error('Existing variants differ or the variant limit is exceeded.');
+ if(used.size!==dest.variants.nodes.length||dest.variants.nodes.length+additions.length>250)throw Error('Variant mismatch or limit.');
  return {id:dest.id,origin,sourceId:source.id,handle:dest.handle,updatedAt:dest.updatedAt,scalar,before,patches,variantBefore,quantities,additions,images,variantIds:dest.variants.nodes.map(v=>v.id),changeCount:Object.keys(scalar).length+patches.length+quantities.length+additions.length+images.length};
 }
 export async function mappedProductAction(payload,query){
@@ -87,7 +87,7 @@ export async function mappedProductAction(payload,query){
  if(p.updatedAt!==payload.updatedAt||p.handle!==payload.handle||p.variants.pageInfo.hasNextPage||!same(p.variants.nodes.map(v=>v.id),payload.variantIds))throw Error('Destination changed since preview. Rescan.');
  for(const q of payload.quantities)if(await inventoryQuantity(query,q.inventoryItemId,q.locationId)!==q.changeFromQuantity)throw Error('Destination stock changed since preview. Rescan.');
  if(payload.images?.length&&(p.status!=='DRAFT'||p.media?.nodes?.length!==0))throw Error('Gallery changed since preview.');
- if(payload.additions?.length&&p.status!=='DRAFT')throw Error('New variants can only be added to a draft.');
+ if(payload.additions?.length&&p.status!=='DRAFT')throw Error('Variant creation requires a draft.');
  if(!payload.changeCount)return null;
  return async()=>{
   if(Object.keys(payload.scalar).length){
@@ -98,10 +98,10 @@ export async function mappedProductAction(payload,query){
    const {productVariantsBulkUpdate:r}=await query('mutation CutoverPrices($id:ID!,$variants:[ProductVariantsBulkInput!]!){productVariantsBulkUpdate(productId:$id,variants:$variants,allowPartialUpdates:false){productVariants{id} userErrors{field}}}',{id:payload.id,variants:payload.patches});
    if(r?.userErrors?.length||r?.productVariants?.length!==payload.patches.length)throw Error('Variant update not verified.');
   }
-  if(payload.images?.length){const {productUpdate:r}=await query('mutation FillMappedGallery($product:ProductUpdateInput!,$media:[CreateMediaInput!]!){productUpdate(product:$product,media:$media){product{id} userErrors{field}}}',{product:{id:payload.id},media:payload.images});if(r?.userErrors?.length||r?.product?.id!==payload.id)throw Error('Media submission requires reconciliation.');}
+  if(payload.images?.length){const {productUpdate:r}=await query('mutation FillMappedGallery($product:ProductUpdateInput!,$media:[CreateMediaInput!]!){productUpdate(product:$product,media:$media){product{id} userErrors{field}}}',{product:{id:payload.id},media:payload.images});if(r?.userErrors?.length||r?.product?.id!==payload.id)throw Error('Review media submission.');}
   if(payload.additions?.length){
    const {productVariantsBulkCreate:r}=await query('mutation AddMappedVariants($id:ID!,$variants:[ProductVariantsBulkInput!]!){productVariantsBulkCreate(productId:$id,variants:$variants){productVariants{id sku} userErrors{field}}}',{id:payload.id,variants:payload.additions});
-   if(r?.userErrors?.length||r?.productVariants?.length!==payload.additions.length||payload.additions.some(v=>!r.productVariants.some(a=>a.sku===v.inventoryItem.sku)))throw Error('New variants require reconciliation.');
+   if(r?.userErrors?.length||r?.productVariants?.length!==payload.additions.length||payload.additions.some(v=>!r.productVariants.some(a=>a.sku===v.inventoryItem.sku)))throw Error('Review variant creation.');
   }
   if(payload.quantities.length){
    const {inventorySetQuantities:r}=await query('mutation CutoverInventory($input:InventorySetQuantitiesInput!,$key:String!){inventorySetQuantities(input:$input) @idempotent(key:$key){inventoryAdjustmentGroup{changes{name quantityAfterChange}} userErrors{code field}}}',{input:{name:'available',reason:'correction',quantities:payload.quantities},key:idempotency()});
@@ -114,8 +114,8 @@ export async function mappedProductAction(payload,query){
   for(const v of payload.patches){
    const a=actual.variants.nodes.find(x=>x.id===v.id);if(!a||'price' in v&&!sameMoney(v.price,a.price)||'compareAtPrice' in v&&!sameMoney(v.compareAtPrice,a.compareAtPrice)||v.inventoryItem&&!sameMoney(v.inventoryItem.cost,a.inventoryItem?.unitCost?.amount))throw Error('Variant reconciliation failed.');
   }
-  if(payload.images?.length&&!actual.media?.nodes?.length)throw Error('Gallery submission not observed.');
-  if(payload.additions?.some(v=>actual.variants.nodes.filter(a=>a.sku===v.inventoryItem.sku&&sameMoney(a.price,v.price)).length!==1))throw Error('New variant reconciliation failed.');
+  if(payload.images?.length&&!actual.media?.nodes?.length)throw Error('Review gallery.');
+  if(payload.additions?.some(v=>actual.variants.nodes.filter(a=>a.sku===v.inventoryItem.sku&&sameMoney(a.price,v.price)).length!==1))throw Error('Review new variants.');
   for(const q of payload.quantities)if(await inventoryQuantity(query,q.inventoryItemId,q.locationId)!==q.quantity)throw Error('Inventory reconciliation failed.');
   return actual;
  };
@@ -124,7 +124,7 @@ const CUSTOMER='query MergeCustomer($id:ID!){customer(id:$id){id updatedAt first
 const addressKey=a=>JSON.stringify(['firstName','lastName','company','address1','address2','city','provinceCode','countryCode','zip','phone'].map(k=>text(k==='countryCode'?a.countryCode||a.countryCodeV2:a[k]).replace(/\s+/g,' ').toLowerCase()));
 function missingAddresses(p,c){
  if(!p?.length)return [];
- if(!c.addressesV2||c.addressesV2.pageInfo.hasNextPage)throw Error('Customer addresses cannot be fully reconciled.');
+ if(!c.addressesV2||c.addressesV2.pageInfo.hasNextPage)throw Error('Incomplete address lookup.');
  const known=new Set(c.addressesV2.nodes.map(addressKey));
  return p.filter(a=>{const k=addressKey(a);if(known.has(k))return false;known.add(k);return true});
 }
@@ -151,15 +151,15 @@ export async function customerMergeAction(p,query){
   }
   for(const address of addresses){
    const {customerAddressCreate:r}=await query('mutation MergeCustomerAddress($id:ID!,$address:MailingAddressInput!){customerAddressCreate(customerId:$id,address:$address,setAsDefault:false){address{id} userErrors{field}}}',{id:p.id,address});
-   if(r?.userErrors?.length||!r?.address?.id)throw Error('Address creation not verified.');
+   if(r?.userErrors?.length||!r?.address?.id)throw Error('Review new address.');
   }
   if(p.tags?.length){
    const {tagsAdd:r}=await query('mutation MergeCustomerIdentity($id:ID!,$tags:[String!]!){tagsAdd(id:$id,tags:$tags){node{id} userErrors{field}}}',{id:p.id,tags:p.tags});
-   if(r?.userErrors?.length||r?.node?.id!==p.id)throw Error('Customer identity not verified.');
+   if(r?.userErrors?.length||r?.node?.id!==p.id)throw Error('Review identity tag.');
   }
   if(addresses.length||p.tags?.length){
    const {customer:actual}=await query(CUSTOMER,{id:p.id});
-   if(!actual||p.defaultId&&actual.defaultAddress?.id!==p.defaultId||missingAddresses(addresses,actual).length||p.tags?.some(t=>!actual.tags?.includes(t)))throw Error('Customer merge reconciliation failed.');
+   if(!actual||p.defaultId&&actual.defaultAddress?.id!==p.defaultId||missingAddresses(addresses,actual).length||p.tags?.some(t=>!actual.tags?.includes(t)))throw Error('Review customer merge.');
   }
   return {id:p.id};
  };
