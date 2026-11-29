@@ -15,7 +15,7 @@ function destinationHandle(record, kind, reserved) {
   return handle;
 }
 
-function publicHttps(value, base) {
+export function publicHttps(value, base) {
   const url = new URL(value, base);
   if (url.protocol !== 'https:' || url.username || url.password || url.port ||
       !/[.][a-z]{2,}$/i.test(url.hostname) || /\.(localhost|local|internal|test)$/i.test(url.hostname)) {
@@ -90,7 +90,7 @@ async function publicPages(origin, path, key, fetchPage) {
   throw new Error('Source scan exceeded 50,000 records. Preview one collection at a time.');
 }
 
-function selectProducts(products, percentage) {
+export function selectProducts(products, percentage) {
   if (percentage === 100) return products;
   const groups = new Map();
   for (const product of products) {
@@ -121,7 +121,7 @@ function imageUrl(image, origin) {
   }
 }
 
-function descriptionHtml(html) {
+export function descriptionHtml(html) {
   // Keep basic formatting while dropping attributes and active or embedded content.
   return String(html ?? '')
     .replace(/<!--[\s\S]*?(?:-->|$)|<(script|style|iframe|object|svg)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
@@ -134,7 +134,7 @@ function descriptionHtml(html) {
     });
 }
 
-function toProduct(product, origin, handle) {
+export function toProduct(product, origin, handle = product.handle) {
   const variants = product.variants ?? [];
   const options = (product.options ?? []).map((option, index) => {
     const position = index + 1;
