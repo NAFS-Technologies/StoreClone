@@ -40,7 +40,7 @@ export function publicUrl(value) {
   if(url.protocol!=='https:'||url.username||url.password||url.port||!url.hostname.includes('.')||url.hostname.endsWith('.')||ipaddr.isValid(url.hostname.replace(/^\[|\]$/g,''))) throw Error('Only public HTTPS hostnames are supported');
   return url;
 }
-export async function safeGet(value,{maxBytes=12_000_000,redirects=3,binary=false,authorization}={}) {
+export async function safeGet(value,{maxBytes=12_000_000,redirects=3,binary=false,authorization,responseHeaders=false}={}) {
   const url=publicUrl(value);
   if(authorization!==undefined&&(typeof authorization!=='string'||!/^Basic [A-Za-z0-9+/]+={0,2}$/.test(authorization)||redirects!==0))throw Error('Authenticated source requests must not follow redirects');
   const addresses=await lookup(url.hostname,{all:true,verbatim:true});
@@ -53,16 +53,16 @@ export async function safeGet(value,{maxBytes=12_000_000,redirects=3,binary=fals
       if(code!==200){res.resume();return reject(Error('Source returned HTTP '+code));}
       const chunks=[];let count=0;
       res.on('data',c=>{count+=c.length;if(count>maxBytes)req.destroy(Error('Source response exceeded size limit'));else chunks.push(c)});
-      res.on('error',reject);res.on('end',()=>resolve({code,body:binary?Buffer.concat(chunks):Buffer.concat(chunks).toString('utf8')}));
+      res.on('error',reject);res.on('end',()=>resolve({code,body:binary?Buffer.concat(chunks):Buffer.concat(chunks).toString('utf8'),totalPages:res.headers['x-wp-totalpages'],total:res.headers['x-wp-total']}));
     });
     const deadline=setTimeout(()=>req.destroy(Error('Source request timed out')),20000);
     req.on('close',()=>clearTimeout(deadline));req.on('error',reject);req.end();
   });
   if(result.code>=300&&result.code<400){
     if(!redirects||!result.location)throw Error('Source redirected too many times');
-    return safeGet(new URL(result.location,url).href,{maxBytes,redirects:redirects-1,binary});
+    return safeGet(new URL(result.location,url).href,{maxBytes,redirects:redirects-1,binary,responseHeaders});
   }
-  return result.body;
+  return responseHeaders?{body:result.body,totalPages:result.totalPages,total:result.total}:result.body;
 }
 // Only Shopify-hosted public image URLs are passed to Shopify's remote file fetcher.
 export function imageUrl(value,origin) {

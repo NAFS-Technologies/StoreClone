@@ -22,14 +22,15 @@ export function wooConnection(input){
 export function wooClient(connection,{get=safeGet,authorize=()=>{}}={}){
   const {url,key,secret}=connection;
   const authorization='Basic '+Buffer.from(key+':'+secret).toString('base64');
-  return async(path,params={})=>{
+  return async(path,params={},paged=false)=>{
     authorize();
     const target=new URL(url+'/wp-json/wc/v3/'+path);
     for(const [k,v] of Object.entries(params))target.searchParams.set(k,String(v));
     try{
-      const result=JSON.parse(await get(target.href,{authorization,redirects:0}));
+      const response=await get(target.href,{authorization,redirects:0,responseHeaders:paged});
+      const result=JSON.parse(typeof response==='string'?response:response.body);
       if(result===null||typeof result!=='object'||result.code)throw Error('Unexpected WooCommerce response');
-      return result;
+      return paged?{result,totalPages:response.totalPages,total:response.total}:result;
     }catch(e){
       // Never surface response bodies, credential-bearing headers or raw network errors.
       const http=/^Source returned HTTP (401|403|404|429|5\d\d)$/.exec(e?.message||'');
@@ -39,16 +40,32 @@ export function wooClient(connection,{get=safeGet,authorize=()=>{}}={}){
   };
 }
 async function list(request,path,cap=CAP){
-  const all=[],seen=new Set();
+  const all=[],seen=new Set();let expectedPages,expectedTotal;
   for(let page=1;page<=Math.ceil(cap/PAGE)+1;page++){
-    const result=await request(path,{per_page:PAGE,page,orderby:'id',order:'asc'});
+    const {result,totalPages,total}=await request(path,{per_page:PAGE,page,orderby:'id',order:'asc'},true);
+    if(totalPages!==undefined){
+      const n=Number(totalPages);
+      if(!Number.isSafeInteger(n)||n<0||n>Math.ceil(cap/PAGE))throw Error('Invalid or excessive WooCommerce page count');
+      if(expectedPages!==undefined&&expectedPages!==n)throw Error('WooCommerce catalog changed during pagination; scan again');
+      expectedPages=n;
+    }
+    if(total!==undefined){
+      const n=Number(total);
+      if(!Number.isSafeInteger(n)||n<0||n>cap)throw Error('Invalid or excessive WooCommerce record count');
+      if(expectedTotal!==undefined&&expectedTotal!==n)throw Error('WooCommerce catalog changed during pagination; scan again');
+      expectedTotal=n;
+    }
     if(!Array.isArray(result)||result.length>PAGE)throw Error('WooCommerce returned an invalid list');
     for(const row of result){
       if(!id(row?.id)||seen.has(row.id))throw Error('WooCommerce pagination repeated or contained an invalid ID; scan incomplete');
       seen.add(row.id);all.push(row);
       if(all.length>cap)throw Error('WooCommerce source exceeds the supported scan limit');
     }
-    if(result.length<PAGE)return all;
+    if(expectedPages!==undefined?page>=expectedPages:result.length<PAGE){
+      if(expectedTotal!==undefined&&all.length!==expectedTotal)throw Error('WooCommerce record count differs from pagination headers; scan again');
+      return all;
+    }
+    if(result.length<PAGE)throw Error('WooCommerce returned a short intermediate page; scan again');
   }
   throw Error('WooCommerce pagination exceeded the scan limit');
 }
@@ -136,12 +153,14 @@ export async function discoverWoo(connection,{media=false,get=safeGet,authorize=
     products.push(normalized);
   }
   const occupied=new Set();
+  const categoryMembers=new Map();
+  for(const p of products)for(const category of p.categoryIds){const members=categoryMembers.get(category)||[];members.push(p.id);categoryMembers.set(category,members)}
   const collectionHandle=(slug,fallback)=>{
     let result=handle(slug,fallback);
     if(occupied.has(result))result=handle(result.slice(0,220)+'-'+fallback,fallback);
     occupied.add(result);return result;
   };
-  for(const c of rawCategories)collections.push({id:'woo:category:'+c.id,handle:collectionHandle(c.slug,'woo-category-'+c.id),title:str(c.name)||'Category '+c.id,descriptionHtml:str(c.description),image:images(c.image?[c.image]:[],connection.url)[0],members:products.filter(p=>p.categoryIds.includes(c.id)).map(p=>p.id)});
+  for(const c of rawCategories)collections.push({id:'woo:category:'+c.id,handle:collectionHandle(c.slug,'woo-category-'+c.id),title:str(c.name)||'Category '+c.id,descriptionHtml:str(c.description),image:images(c.image?[c.image]:[],connection.url)[0],members:categoryMembers.get(c.id)||[]});
   for(const b of brands.values())collections.push({id:'woo:brand:'+b.id,handle:collectionHandle('brand-'+(b.slug||b.name),'woo-brand-'+b.id),title:b.name,descriptionHtml:'',members:b.members});
   const incomplete=products.filter(p=>p.incomplete).length,stock=products.filter(p=>p.inventoryUnsupported).length;
   if(incomplete)warnings.push(incomplete+' products need manual review and will be excluded from imports.');

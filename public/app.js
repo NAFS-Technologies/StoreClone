@@ -41,7 +41,7 @@ async function renderScan(){
   scan=await request('jobs/'+scanId+'?page='+page+'&q='+encodeURIComponent($('search').value));
   stats('stats',scan.counts);$('page').textContent='Page '+scan.page+' of '+Math.max(1,Math.ceil(scan.totalFiltered/50));
   $('prev').disabled=page===1;$('next').disabled=page*50>=scan.totalFiltered;
-  table('products',scan.products.map(p=>{const input=element('input');input.type='checkbox';input.checked=selectedAll?!excluded.has(p.id):selected.has(p.id);input.disabled=p.incomplete;input.setAttribute('aria-label','Select '+p.title);
+  table('products',scan.products.map(p=>{const input=element('input');input.type='checkbox';input.checked=!p.incomplete&&(selectedAll?!excluded.has(p.id):selected.has(p.id));input.disabled=!!p.incomplete;input.setAttribute('aria-label','Select '+p.title);
     input.onchange=()=>{if(selectedAll){if(input.checked)excluded.delete(p.id);else excluded.add(p.id)}else{if(input.checked)selected.add(p.id);else selected.delete(p.id)};selectionCount()};
     const title=element('div',p.title);title.append(element('small',p.handle+(p.incomplete?' · '+(p.incompleteReason||'incomplete'):p.inventoryUnsupported?' · '+p.inventoryUnsupported:'')));return [input,title,p.vendor,p.productType,p.variants,p.images]}));
   selectionCount();

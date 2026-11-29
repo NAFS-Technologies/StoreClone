@@ -53,3 +53,19 @@ test('demo is bounded, skips existing records and never includes collection or m
   const rules=wooDemoRules(scan,{products:'all',excludedProducts:['1'],mode:'overwrite',collections:'all',assets:'all',menus:'all'});
   assert.equal(rules.products.length,20);assert.equal(rules.products[0],'2');assert.equal(rules.mode,'skip');assert.deepEqual(rules.collections,[]);assert.deepEqual(rules.assets,[]);assert.deepEqual(rules.menus,[]);
 });
+
+test('WooCommerce pagination honors total pages and does not request a nonexistent page on an exact boundary',async()=>{
+  let productRequests=0;
+  const scan=await discoverWoo(conn,{get:async(url,opts)=>{
+    const u=new URL(url);
+    if(u.pathname.endsWith('/woocommerce_currency'))return JSON.stringify({value:'BDT'});
+    if(u.pathname.endsWith('/woocommerce_weight_unit'))return JSON.stringify({value:'kg'});
+    if(u.pathname.endsWith('/products/categories'))return {body:'[]',totalPages:'0',total:'0'};
+    if(u.pathname.endsWith('/products')){
+      productRequests++;assert.equal(u.searchParams.get('page'),'1');assert.equal(opts.responseHeaders,true);
+      return {body:JSON.stringify(Array.from({length:100},(_,i)=>({...simple,id:i+1,slug:'product-'+(i+1)}))),totalPages:'1',total:'100'};
+    }
+    throw Error('Unexpected endpoint');
+  }});
+  assert.equal(productRequests,1);assert.equal(scan.products.length,100);
+});
