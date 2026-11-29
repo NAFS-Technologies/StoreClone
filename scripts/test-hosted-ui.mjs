@@ -20,7 +20,7 @@ try{
  await page.addInitScript(()=>{
    // This tests the compiled Preact flow with mocked Shopify host services, not
    // the visual appearance of the real extension-native Admin renderer.
-   const store=new Map(),writes=[];let saved=null,digest=null,rev=0;
+   const store=new Map(),writes=[];let saved=null,digest=null,rev=0,history=null,historyDigest=null,historyRev=0;
    window.__writes=writes;
    window.shopify={storage:{get:async k=>store.get(k),set:async(k,v)=>store.set(k,v)},loading(){},toast:{show(){}},resourcePicker:async()=>undefined};
    // Custom-element hosts expose the same public value/checked props. No native UI
@@ -40,9 +40,14 @@ try{
      const url=String(input);
      if(url.startsWith('shopify:admin/')){
        const {query,variables}=JSON.parse(opts.body);let data;
-       if(query.startsWith('query HostedIdentity')||query.startsWith('query Destination'))data={shop};
+       if(query.startsWith('query HostedIdentity')||query.startsWith('query Destination')||query.startsWith('query FullStoreIdentity'))data={shop};
        else if(query.startsWith('query StoreCloneState'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:saved?{value:JSON.stringify(saved),compareDigest:digest}:null}};
        else if(query.startsWith('mutation StoreCloneSave')){const f=variables.fields[0];if(f.compareDigest!==digest)throw Error('Checkpoint digest mismatch');saved=JSON.parse(f.value);window.__saved=saved;digest='r'+(++rev);data={metafieldsSet:{metafields:[{compareDigest:digest}],userErrors:[]}}}
+       else if(query.startsWith('query HistoryPermissions'))data={shop,currentAppInstallation:{accessScopes:[{handle:'write_customers'}]}};
+       else if(query.startsWith('query HistoryLock'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:history?{value:JSON.stringify(history),compareDigest:historyDigest}:null}};
+       else if(query.startsWith('mutation HistoryCheckpoint')){const f=variables.fields[0];if(f.compareDigest!==historyDigest)throw Error('History checkpoint mismatch');history=JSON.parse(f.value);historyDigest='h'+(++historyRev);data={metafieldsSet:{metafields:[{compareDigest:historyDigest}],userErrors:[]}}}
+       else if(query.startsWith('query HistoryCustomer'))data={customers:{nodes:[],pageInfo:{hasNextPage:false}}};
+       else if(query.startsWith('mutation HistoryCustomerCreate')){writes.push({customer:true});data={customerCreate:{customer:{id:'gid://shopify/Customer/1'},userErrors:[]}}}
        else if(query.startsWith('query StockLocations'))data={locations:{nodes:[],pageInfo:{hasNextPage:false}}};
        else if(query.startsWith('query ProductHandles'))data={products:{nodes:[],pageInfo:{hasNextPage:false}}};
        else if(query.startsWith('query CollectionHandles'))data={collections:{nodes:[],pageInfo:{hasNextPage:false}}};
@@ -52,6 +57,8 @@ try{
        else throw Error('Unexpected Shopify operation '+query.slice(0,50));
        return new Response(JSON.stringify({data}),{status:200,headers:{'Content-Type':'application/json'}});
      }
+     if(url.includes('/wp-json/wc/v3/settings/general/woocommerce_currency'))return new Response(JSON.stringify({value:'USD'}),{status:200});
+     if(url.includes('/wp-json/wc/v3/customers'))return new Response(JSON.stringify([{id:1,email:'fixture@example.com',first_name:'Test',last_name:'Person',billing:{},shipping:{}}]),{status:200,headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
      if(url.startsWith('https://source.example.com/'))return new Response(JSON.stringify(new URL(url).pathname==='/collections.json'?{collections:[]}:{products}),{status:200,headers:{'Content-Type':'application/json'}});
      return original(input,opts);
    };
@@ -86,6 +93,24 @@ try{
  assert.equal(await page.evaluate(()=>window.__writes.every(w=>w.input.status==='DRAFT')),true);
  await link('Migration');await heading('https://source.example.com');
  assert.equal(page.url(),detailUrl);
+ // Exercise the unified merchant flow using the same compiled extension.
+ await page.goto(base+'/full-migration');await heading('WooCommerce full-store migration');
+ await field('WooCommerce installation URL','https://source.example.com');
+ await field('Consumer key','ck_'+'a'.repeat(40));
+ await field('Consumer secret','cs_'+'b'.repeat(40));
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await page.waitForFunction(()=>document.body.textContent.includes('Data to migrate'));
+ await field('Select all initial migration modules',false);
+ await field('Customers and addresses',true);
+ await action('Scan selected data');
+ await page.waitForFunction(()=>document.body.textContent.includes('Eligibility checked on processing'));
+ assert.equal(await page.evaluate(()=>window.__writes.length),0);
+ await field('I verified the source and destination, understand the selected updates and exports, and authorize this migration',true);
+ await action('Start full migration');
+ await page.waitForFunction(()=>document.body.textContent.includes('1 processed · 1 submitted'));
+ await page.waitForFunction(()=>document.body.textContent.includes('Start a fresh preview'));
+ assert.equal(await page.evaluate(()=>window.__writes.filter(w=>w.customer).length),1);
  assert.deepEqual(errors,[]);
  console.log('PASS: hosted compiled Preact route, resource index/detail, filtered selection, confirmation and activity journey (mocked Shopify host).');
 }finally{await browser.close();await new Promise(r=>server.close(r))}
