@@ -1,0 +1,17 @@
+client_id = "83d778b01cdd37f566c59b1852a0b44c"
+name = "StoreClone Hosted Gear and Go"
+application_url = "https://shopify.dev/apps/default-app-home"
+embedded = true
+
+[access.admin]
+embedded_app_direct_api_access = true
+direct_api_mode = "online"
+
+[access_scopes]
+scopes = "read_products,write_products,write_files"
+
+[webhooks]
+api_version = "2026-10"
+
+[auth]
+redirect_urls = ["https://shopify.dev/apps/default-app-home/api/auth"]

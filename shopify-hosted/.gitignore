@@ -1,0 +1,4 @@
+.shopify/
+dist/
+shopify.app.*.toml
+!shopify.app.gear-and-go.toml

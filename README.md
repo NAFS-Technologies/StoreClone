@@ -2,6 +2,16 @@
 
 **Development release (0.1.0), not yet production-certified.** An embedded Shopify app for merchants who own or have permission to reuse a source catalog. Paste a source URL or pair an authorized Shopify store, scan, select records, configure destination mappings and overrides, preview, and explicitly confirm an import.
 
+## Shopify-hosted StoreClone
+
+The `shopify-hosted/` project is a shared App Home extension for Shopify custom distribution. Shopify hosts the bundle and authorizes Admin API calls in the currently open store. There is no server, database or app secret to configure. The root deployment instructions below apply to the original server-backed app.
+
+In StoreClone, enter a public Shopify storefront or collection URL and choose a product percentage. Preview the destination, draft products, unpublished collections, collection membership and image URLs before confirming. Existing handles are skipped, prices retain their source amounts, and new variants start with inventory tracking disabled. Keep the app open during import and review the result in Shopify Admin. Shopify processes the images asynchronously.
+
+From `shopify-hosted/`, run `npm ci` and `npm run build`. Deploy to Lavishta.com with `npm run deploy -- --allow-updates` and to Gear and Go with `npm run deploy -- --config gear-and-go --allow-updates`. Both configurations deploy the same extension. For another store, create a registration in the Dev Dashboard, copy the app configuration with its client ID and name, and deploy with `--config <name>`. Select Custom distribution and generate the store’s install link. A single registration can cover more than one merchant store when Shopify allows multi-store installation for their Plus organization.
+
+The hosted importer uses public storefront data exposed to cross-origin browser requests. Private catalog data, exact inventory, videos and theme assets are outside its import surface. Large collections support up to 2,500 selected members per import. For a collection above that limit, preview a smaller sample.
+
 ## Run locally / deploy
 
 1. Create a Shopify app in the Dev Dashboard and a development store. Enable embedded app, managed installation and the scopes in `shopify.app.toml`. Set the app URL and webhook URLs to your HTTPS endpoint, replace the client ID, and deploy the app configuration with Shopify CLI.

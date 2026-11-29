@@ -1,0 +1,15 @@
+{
+  "name": "storeclone-hosted",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "shopify app build",
+    "dev": "shopify app dev",
+    "deploy": "shopify app deploy"
+  },
+  "dependencies": {
+    "@shopify/cli": "5.1.0",
+    "@shopify/ui-extensions": "2026.10.0",
+    "preact": "10.29.8"
+  }
+}
