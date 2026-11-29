@@ -20,7 +20,7 @@ export function connection(source,key,secret){
 export function wooRead(conn,fetcher=fetch){
   const basic='Basic '+btoa(conn.key+':'+conn.secret);
   return async(path,params={})=>{
-    if(!/^(?:products(?:\/(?:categories|reviews|\d+\/variations))?|settings\/(?:general\/woocommerce_currency|products\/woocommerce_(?:weight|dimension)_unit)|orders|customers|coupons)$/.test(path))throw Error('Unsupported WooCommerce resource');
+    if(!/^(?:products(?:\/(?:categories|brands|reviews|\d+\/variations))?|settings\/(?:general\/woocommerce_currency|products\/woocommerce_(?:weight|dimension)_unit)|orders|customers|coupons)$/.test(path))throw Error('Unsupported WooCommerce resource');
     const url=new URL(conn.url+'/wp-json/wc/v3/'+path);
     for(const [k,v] of Object.entries(params))url.searchParams.set(k,String(v));
     let response;
@@ -162,13 +162,14 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
     onPage('Preparing products',products.length,selected.length);
   }
   const collections=[],occupied=new Set();
+  if(brands.size&&fields.metadata!==false&&!demo&&fields.collections!==false){try{const terms=await wooPages(read,'products/brands',{cap:5000,stop});for(const b of terms){const prev=brands.get(b.id);if(prev&&str(b.name))brands.set(b.id,{...prev,...b,handles:prev.handles})}}catch{warnings.push('Full brand term metadata is unavailable; product brand associations are retained.')}}
   if(!demo&&fields.collections!==false){
     for(const [kind,c,handles] of [...categories.map(c=>['category',c,byCategory.get(c.id)||[]]),...[...brands].map(([id,b])=>['brand',{...b,id},b.handles])]){
-      if(!handles.length)continue;
+      if(!handles.length&&(kind!=='category'||percentage!==100))continue;
       let handle=safeSlug(kind==='brand'?'brand-'+(c.slug||c.name):c.slug,c.id);
       if(occupied.has(handle))handle=safeSlug(handle+'-'+kind+'-'+c.id,c.id);
       occupied.add(handle);
-      const row={handle,title:c.name,sourceId:'woo:'+kind+':'+c.id};
+      const row={handle,title:c.name,sourceId:'woo:'+kind+':'+c.id,...(!handles.length?{emptySource:true}:{})};
       const identity=JSON.stringify([conn.url,row.sourceId]),mapped=target.collectionMappings?.get(identity);if(target.collectionMappings?.has(identity)&&!mapped){collections.push({...row,issue:'Multiple destination collections share this migration identity'});continue}
       const existingId=mapped?.id||target.collections.get(handle);if(existingId){collections.push({...row,existingId,...(mapped?{destinationHandle:mapped.handle}:{})});continue}
       if(handles.length>2500){collections.push({...row,issue:'More than 2,500 selected members; use a smaller migration sample'});continue}
