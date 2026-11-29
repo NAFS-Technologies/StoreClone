@@ -18,6 +18,13 @@ export function ledger(db){
     load(job){return db.prepare('SELECT s.position,s.state,s.record FROM job_steps s JOIN jobs j ON j.id=s.job_id WHERE s.job_id=? AND j.shop=? ORDER BY s.position').all(job.id,job.shop).map(r=>({...r,record:r.record?JSON.parse(r.record):null}))},
     begin(job,position){return db.prepare("INSERT OR IGNORE INTO job_steps SELECT id,?,'started',NULL FROM jobs WHERE id=? AND shop=?").run(position,job.id,job.shop).changes===1},
     finish(job,position,record){db.prepare("INSERT INTO job_steps SELECT id,?,'done',? FROM jobs WHERE id=? AND shop=? ON CONFLICT(job_id,position) DO UPDATE SET state='done',record=excluded.record").run(position,JSON.stringify(record),job.id,job.shop)},
+    summary(job,totals){
+      const groups=db.prepare("SELECT json_extract(s.record,'$.kind') AS kind,json_extract(s.record,'$.status') AS status,COUNT(*) AS n FROM job_steps s JOIN jobs j ON j.id=s.job_id WHERE s.job_id=? AND j.shop=? AND s.state='done' AND s.record IS NOT NULL GROUP BY kind,status").all(job.id,job.shop);
+      const processedByKind={},statuses={};let processed=0;
+      for(const r of groups){processed+=r.n;processedByKind[r.kind]=(processedByKind[r.kind]||0)+r.n;statuses[r.status]=(statuses[r.status]||0)+r.n;}
+      const recent=db.prepare("SELECT s.record FROM job_steps s JOIN jobs j ON j.id=s.job_id WHERE s.job_id=? AND j.shop=? AND s.state='done' AND s.record IS NOT NULL ORDER BY position DESC LIMIT 10").all(job.id,job.shop).reverse().map(x=>{const r=JSON.parse(x.record);return {kind:r.kind,title:r.title,status:r.status,error:r.error}});
+      return {total:Object.values(totals||{}).reduce((a,b)=>a+b,0),processed,totals,processedByKind,statuses,recent};
+    },
     count(job){return db.prepare("SELECT COUNT(*) AS n FROM job_steps s JOIN jobs j ON j.id=s.job_id WHERE s.job_id=? AND j.shop=? AND s.state='done'").get(job.id,job.shop).n}
   }
 }
@@ -38,6 +45,7 @@ export function createSchedule(db,shop,source,rules,input,now=Date.now()){
 export function scheduleNext(db,store,now=Date.now()){
   const due=db.prepare('SELECT * FROM schedules WHERE enabled=1 AND next_at<=? ORDER BY next_at LIMIT 20').all(now);
   for(const s of due){
+    if(s.last_job&&db.prepare("SELECT 1 FROM jobs WHERE id=? AND shop=? AND status IN "+ACTIVE).get(s.last_job,s.shop))continue;
     if(!db.prepare('SELECT 1 FROM links WHERE destination=? AND source=?').get(s.shop,s.source)){db.prepare('UPDATE schedules SET enabled=0 WHERE id=?').run(s.id);continue;}
     try{assertQuota(db,s.shop,now)}catch{continue}
     db.exec('BEGIN IMMEDIATE');
