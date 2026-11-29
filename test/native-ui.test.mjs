@@ -8,11 +8,11 @@ test('Shopify native App Bridge and Polaris 2 scripts load in documented order',
   const $=load(html);
   const scripts=$('script[src]').map((_,el)=>$(el).attr('src')).get();
   assert.deepEqual(scripts.slice(0,2),['https://cdn.shopify.com/shopifycloud/app-bridge.js','https://cdn.shopify.com/shopifycloud/polaris-2.js']);
-  assert.equal($('s-app-nav s-link').length,5);
+  assert.ok($('s-app-nav s-link').length>=8);
   assert.ok($('s-page').length>=10);
   assert.ok($('s-table').length>=4);
   assert.ok($('s-modal').length>=5);
-  assert.equal($('button,input,select,textarea,table,dialog').length,0);
+  assert.equal($('button,input,select,textarea,table,dialog').not('ui-save-bar button').length,0);assert.equal($('ui-save-bar button').length,2);
 });
 test('every static UI reference has a unique DOM ID and native actions',()=>{
   const $=load(html);const ids=$('[id]').map((_,el)=>$(el).attr('id')).get();

@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {installDurability} from './jobs-durable.mjs';
+import {installWorkspace} from './workspace.mjs';
 
 export function openDb(path) {
   if(path!==':memory:')mkdirSync(dirname(path),{recursive:true,mode:0o700});
@@ -16,7 +17,7 @@ export function openDb(path) {
     CREATE TABLE IF NOT EXISTS mappings(shop TEXT NOT NULL, source TEXT NOT NULL, source_id TEXT NOT NULL, dest_id TEXT NOT NULL, PRIMARY KEY(shop,source,source_id));
     CREATE TABLE IF NOT EXISTS presets(shop TEXT NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(shop,name));
     CREATE TABLE IF NOT EXISTS media_cache(shop TEXT NOT NULL, hash TEXT NOT NULL, dest_id TEXT NOT NULL, PRIMARY KEY(shop,hash));`);
-  installDurability(db);
+  installDurability(db);installWorkspace(db);
   return db;
 }
 export function jobs(db){
