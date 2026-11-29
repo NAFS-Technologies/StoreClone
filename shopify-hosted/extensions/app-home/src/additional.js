@@ -1,11 +1,13 @@
-import {wooRead} from './woo.js';
+import {wooRead,wooPages} from './woo.js';
+import {reviewExtras,orderArchive,cutoverWindow,assertWindow,categoryMenu,publicMedia} from './fidelity.js';
+import {previewMappedProduct,mappedProductAction,previewCustomerMerge,customerMergeAction} from './mapped-updates.js';
 import {adminQuery,readDestination} from './admin.js';
 import {descriptionHtml,publicHttps} from './catalog.js';
 import {normalizeCustomer,normalizeOrder,normalizeCoupon,cents,reviewExport,refundExport,exportCsv} from './history-normalize.js';
 
-export const modules={customers:'Customers and addresses',orders:'Historical orders',reviews:'Product reviews (CSV)',refund_archive:'Refund archive (CSV)',coupons:'Discount coupons',pages:'WordPress pages',posts:'WordPress posts',redirects:'Product URL redirects'};
-const access={customers:['write_customers'],orders:['write_customers','write_orders','read_all_orders'],coupons:['write_discounts'],pages:['write_content'],posts:['write_content'],redirects:['write_online_store_navigation','read_products'],reviews:['read_products'],refund_archive:[]};
-const exportOnly=k=>k==='reviews'||k==='refund_archive';
+export const modules={customers:'Customers and addresses',orders:'Historical orders',reviews:'Product reviews (CSV)',refund_archive:'Refund archive (CSV)',coupons:'Discount coupons',pages:'WordPress pages',posts:'WordPress posts',redirects:'Product URL redirects',product_updates:'Update explicitly mapped products',customer_merge:'Fill missing customer details',orders_audit:'Order financial reconciliation (CSV)',category_menu:'Category hierarchy menu',media:'WordPress media files'};
+const access={customers:['write_customers'],orders:['write_customers','write_orders','read_all_orders'],coupons:['write_discounts'],pages:['write_content'],posts:['write_content'],redirects:['write_online_store_navigation','read_products'],reviews:['read_products'],refund_archive:[],product_updates:['write_products'],customer_merge:['write_customers'],orders_audit:['read_orders','read_all_orders'],category_menu:['write_online_store_navigation','read_products'],media:['read_files','write_files']};
+export const exportOnly=k=>['reviews','refund_archive','orders_audit'].includes(k);
 const quote=s=>'"'+String(s).replace(/\\/g,'\\\\').replace(/"/g,'\\"')+'"';
 const digest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))),x=>x.toString(16).padStart(2,'0')).join('');
 const list=x=>Array.isArray(x)?x:[];
@@ -21,16 +23,16 @@ export async function verifyAccess(query,entity){
  if(missing.length)throw Error('Missing Shopify permissions: '+missing.join(', ')+'. Update the app registration and reauthorize.');
  return shop;
 }
-async function sourcePage(conn,entity,page,fetcher){
- const path={refund_archive:'orders',reviews:'products/reviews',redirects:'products'}[entity]||entity;
- if(entity==='pages'||entity==='posts'){
+export async function sourcePage(conn,entity,page,fetcher,params={},perPage=100){
+ const path={refund_archive:'orders',orders_audit:'orders',reviews:'products/reviews',redirects:'products',product_updates:'products',customer_merge:'customers',category_menu:'products/categories'}[entity]||entity;
+ if(['pages','posts','media'].includes(entity)){
   const u=new URL(conn.url+'/wp-json/wp/v2/'+entity);
-  for(const [k,v] of Object.entries({page,per_page:100,orderby:'id',order:'asc',status:'publish',_fields:'id,slug,status,title,content,excerpt,link'}))u.searchParams.set(k,String(v));
+  for(const [k,v] of Object.entries({page,per_page:perPage,orderby:'id',order:'asc',...(entity==='media'?{media_type:'image',_fields:'id,media_type,mime_type,source_url,alt_text'}:{status:'publish',_fields:'id,slug,status,title,content,excerpt,link'})}))u.searchParams.set(k,String(v));
   const r=await fetcher(u.href,{credentials:'omit',redirect:'error',signal:AbortSignal.timeout(30000)});
   if(!r.ok)throw Error('WordPress public REST content unavailable.');
   return {body:await r.json(),total:r.headers.get('x-wp-total'),pages:r.headers.get('x-wp-totalpages')};
  }
- return wooRead(conn,fetcher)(path,{page,per_page:100,orderby:'id',order:'asc'});
+ return wooRead(conn,fetcher)(path,{page,per_page:perPage,orderby:'id',order:'asc',...params});
 }
 function pageCheck(r,page){
  if(!Array.isArray(r.body)||r.body.length>100||r.body.some((x,i)=>!Number.isSafeInteger(x.id)||x.id<=0||i&&r.body[i-1].id>=x.id))throw Error('Source pagination is invalid.');
@@ -60,27 +62,57 @@ async function resolveBlog(query,handle){
  if(found.length!==1||blogs.pageInfo.hasNextPage)throw Error('Choose a unique existing Shopify blog.');
  return found[0].id;
 }
-export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=false,authorized=false,expectedTotal,previousLastId,mappedProducts},query=adminQuery,fetcher=fetch){
+export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=false,authorized=false,expectedTotal,previousLastId,mappedProducts,options={}},query=adminQuery,fetcher=fetch){
  if(!authorized)throw Error('Confirm authorization to read source data.');
  if(!Number.isSafeInteger(page)||page<1||page>2000)throw Error('Select a source page from 1 to 2,000.');
  const shop=await verifyAccess(query,entity);
- const response=await sourcePage(conn,entity,page,fetcher),counts=pageCheck(response,page);
+ const params=cutoverWindow(options.modifiedAfter,options.modifiedBefore);
+ if(params.modified_after&&!['orders','orders_audit','product_updates'].includes(entity))throw Error('UTC change windows are supported for orders and mapped products.');
+ const read=wooRead(conn,fetcher);
+ if(entity==='category_menu'){
+  if(page!==1)throw Error('Category menu uses a single complete hierarchy.');
+  const categories=await wooPages(read,'products/categories',{cap:250});
+  const {collectionMappings}=await readDestination(query);
+  const menu=categoryMenu(categories,collectionMappings,conn.url);
+  const token=await digest(JSON.stringify([conn.url,entity]));
+  return {entity,shop,origin:conn.url,page:1,total:1,pages:1,demo,options,records:[{position:1,token,...(menu.issues.length||!menu.items.length?{issue:'Category hierarchy has '+menu.issues.length+' missing/deep/unmapped terms or no eligible links. Import collections and resolve hierarchy first.'}:{payload:{handle:'storeclone-woo-'+token.slice(0,16),title:'Imported WooCommerce categories',items:menu.items}})}]};
+ }
+ const response=await sourcePage(conn,entity,page,fetcher,params),counts=pageCheck(response,page);
+ assertWindow(response.body,params);
  if(expectedTotal!=null&&expectedTotal!==counts.total)throw Error('Source record count changed. Restart with a frozen source.');
  if(previousLastId!=null&&response.body.length&&response.body[0].id<=previousLastId)throw Error('Source records overlapped across pages. Restart with a frozen source.');
- const mapping=['orders','reviews','redirects'].includes(entity)?(mappedProducts??(await readDestination(query)).productMappings):null;
- const sourceCurrency=entity==='coupons'?(await wooRead(conn,fetcher)('settings/general/woocommerce_currency')).body.value:null;
+ const catalog=['coupons'].includes(entity)?await readDestination(query):null;
+ const mapping=['orders','reviews','redirects','product_updates','coupons'].includes(entity)?(mappedProducts??catalog?.productMappings??(await readDestination(query)).productMappings):null;
+ const sourceCurrency=['coupons','product_updates'].includes(entity)?(await read('settings/general/woocommerce_currency')).body.value:null;
+ if(entity==='product_updates'&&sourceCurrency!==shop.currencyCode)throw Error('Mapped updates require identical source and destination currencies.');
  const blogId=entity==='posts'?await resolveBlog(query,blogHandle):null;
  const records=[];
  for(const r of demo?response.body.slice(0,5):response.body){
   // No source identifiers or personal fields are retained in persistent app storage.
-  const token=await digest(JSON.stringify([conn.url,entity,r.id])),tag='scwoo-'+token.slice(0,48);
+  const baseToken=await digest(JSON.stringify([conn.url,entity==='orders_audit'?'orders':entity,r.id]));
+  const token=options.modifiedAfter||['product_updates','customer_merge'].includes(entity)?await digest(JSON.stringify([baseToken,r.date_modified_gmt||'',options])):baseToken,tag='scwoo-'+baseToken.slice(0,48);
   const record={token,position:records.length+1};
   try{
    if(entity==='customers')record.payload=normalizeCustomer(r,tag);
    else if(entity==='orders')record.payload=normalizeOrder(r,tag,shop.currencyCode);
-   else if(entity==='coupons')record.payload=normalizeCoupon(r,shop.currencyCode,sourceCurrency);
-   else if(entity==='reviews')record.payload=reviewExport(r,mappedProduct(mapping,conn.url,r.product_id).handle);
+   else if(entity==='coupons')record.payload=normalizeCoupon(r,shop.currencyCode,sourceCurrency,{productIds:list(r.product_ids).map(id=>mappedProduct(mapping,conn.url,id).id),collectionIds:list(r.product_categories).map(id=>{const c=catalog?.collectionMappings?.get(JSON.stringify([conn.url,'woo:category:'+id]));if(!c?.id)throw Error('Coupon category mapping missing.');return c.id})});
+   else if(entity==='reviews')record.payload={...reviewExport(r,mappedProduct(mapping,conn.url,r.product_id).handle),...reviewExtras(r,conn.url,options)};
    else if(entity==='refund_archive'){if(!list(r.refunds).length){record.skip=true}else record.payload=refundExport(r)}
+   else if(entity==='customer_merge'){
+    const p=normalizeCustomer(r,tag),id=await exactCustomer(query,p.input.email);
+    if(!id)record.issue='No existing customer with this exact email; run customer import first.';
+    else record.payload=await previewCustomerMerge(p,id,query);
+   }
+   else if(entity==='product_updates')record.payload=await previewMappedProduct(r,conn.url,mappedProduct(mapping,conn.url,r.id),read,query,{location:options.location||'',fields:options.updateFields});
+   else if(entity==='orders_audit'){
+    let normalized,reason='';
+    try{normalized=normalizeOrder(r,tag,shop.currencyCode)}catch(e){reason=e.message}
+    const matches=await readOrderAudit(query,tag);
+    const a=matches.length===1?matches[0]:null;
+    const expected=normalized&&a&&orderMatches(normalized,a);
+    record.payload={...orderArchive(r,reason||(!a?'Destination order missing':expected?'Matched financial totals/status':'Destination differs; inspect before adjustment')),destination_order_id:a?.id||'',destination_total:a?.totalPriceSet?.shopMoney?.amount||'',destination_tax:a?.totalTaxSet?.shopMoney?.amount||'',destination_financial_status:a?.displayFinancialStatus||'',destination_fulfillment_status:a?.displayFulfillmentStatus||'',match:expected?'matched':matches.length>1?'ambiguous':'review'};
+   }
+   else if(entity==='media')record.payload={...publicMedia(r,conn.url),filename:'storeclone-'+token.slice(0,32)+'.'+new URL(r.source_url).pathname.split('.').at(-1).toLowerCase(),duplicateResolutionMode:'RAISE_ERROR'};
    else if(entity==='pages'||entity==='posts')record.payload={input:contentInput(r,entity,blogId)};
    else if(entity==='redirects'){
     const m=mappedProduct(mapping,conn.url,r.id);
@@ -89,7 +121,16 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
   }catch(e){record.issue=e.message}
   records.push(record);
  }
- return {entity,shop,origin:conn.url,page,...counts,records,mapping,demo,lastSourceId:response.body.at(-1)?.id??null};
+ return {entity,shop,origin:conn.url,page,...counts,records,mapping,demo,options,lastSourceId:response.body.at(-1)?.id??null};
+}
+async function readOrderAudit(query,tag){
+ const {orders}=await query('query CutoverOrderAudit($q:String!){orders(first:3,query:$q){nodes{id tags totalPriceSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} displayFinancialStatus displayFulfillmentStatus processedAt} pageInfo{hasNextPage}}}',{q:'tag:'+quote(tag)});
+ const matches=orders.nodes.filter(o=>o.tags.includes(tag));
+ if(orders.pageInfo.hasNextPage||matches.length!==orders.nodes.length)throw Error('Order lookup is ambiguous or access is incomplete.');
+ return matches;
+}
+function orderMatches(p,a){
+ try{return cents(a.totalPriceSet.shopMoney.amount)===p.expectedTotal&&cents(a.totalTaxSet.shopMoney.amount)===p.expectedTax&&a.totalPriceSet.shopMoney.currencyCode===p.input.currency&&a.displayFinancialStatus===p.financialStatus&&new Date(a.processedAt).getTime()===new Date(p.input.processedAt).getTime()&&(!p.input.fulfillmentStatus||a.displayFulfillmentStatus===p.input.fulfillmentStatus)}catch{return false}
 }
 async function exactCustomer(query,mail){
  if(!mail)return null;
@@ -137,6 +178,20 @@ export async function clearHistoryLock(query=adminQuery,confirmed=false){
 }
 async function action(plan,row,query){
  const {entity}=plan,p=row.payload;
+ if(entity==='product_updates')return mappedProductAction(p,query);
+ if(entity==='customer_merge')return customerMergeAction(p,query);
+ if(entity==='category_menu'){
+  const {menus}=await query('query WooCategoryMenu{menus(first:250){nodes{id handle} pageInfo{hasNextPage}}}');
+  if(menus.nodes.some(m=>m.handle===p.handle))return null;
+  if(menus.pageInfo.hasNextPage)throw Error('Menu list exceeds safe lookup limit.');
+  return async()=>{const r=checked(await query('mutation WooCategoryMenuCreate($title:String!,$handle:String!,$items:[MenuItemCreateInput!]!){menuCreate(title:$title,handle:$handle,items:$items){menu{id handle} userErrors{field}}}',p),'menuCreate','menu');if(r.handle!==p.handle)throw Error('Menu handle not verified.');return r;};
+ }
+ if(entity==='media'){
+  const {files}=await query('query WooMediaLookup($q:String!){files(first:5,query:$q){nodes{id fileStatus} pageInfo{hasNextPage}}}',{q:'filename:'+quote(p.filename)});
+  if(files.nodes.length===1&&!files.pageInfo.hasNextPage){if(files.nodes[0].fileStatus==='FAILED')throw Error('Prior media processing failed.');return null;}
+  if(files.nodes.length||files.pageInfo.hasNextPage)throw Error('Media filename match ambiguous.');
+  return async()=>{const {fileCreate:r}=await query('mutation WooMediaCreate($files:[FileCreateInput!]!){fileCreate(files:$files){files{id fileStatus} userErrors{field}}}',{files:[p]});if(r?.userErrors?.length||r?.files?.length!==1||!r.files[0].id||r.files[0].fileStatus==='FAILED')throw Error('Media submission not confirmed.');return r.files[0];};
+ }
  if(entity==='customers'){
   if(await exactCustomer(query,p.input.email))return null;
   return async()=>checked(await query('mutation HistoryCustomerCreate($input:CustomerInput!){customerCreate(input:$input){customer{id} userErrors{field}}}',{input:{...p.input,addresses:p.addresses}}),'customerCreate','customer');
@@ -144,7 +199,7 @@ async function action(plan,row,query){
  if(entity==='orders'){
   const tag=p.input.tags[0],{orders}=await query('query HistoryOrder($q:String!){orders(first:2,query:$q){nodes{id tags} pageInfo{hasNextPage}}}',{q:'tag:'+quote(tag)});
   const matches=orders.nodes.filter(o=>o.tags.includes(tag));
-  if(matches.length===1&&orders.nodes.length===1&&!orders.pageInfo.hasNextPage)return null;
+  if(matches.length===1&&orders.nodes.length===1&&!orders.pageInfo.hasNextPage){if(plan.options?.modifiedAfter){const actual=await readOrderAudit(query,tag);if(actual.length!==1||!orderMatches(p,actual[0]))throw Error('Existing order differs from source; reconcile instead of rewriting financial history.');}return null;}
   if(orders.nodes.length||orders.pageInfo.hasNextPage)throw Error('Order duplicate lookup ambiguous.');
   const customer=await exactCustomer(query,p.mail),order={...p.input,lineItems:await historicalLines(plan,p.lineItems,query)};
   if(p.sourceCustomerId&&!customer)throw Error('Registered customer not mapped by exact email. Migrate customers first.');
@@ -187,7 +242,7 @@ export async function executeAdditional(plan,{query=adminQuery,confirmed=false,s
  for(const row of plan.records){
   if(stop())break;
   let status='review';
-  if(row.skip||lock.recent.includes(row.token))status='skipped';
+  if(row.skip||(!['product_updates','customer_merge'].includes(plan.entity)&&!plan.options?.modifiedAfter&&lock.recent.includes(row.token)))status='skipped';
   else if(!row.issue){
    // Claim first, then look for duplicates under the lock. No concurrent
    // import may perform a duplicate lookup before obtaining its claim.
@@ -245,7 +300,7 @@ export async function executeAdditionalSeries(first,conn,{confirmed=false,query=
    summary.nextPage=page;
    if(stop())return await finish('paused');
    if(page!==first.page){
-    plan=await scanAdditional(conn,{entity:first.entity,page,blogHandle,authorized:true,expectedTotal:first.total,previousLastId:plan.lastSourceId,mappedProducts:first.mapping},query,fetcher);
+    plan=await scanAdditional(conn,{entity:first.entity,page,blogHandle,authorized:true,expectedTotal:first.total,previousLastId:plan.lastSourceId,mappedProducts:first.mapping,options:first.options||{}},query,fetcher);
     if(plan.shop.myshopifyDomain!==first.shop.myshopifyDomain||plan.shop.currencyCode!==first.shop.currencyCode)throw Error('Destination changed during migration.');
    }
    // Persist the current source page before sending writes. On reload the
