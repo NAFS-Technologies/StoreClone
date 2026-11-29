@@ -245,10 +245,10 @@ const server=createServer(async(req,res)=>{
       assertQuota(db,shop);
       const scan=store.get(shop,data.scanId);
       if(scan?.kind!=='scan'||scan.status!=='complete')throw Error('Complete a scan first');
-      if(data.rules?.fields?.includes('metafields')&&!scan.data.metafields)throw Error('Rescan an authorized source with portable metafields enabled');
+      if(data.rules?.fields?.includes('metafields')&&!scan.data.metafields&&scan.result.platform!=='woocommerce')throw Error('Rescan an authorized source with portable metafields enabled');
       if(scan.data.sourceShop&&!linked(shop,scan.data.sourceShop))throw Error('Source authorization revoked');
       const woo=scan.result.platform==='woocommerce';
-      if(woo&&data.rules?.fields?.some(f=>['cost','metafields'].includes(f)))throw Error('WooCommerce cost and plugin metadata are not supported in this migration');
+      // WooCommerce metadata is limited to allowlisted fields in the source adapter.
       const demo=woo&&data.demo===true;
       const rules=demo?wooDemoRules(scan.result,data.rules||{}):data.rules;
       return send(res,202,{id:store.create(shop,'preview',{scanId:scan.id,sourceShop:scan.data.sourceShop,rules,demo})});

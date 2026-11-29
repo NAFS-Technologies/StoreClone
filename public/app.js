@@ -55,7 +55,7 @@ async function startSelection(job){
   $('source-currency').textContent='Source: '+scan.source+' · Currency: '+(scan.currency||'Not available');
   $('woo-stock').hidden=!woo;$('woo-demo-option').hidden=!woo;$('woo-demo').checked=false;
   $('woo-location').replaceChildren(new Option('Select a location',''),...me.locations.map(l=>new Option(l.name,l.id)));
-  for(const k of ['cost','metafields']){$('f-'+k).disabled=woo;if(woo)$('f-'+k).checked=false}
+  for(const k of ['cost','metafields']){$('f-'+k).disabled=false;if(woo)$('f-'+k).checked=false}
   $('rights').checked=false;$('currency').checked=false;
   notice(scan.warnings.slice(0,4).join(' '));
 }
@@ -157,14 +157,14 @@ action('woo-extra-open',async()=>{
 action('woo-extra-back',async()=>show('source-panel',1));
 action('woo-extra-close',async()=>show('source-panel',1));
 form('woo-extra-form',async()=>{
-  const entities=['customers','orders','coupons'].filter(k=>$('woo-extra-'+k).checked);
+  const entities=['customers','orders','coupons','pages','posts','redirects'].filter(k=>$('woo-extra-'+k).checked);
   if(!entities.length)throw Error('Select data to migrate');
-  const scopes=[...new Set(entities.flatMap(k=>k==='orders'?['read_orders','write_orders','read_all_orders','read_customers','write_customers']:k==='customers'?['read_customers','write_customers']:['read_discounts','write_discounts']))];
+  const scopes=[...new Set(entities.flatMap(k=>k==='orders'?['read_orders','write_orders','read_all_orders','read_customers','write_customers']:k==='customers'?['read_customers','write_customers']:k==='coupons'?['read_discounts','write_discounts']:['pages','posts'].includes(k)?['read_content','write_content']:[]))];
   if(!window.shopify?.scopes?.request)throw Error('Shopify optional scope authorization is unavailable');
-  await window.shopify.scopes.request(scopes);
+  if(scopes.length)await window.shopify.scopes.request(scopes);
   const modified=$('woo-extra-modified').value;
   let response;
-  try{response=await request('woo-history/preview',{entities,url:$('woo-extra-url').value,consumerKey:$('woo-extra-key').value,consumerSecret:$('woo-extra-secret').value,demo:$('woo-extra-demo').checked,rights:$('woo-extra-rights').checked,personalDataConsent:$('woo-extra-consent').checked,modifiedAfter:modified?modified+':00Z':undefined})}
+  try{response=await request('woo-history/preview',{entities,url:$('woo-extra-url').value,consumerKey:$('woo-extra-key').value,consumerSecret:$('woo-extra-secret').value,demo:$('woo-extra-demo').checked,rights:$('woo-extra-rights').checked,personalDataConsent:$('woo-extra-consent').checked,blogHandle:$('woo-extra-blog').value,modifiedAfter:modified?modified+':00Z':undefined})}
   finally{$('woo-extra-key').value='';$('woo-extra-secret').value=''}
   await poll(response.id,3,renderWooHistory);
 });

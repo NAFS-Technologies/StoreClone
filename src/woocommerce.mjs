@@ -1,5 +1,6 @@
 import {publicUrl,safeGet} from './security.mjs';
 import {candidateImage,discoverContent} from './media.mjs';
+import {portableWooMetadata} from './woo-content.mjs';
 
 const CAP=50000, PAGE=100, LOCATION='woo:stock';
 const str=x=>typeof x==='string'?x:'';
@@ -82,6 +83,7 @@ function variant(p,v,optionValues,imageId,weightUnit){
     price,compareAtPrice:price!==undefined&&regular!==undefined&&Number(regular)>Number(price)?regular:undefined,
     available:v.stock_status==='instock'||v.stock_status==='onbackorder',optionValues,imageId,tracked,
     inventory:tracked?[{location:LOCATION,name:'WooCommerce stock',quantity:v.stock_quantity}]:[],
+    cost:portableWooMetadata(v).cost,
     taxable:taxStatus==='taxable'?true:taxStatus==='none'?false:undefined,
     inventoryPolicy:['yes','notify'].includes(v.backorders??p.backorders)?'CONTINUE':'DENY',shipping};
 }
@@ -90,6 +92,7 @@ export function normalizeWoo(p,variations,origin,weightUnit){
   const brandNames=names(p.brands),categories=names(p.categories);
   const out={id:'woo:product:'+p.id,handle:handle(p.slug,'woo-product-'+p.id),title:str(p.name),descriptionHtml:str(p.description)||str(p.short_description),vendor:brandNames[0]||'',productType:categories[0]||'',tags:unique([...names(p.tags),...brandNames.slice(1).map(n=>'Brand: '+n)]),images:productImages,options:[],variants:[],
     categoryIds:rows(p.categories).map(c=>c.id).filter(id),brands:rows(p.brands).filter(b=>id(b?.id)&&str(b.name)),status:p.status};
+  const metadata=portableWooMetadata(p);out.seo=metadata.seo;out.metafields=metadata.metafields;
   const fail=reason=>{out.incomplete=true;out.incompleteReason=reason;return out};
   if(!out.title)return fail('Missing product title');
   if(!['simple','variable'].includes(p.type)||p.downloadable===true)return fail('Unsupported WooCommerce product type or downloadable product');
@@ -137,7 +140,7 @@ export async function discoverWoo(connection,{media=false,get=safeGet,authorize=
   const warnings=['WooCommerce connection verified. Products are imported as drafts; live status is not copied automatically.',
     'WooCommerce categories become manual collections with direct memberships; hierarchy is not recreated. Brands map to vendors and brand collections.',
     'Tracked stock requires a selected Shopify location. Untracked quantities are never guessed; review availability and tax configuration before publishing.',
-    'Customers, historical orders, coupons, reviews, WordPress pages, plugin metadata, cost and redirects are not included in catalog migration.'];
+    'Additional data (customers, orders, coupons, pages, posts and redirects) is handled separately. SEO and cost are copied only when recognized source fields exist. Reviews need a dedicated destination review app.'];
   if(!units[weightUnit])warnings.push('WooCommerce weight unit unavailable; weights will not be copied.');
   for(const p of raw){
     let variations=[];
@@ -166,11 +169,15 @@ export async function discoverWoo(connection,{media=false,get=safeGet,authorize=
   if(incomplete)warnings.push(incomplete+' products need manual review and will be excluded from imports.');
   if(stock)warnings.push(stock+' products have shared or unavailable tracked stock and will be excluded when inventory is selected.');
   if(!brands.size)warnings.push('No native WooCommerce brand data returned; third-party brand plugins may require a separate mapping.');
+  const byParent=new Map();for(const c of rawCategories){const children=byParent.get(c.parent||0)||[];children.push(c);byParent.set(c.parent||0,children)}
+  const visited=new Set();function categoryTree(parent,depth=1){if(depth>3)return [];return (byParent.get(parent)||[]).filter(c=>!visited.has(c.id)).slice(0,100).map(c=>{visited.add(c.id);return {title:str(c.name),type:'COLLECTION',resourceId:'woo:category:'+c.id,items:categoryTree(c.id,depth+1)}})}
+  const tree=categoryTree(0);const menus=tree.length?[{id:'woo:category-menu',title:'WooCommerce categories',handle:'woocommerce-categories',items:tree}]:[];
+  if(visited.size<rawCategories.length)warnings.push('Some category menu nodes exceed Shopify depth/size limits or have invalid ancestry; review manually.');
   let assets=[];
   if(media){try{authorize();assets=discoverContent(await get(connection.url+'/',{redirects:3}),connection.url).assets;warnings.push('Homepage image candidates are heuristic; theme and layout are not copied.')}catch{warnings.push('Homepage media could not be discovered.')}}
   // Strip temporary category/brand data; never retain source responses or credentials.
   const clean=products.map(({categoryIds,brands,...p})=>p);
-  return {platform:'woocommerce',source:connection.url,publicOrigin:connection.url,products:clean,collections,assets,menus:[],warnings,currency};
+  return {platform:'woocommerce',source:connection.url,publicOrigin:connection.url,products:clean,collections,assets,menus,warnings,currency};
 }
 export function wooDemoRules(scan,rules){
   const selected=rules.products==='all'?null:new Set(Array.isArray(rules.products)?rules.products.map(String):[]);

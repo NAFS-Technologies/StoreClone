@@ -2,6 +2,7 @@ import {createHmac} from 'node:crypto';
 import {seal,unseal} from './security.mjs';
 import {checked,pages} from './shopify.mjs';
 import {wooClient} from './woocommerce.mjs';
+import {wpRequest,normalizeWordPress,destinationBlog,writeWordPress,normalizeRedirect,writeRedirect} from './woo-content.mjs';
 
 const rows=x=>Array.isArray(x)?x:[];
 const text=(x,n=255)=>typeof x==='string'?x.trim().slice(0,n):'';
@@ -14,7 +15,7 @@ const integer=x=>Number.isSafeInteger(x)&&x>0;
 const cents=x=>{if(typeof x!=='string'||! /^\d+(\.\d{1,2})?$/.test(x))throw Error('Unsupported money precision or negative amount');const [w,f='']=x.split('.');const n=Number(w)*100+Number(f.padEnd(2,'0'));if(!Number.isSafeInteger(n)||n>99999999999)throw Error('Money out of range');return n};
 const amount=n=>(n/100).toFixed(2);
 const bag=(n,currency)=>({shopMoney:{amount:amount(n),currencyCode:currency}});
-const scopes={customers:['read_customers','write_customers'],orders:['read_orders','write_orders','read_all_orders','read_customers','write_customers'],coupons:['read_discounts','write_discounts']};
+const scopes={customers:['read_customers','write_customers'],orders:['read_orders','write_orders','read_all_orders','read_customers','write_customers'],coupons:['read_discounts','write_discounts'],pages:['read_content','write_content'],posts:['read_content','write_content'],redirects:['read_products','read_online_store_navigation','write_online_store_navigation']};
 export function requiredWooScopes(entities){return [...new Set(entities.flatMap(k=>scopes[k]||[]))]}
 export async function assertWooScopes(api,shop,entities){
   const data=await api.gql(shop,'query WooPermissions{currentAppInstallation{accessScopes{handle}} shop{currencyCode}}');
@@ -30,8 +31,9 @@ export function historyOptions(input,{protectedEnabled=false}={}){
   if(input.rights!==true)throw Error('Confirm authorization to migrate source data');
   const modifiedAfter=input.modifiedAfter?date(input.modifiedAfter):undefined;
   if(input.modifiedAfter&&(!modifiedAfter||new Date(modifiedAfter)>new Date()))throw Error('Invalid change-window start');
-  if(modifiedAfter&&entities.some(k=>k==='customers'||k==='coupons'))throw Error('Change-window filtering currently supports orders only');
-  return {entities: ['customers','orders','coupons'].filter(k=>entities.includes(k)),demo:input.demo===true,modifiedAfter};
+  if(modifiedAfter&&entities.some(k=>k!=='orders'))throw Error('Change-window filtering currently supports orders only');
+  const blogHandle=text(input.blogHandle);if(entities.includes('posts')&&!/^[a-z0-9][a-z0-9-]{0,254}$/.test(blogHandle))throw Error('Enter the destination Shopify blog handle');
+  return {entities: ['customers','orders','coupons','pages','posts','redirects'].filter(k=>entities.includes(k)),demo:input.demo===true,modifiedAfter,blogHandle};
 }
 function address(a){
   if(!a||!text(a.address_1)||!text(a.country))return undefined;
@@ -97,7 +99,7 @@ export function purgeWooHistory(db,shop){
   try{db.prepare("DELETE FROM jobs WHERE shop=? AND kind IN ('woo_history_preview','woo_history_import')").run(shop);db.prepare('DELETE FROM woo_history_claims WHERE shop=?').run(shop);db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}
 }
 export function historyRetention(db,now=Date.now()){
-  db.prepare("UPDATE woo_history_rows SET sealed=NULL,status=CASE WHEN status='ready' THEN 'expired' ELSE status END WHERE sealed IS NOT NULL AND job_id IN (SELECT id FROM jobs WHERE updated<? AND status NOT IN ('queued','running','stopping'))").run(now-3600000);
+  db.prepare("UPDATE woo_history_rows SET sealed=NULL,status=CASE WHEN status='ready' THEN 'expired' ELSE status END WHERE sealed IS NOT NULL AND job_id IN (SELECT id FROM jobs WHERE updated<? AND status NOT IN ('queued','running','stopping')) AND job_id NOT IN (SELECT COALESCE(json_extract(data,'$.previewId'),'') FROM jobs WHERE kind='woo_history_import' AND status IN ('queued','running','stopping'))").run(now-3600000);
   db.prepare("DELETE FROM jobs WHERE kind IN ('woo_history_preview','woo_history_import') AND status NOT IN ('queued','running','stopping') AND updated<?").run(now-30*86400000);
 }
 export function historySummary(db,id){
@@ -109,6 +111,7 @@ export function historySummary(db,id){
 export async function scanWooHistory({db,job,connection,key,api,authorize}){
   const currency=await assertWooScopes(api,job.shop,job.data.entities);
   const request=wooClient(connection,{authorize});
+  if(job.data.entities.includes('posts'))await destinationBlog(api,job.shop,job.data.blogHandle);
   const sourceCurrency=job.data.entities.includes('coupons')?(await request('settings/general/woocommerce_currency')).value:currency;
   let position=0;
   const insert=db.prepare('INSERT INTO woo_history_rows VALUES(?,?,?,?,?,?,?)');
@@ -118,9 +121,9 @@ export async function scanWooHistory({db,job,connection,key,api,authorize}){
     for(let page=1;;page++){
       authorize();
       const params={per_page:100,page,orderby:'id',order:'asc'};
-      if(entity==='customers')params.role='all';
+      if(entity==='customers')params.role='customer';
       if(entity==='orders'&&job.data.modifiedAfter){params.modified_after=job.data.modifiedAfter;params.dates_are_gmt=true}
-      const {result,totalPages,total}=await request(entity,params,true);
+      const {result,totalPages,total}=await (['pages','posts'].includes(entity)?wpRequest(connection,entity,params,{authorize}):request(entity==='redirects'?'products':entity,params,true));
       if(!Array.isArray(result)||result.length>100||total===undefined||totalPages===undefined)throw Error('WooCommerce did not provide a verifiable paginated response');
       const n=Number(total),p=Number(totalPages);
       if(!Number.isSafeInteger(n)||n<0||!Number.isSafeInteger(p)||p!==Math.ceil(n/100)||(!job.data.demo&&n>cap))throw Error('Unsupported migration size or invalid source pagination');
@@ -134,7 +137,7 @@ export async function scanWooHistory({db,job,connection,key,api,authorize}){
         const tag='storeclone-woo-'+ref.slice(0,40);
         let payload,reason;
         try{
-          payload=entity==='customers'?normalizeCustomer(item,tag):entity==='orders'?normalizeOrder(item,tag,currency):normalizeCoupon(item,currency,sourceCurrency);
+          payload=entity==='customers'?normalizeCustomer(item,tag):entity==='orders'?normalizeOrder(item,tag,currency):entity==='coupons'?normalizeCoupon(item,currency,sourceCurrency):entity==='redirects'?await normalizeRedirect(api,db,job.shop,connection.url,item):normalizeWordPress(item,entity,connection.url,job.data.blogHandle);
         }catch(e){reason=e.message}
         const prior=db.prepare('SELECT state FROM woo_history_claims WHERE shop=? AND entity=? AND source_ref=?').get(job.shop,entity,ref);
         if(prior){reason='Already imported or previous write needs reconciliation';payload=undefined}
@@ -205,6 +208,8 @@ async function writeRecord({api,db,job,source,entity,payload,authorize}){
     if(!created.codeDiscountNode?.id)throw Error('Coupon create not confirmed');
     return 'verified';
   }
+  if(entity==='pages'||entity==='posts')return writeWordPress(api,shop,entity,payload,authorize);
+  if(entity==='redirects')return writeRedirect(api,shop,payload,authorize);
   throw Error('Unsupported entity');
 }
 export async function importWooHistory({db,job,preview,key,api,authorize}){
