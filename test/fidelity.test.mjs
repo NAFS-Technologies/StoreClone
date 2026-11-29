@@ -49,6 +49,11 @@ test('reconciliation distinguishes mismatch and unselected fields',()=>{
   assert.equal(verifyProductState(product,{action:'update',input:{title:'Dress'}}),true);
   assert.equal(verifyProductState(product,{action:'update',input:{title:'Wrong'}}),false);
 });
+test('reconciliation accepts Shopify serialization of description HTML',()=>{
+  const product={descriptionHtml:'<p>Shirt<br>Trouser</p>',variants:[]};
+  assert.equal(verifyProductState(product,{action:'create',input:{descriptionHtml:'<p>Shirt<br />Trouser</p>'}}),true);
+  assert.equal(verifyProductState(product,{action:'create',input:{descriptionHtml:'<p>Shirt<br />Skirt</p>'}}),false);
+});
 test('rollback refuses post-import edits before mutation',async()=>{
   const calls=[];const api={gql:async(shop,query)=>{calls.push(query);if(query.includes('query State'))return {product:{id:'p',updatedAt:'changed',title:'new'}};if(query.includes('query VariantState'))return {product:{variants:{nodes:[],pageInfo:{hasNextPage:false}}}};throw Error('Unexpected mutation')}};
   const r=await executeRollback(api,'dest',[{kind:'product',id:'p',title:'Dress',rollback:{afterUpdatedAt:'original',before:{product:{title:'old'},variants:[],quantities:[]},after:{product:{title:'new'},variants:[],quantities:[]}}}]);
