@@ -50,7 +50,7 @@ test('excludes ambiguous and unsupported variants instead of inventing stock or 
 });
 test('demo is bounded, skips existing records and never includes collection or media operations',()=>{
   const scan={products:Array.from({length:30},(_,i)=>({id:String(i),incomplete:i===0}))};
-  const rules=wooDemoRules(scan,{products:'all',excludedProducts:['1'],mode:'overwrite',collections:'all',assets:'all',menus:'all'});
+  const rules=wooDemoRules(scan,{products:'all',excludedProducts:['1'],mode:'overwrite',collections:'all',assets:'all',menus:'all',recordRules:{'2':{mode:'overwrite'}}});
   assert.equal(rules.products.length,20);assert.equal(rules.products[0],'2');assert.equal(rules.mode,'skip');assert.deepEqual(rules.collections,[]);assert.deepEqual(rules.assets,[]);assert.deepEqual(rules.menus,[]);
 });
 
@@ -69,3 +69,4 @@ test('WooCommerce pagination honors total pages and does not request a nonexiste
   }});
   assert.equal(productRequests,1);assert.equal(scan.products.length,100);
 });
+

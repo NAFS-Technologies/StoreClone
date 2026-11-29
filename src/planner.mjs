@@ -21,8 +21,45 @@ export function normalizeRules(raw){
   const variantFields=Array.isArray(raw.variantFields)?[...new Set(raw.variantFields)]:['price','compareAtPrice','sku','barcode'];
   if(variantFields.some(f=>!VARIANT_FIELDS.includes(f)))throw Error('Unknown variant field');
   const fxRate=Number(raw.fxRate??1);if(!Number.isFinite(fxRate)||fxRate<=0||fxRate>1000000)throw Error('Invalid currency conversion rate');
+  const recordRules=normalizeRecordRules(raw.recordRules,fields,variantFields),assetRules=normalizeAssetRules(raw.assetRules);
   const selection=v=>v==='all'?'all':Array.isArray(v)?[...new Set(v.map(String))]:[];
-  return {fields,mode,pricePct,variantFields,fxRate,automatedCollections:raw.automatedCollections===true,products:selection(raw.products),excludedProducts:selection(Array.isArray(raw.excludedProducts)?raw.excludedProducts:[]),collections:selection(raw.collections),assets:selection(raw.assets),menus:selection(raw.menus),imageMode:raw.imageMode==='append'?'append':'preserve',vendorMap:dict(raw.vendorMap),typeMap:dict(raw.typeMap),collectionMap:dict(raw.collectionMap),locationMap:dict(raw.locationMap),categoryMap:dict(raw.categoryMap),skuPrefix:text(raw.skuPrefix,50),rights:raw.rights===true,currencyConfirmed:raw.currencyConfirmed===true,title:raw.title===true};
+  return {fields,mode,pricePct,variantFields,recordRules,assetRules,fxRate,automatedCollections:raw.automatedCollections===true,products:selection(raw.products),excludedProducts:selection(Array.isArray(raw.excludedProducts)?raw.excludedProducts:[]),collections:selection(raw.collections),assets:selection(raw.assets),menus:selection(raw.menus),imageMode:raw.imageMode==='append'?'append':'preserve',vendorMap:dict(raw.vendorMap),typeMap:dict(raw.typeMap),collectionMap:dict(raw.collectionMap),locationMap:dict(raw.locationMap),categoryMap:dict(raw.categoryMap),skuPrefix:text(raw.skuPrefix,50),rights:raw.rights===true,currencyConfirmed:raw.currencyConfirmed===true,title:raw.title===true};
+}
+// Record overrides may narrow global field permissions, never widen them.
+export function normalizeRecordRules(raw,fields,variantFields){
+  if(raw==null)return {};
+  if(typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length>5000)throw Error('Invalid individual product overrides');
+  const out=[];
+  for(const [id,item] of Object.entries(raw)){
+    if(!id||id.length>255||!item||typeof item!=='object'||Array.isArray(item))throw Error('Invalid product override');
+    const mode=item.mode||'inherit';
+    if(!['inherit','skip','exclude','merge','overwrite','duplicate'].includes(mode))throw Error('Invalid individual conflict action');
+    const entry={mode};
+    for(const [key,allowed] of [['fields',fields],['variantFields',variantFields]])if(item[key]!==undefined){
+      if(!Array.isArray(item[key])||item[key].some(f=>!allowed.includes(f)))throw Error('Individual product override must use selected global fields');
+      entry[key]=[...new Set(item[key])];
+    }
+    if(entry.fields&&!entry.fields.includes('variants')&&entry.fields.some(f=>['inventory','cost'].includes(f)))throw Error('Individual stock/cost overrides require variants');
+    if(item.targetId!==undefined&&item.targetId!==null){
+      if(typeof item.targetId!=='string'||!/^gid:\/\/shopify\/Product\/\d+$/.test(item.targetId))throw Error('Invalid destination product ID');
+      if(!['merge','overwrite','skip'].includes(mode))throw Error('Choose a matching action for the destination product');
+      entry.targetId=item.targetId;
+    }
+    if(item.title===false)entry.title=false;
+    out.push([id,entry]);
+  }
+  return Object.fromEntries(out);
+}
+export function normalizeAssetRules(raw){
+  if(raw==null)return {};
+  if(typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).length>500)throw Error('Invalid media overrides');
+  const entries=[];for(const [id,v] of Object.entries(raw)){
+    if(!id||id.length>255||!v||typeof v!=='object'||Array.isArray(v))throw Error('Invalid media override');
+    const entry={};for(const [key,max] of [['group',100],['heading',200],['cta',100],['link',1000]])if(v[key]!==undefined)entry[key]=text(v[key],max);
+    if(v.device!==undefined){if(!['desktop','mobile'].includes(v.device))throw Error('Invalid media device');entry.device=v.device;}
+    if(v.order!==undefined){if(!Number.isInteger(v.order)||v.order<1||v.order>10000)throw Error('Invalid slide order');entry.order=v.order;}
+    entries.push([id,entry]);
+  }return Object.fromEntries(entries);
 }
 const has=(selection,id)=>selection==='all'||selection.includes(id);
 const price=(v,pct,fx=1)=>{if(v==null||v==='')return undefined;const n=Number(v)*fx*(1+pct/100);if(!Number.isFinite(n)||n<0||n>999999999)throw Error('Invalid adjusted price');return n.toFixed(2)};
@@ -40,25 +77,33 @@ export function createPlan(scan,raw,destination,mappings={}){
     for(const [index,key] of [[bySku,v.sku],[byBarcode,v.barcode]])if(key){const a=index.get(key)||new Set();a.add(p.id);index.set(key,a)}
   }
   const reserved=new Set(byHandle.keys()),matched=new Set(),eligible=new Set();
+  const baseRules=rules;
   for(const p of scan.products.filter(p=>has(rules.products,p.id)&&!rules.excludedProducts.includes(p.id))){
-    if(p.incomplete){conflicts.push({title:p.title,reason:p.incompleteReason||'Source data incomplete'});continue}
-    if(rules.fields.includes('inventory')&&p.inventoryUnsupported){conflicts.push({title:p.title,reason:p.inventoryUnsupported});continue}
+    const override=Object.hasOwn(baseRules.recordRules,p.id)?baseRules.recordRules[p.id]:null;
+    if(override?.mode==='exclude')continue;
+    const rules={...baseRules,...(override||{}),mode:override?.mode&&override.mode!=='inherit'?override.mode:baseRules.mode};
+    const conflict=(reason,extra={})=>conflicts.push({kind:'product',sourceId:p.id,title:p.title,reason,...extra});
+    if(p.incomplete){conflict(p.incompleteReason||'Source data incomplete');continue}
+    if(rules.fields.includes('inventory')&&p.inventoryUnsupported){conflict(p.inventoryUnsupported);continue}
     const mapped=Object.hasOwn(mappings,p.id)?existingById.get(mappings[p.id]):undefined;
     const candidates=new Set();
     for(const v of p.variants||[])for(const [index,key] of [[bySku,v.sku],[byBarcode,v.barcode]])if(key)for(const id of index.get(key)||[])candidates.add(id);
     const exact=byHandle.get(p.handle);if(exact)candidates.add(exact.id);
-    if(!mapped&&rules.mode!=='duplicate'&&candidates.size>1){conflicts.push({title:p.title,reason:'Ambiguous SKU, barcode or handle match'});continue}
-    const target=mapped||(candidates.size===1?existingById.get([...candidates][0]):undefined);
-    if(mapped&&[...candidates].some(id=>id!==mapped.id)&&rules.mode!=='duplicate'){conflicts.push({title:p.title,reason:'Prior source mapping conflicts with a different destination match'});continue}
+    const candidateInfo=[...new Set([...candidates,...(mapped?[mapped.id]:[])])].map(id=>existingById.get(id)).filter(Boolean).map(x=>({id:x.id,title:x.title,handle:x.handle}));
+    const manual=override?.targetId?existingById.get(override.targetId):null;
+    if(override?.targetId&&!manual){conflict('Selected destination product is no longer available');continue}
+    if(!manual&&!mapped&&rules.mode!=='duplicate'&&candidates.size>1){conflict('Ambiguous SKU, barcode or handle match',{candidates:candidateInfo});continue}
+    const target=manual||mapped||(candidates.size===1?existingById.get([...candidates][0]):undefined);
+    if(!manual&&mapped&&[...candidates].some(id=>id!==mapped.id)&&rules.mode!=='duplicate'){conflict('Prior source mapping conflicts with a different destination match',{candidates:candidateInfo});continue}
     if(target&&rules.mode==='skip'){operations.push({kind:'product',action:'skip',sourceId:p.id,title:p.title,targetId:target.id,handle:target.handle});eligible.add(p.id);continue}
     const isNew=!target||rules.mode==='duplicate';
-    if(!isNew&&(matched.has(target.id)||target.incomplete)){conflicts.push({title:p.title,reason:'Destination match duplicated or incomplete'});continue}
+    if(!isNew&&(matched.has(target.id)||target.incomplete)){conflict('Destination match duplicated or incomplete',{candidates:candidateInfo});continue}
     if(!isNew)matched.add(target.id);
     let productHandle=handle(p.handle);
     if(isNew&&reserved.has(productHandle)){
-      if(rules.mode!=='duplicate'){conflicts.push({title:p.title,reason:'Destination handle reserved'});continue}
+      if(rules.mode!=='duplicate'){conflict('Destination handle reserved');continue}
       productHandle=handle(p.handle.slice(0,240)+'-clone-'+slug(scan.source+p.id));
-      if(reserved.has(productHandle)){conflicts.push({title:p.title,reason:'Duplicate copy already exists'});continue}
+      if(reserved.has(productHandle)){conflict('Duplicate copy already exists');continue}
     }
     if(isNew)reserved.add(productHandle);
     const f=new Set(rules.fields),vf=new Set(rules.variantFields),input={},variantUpdates=[],inventoryUpdates=[],variantMetadata=[];
@@ -72,13 +117,13 @@ export function createPlan(scan,raw,destination,mappings={}){
       if(category){if(!/^gid:\/\/shopify\/TaxonomyCategory\/[a-z0-9-]+$/i.test(category))throw Error('Invalid taxonomy category ID');input.category=category}
     }
     if(f.has('seo')&&p.seo)input.seo={title:text(p.seo.title,70),description:text(p.seo.description,320)};
-    if(isNew&&f.has('images')&&p.images.length){if(p.images.length>250){conflicts.push({title:p.title,reason:'More than 250 images; split media import'});continue}input.files=p.images.map(i=>({originalSource:i.url,alt:text(i.alt),contentType:'IMAGE'}));}
+    if(isNew&&f.has('images')&&p.images.length){if(p.images.length>250){conflict('More than 250 images; split media import');continue}input.files=p.images.map(i=>({originalSource:i.url,alt:text(i.alt),contentType:'IMAGE'}));}
     const appendImages=!isNew&&f.has('images')&&p.images.length&&rules.imageMode==='append'?p.images.map(i=>({originalSource:i.url,alt:text(i.alt),contentType:'IMAGE'})):[];
     if(!isNew&&f.has('images')&&p.images.length&&!appendImages.length)warnings.push('Existing product images preserved: '+p.handle);
-    if(appendImages.length>250){conflicts.push({title:p.title,reason:'Too many images for a single append operation'});continue;}
+    if(appendImages.length>250){conflict('Too many images for a single append operation');continue;}
     if(isNew&&!f.has('variants'))warnings.push('Draft will use Shopify default variant; no source prices or inventory imported: '+p.handle);
     if(f.has('variants')&&isNew&&p.variants.length){
-      if(p.options.length>3||p.variants.length>250){conflicts.push({title:p.title,reason:'Variant or option count exceeds safe per-product limit'});continue}
+      if(p.options.length>3||p.variants.length>250){conflict('Variant or option count exceeds safe per-product limit');continue}
       input.productOptions=p.options.map(o=>({name:o.name,position:o.position,values:o.values.map(name=>({name}))}));
       input.variants=p.variants.map(v=>{
         if(v.optionValues.some(o=>!o.name||!o.optionName))throw Error('Invalid option values for '+p.handle);
@@ -146,10 +191,14 @@ export function createPlan(scan,raw,destination,mappings={}){
     if(rules.fields.includes('images')&&c.image)input.image={src:c.image.url,altText:text(c.image.alt)};
     operations.push({kind:'collection',action:target?'merge':'create',sourceId:c.id,title:c.title,handle:h,targetId:target?.id,memberIds:automated?[]:memberIds,input,automated:!!automated,metafields:rules.fields.includes('metafields')?planMetafields(c.metafields,target?.metafields,rules.mode,warnings,c.handle):[]});
   }
-  for(const a of scan.assets.filter(a=>has(rules.assets,a.id)))operations.push({kind:'asset',action:'create',title:a.alt||a.url,sourceId:a.id,assetMetadata:{kind:a.kind,group:a.group,device:a.device,heading:text(a.heading,200),cta:text(a.cta,100),link:text(a.link,1000)},input:{originalSource:a.url,alt:text(a.alt),contentType:'IMAGE'}});
+  const assetOrder=(a,i)=>Object.hasOwn(rules.assetRules,a.id)?rules.assetRules[a.id].order??i+1:i+1;
+  for(const {asset:a,order} of scan.assets.map((asset,i)=>({asset,order:assetOrder(asset,i)})).filter(({asset})=>has(rules.assets,asset.id)).sort((a,b)=>a.order-b.order)){
+    const m={...a,...(Object.hasOwn(rules.assetRules,a.id)?rules.assetRules[a.id]:{})};
+    operations.push({kind:'asset',action:'create',title:a.alt||a.url,sourceId:a.id,assetMetadata:{kind:a.kind,group:m.group,device:m.device,heading:text(m.heading,200),cta:text(m.cta,100),link:text(m.link,1000),order},input:{originalSource:a.url,alt:text(a.alt),contentType:'IMAGE'}});
+  }
   const sourceHandles=Object.fromEntries([...scan.products.map(p=>['products:'+p.handle,p.id]),...scan.collections.map(c=>['collections:'+c.handle,c.id])]);
   const existingMenuHandles=new Set((destination.menus||[]).map(m=>m.handle));
   for(const menu of (scan.menus||[]).filter(m=>has(rules.menus,m.id))){const menuHandle=safeMenuHandle(menu.handle);if(existingMenuHandles.has(menuHandle)){conflicts.push({title:menu.title,reason:'Imported menu handle already exists; existing menus are never overwritten'});continue}existingMenuHandles.add(menuHandle);operations.push({kind:'menu',action:'create',sourceId:menu.id,title:menu.title,handle:menuHandle,items:menu.items,input:{title:menu.title,handle:menuHandle}});}
-  if(operations.length===0)throw Error('No eligible records selected');
+  if(operations.length===0&&!conflicts.length)throw Error('No eligible records selected');
   return {source:scan.source,publicOrigin:scan.publicOrigin||scan.source,sourceHandles,rules,operations,conflicts,warnings:[...new Set(warnings)],destinationCurrency:destination.currency};
 }

@@ -8,6 +8,7 @@ import {verifySession,shopDomain,equal,publicUrl,seal,unseal} from './security.m
 import {shopify} from './shopify.mjs';
 import {discoverPublic,discoverAdmin} from './discovery.mjs';
 import {createPlan} from './planner.mjs';
+import {assertScan,getDraft,saveDraft,listCatalogs,catalogGroups,groupMembers,catalogDetail,jobProgress} from './workspace.mjs';
 import {wooConnection,discoverWoo,wooDemoRules} from './woocommerce.mjs';
 import {historyOptions,scanWooHistory,importWooHistory,historySummary,historyRetention,purgeWooHistory,assertWooScopes} from './woo-history.mjs';
 import {exportEntities,historyExport} from './woo-export.mjs';
@@ -122,13 +123,13 @@ function summarize(job,url){
     const categories=[...new Map(r.products.map(p=>[p.category||p.productType,{id:p.category||p.productType,name:p.categoryName||p.productType}]).filter(([id])=>id)).values()].sort((a,b)=>String(a.name).localeCompare(String(b.name)));
     // Expose only safe CDN thumbnails, not arbitrary third-party tracking URLs.
     const thumbnail=p=>{try{const u=new URL(p.images[0]?.url);return u.protocol==='https:'&&(u.hostname==='cdn.shopify.com'||u.hostname==='cdn.shopifycdn.net'||u.hostname.endsWith('.myshopify.com')&&u.pathname.startsWith('/cdn/shop/'))?u.href:null}catch{return null}};
-    return {...common,source:r.source,platform:r.platform||'shopify',currency:r.currency,sourceShop:job.data.sourceShop||null,metadataScanned:job.data.metafields===true||r.platform==='woocommerce',eligibleProducts:r.products.filter(p=>!p.incomplete).length,brands:unique(r.products.map(p=>p.vendor)),productTypes:unique(r.products.map(p=>p.productType)),categories,warnings:r.warnings,counts:{products:r.products.length,variants:r.products.reduce((a,p)=>a+p.variants.length,0),images:r.products.reduce((a,p)=>a+p.images.length,0),collections:r.collections.length,brands:new Set(r.products.map(p=>p.vendor).filter(Boolean)).size,types:new Set(r.products.map(p=>p.productType).filter(Boolean)).size,assets:r.assets.length,menus:(r.menus||[]).length},products:products.slice((page-1)*50,page*50).map(p=>({id:p.id,title:p.title,handle:p.handle,vendor:p.vendor,productType:p.productType,variants:p.variants.length,images:p.images.length,thumbnail:thumbnail(p),incomplete:p.incomplete,incompleteReason:p.incompleteReason,inventoryUnsupported:p.inventoryUnsupported})),totalFiltered:products.length,page,collections:r.collections.map(c=>({id:c.id,title:c.title,handle:c.handle,members:c.members.length})),assets:r.assets,menus:(r.menus||[]).map(m=>({id:m.id,title:m.title,handle:m.handle,items:m.items})),locations:[...new Map(r.products.flatMap(p=>p.variants.flatMap(v=>(v.inventory||[]).map(l=>[l.location,{id:l.location,name:l.name}])))).values()]};
+    return {...common,source:r.source,publicOrigin:r.publicOrigin||r.source,platform:r.platform||'shopify',currency:r.currency,groups:catalogGroups(r),sourceShop:job.data.sourceShop||null,metadataScanned:job.data.metafields===true||r.platform==='woocommerce',eligibleProducts:r.products.filter(p=>!p.incomplete).length,brands:unique(r.products.map(p=>p.vendor)),productTypes:unique(r.products.map(p=>p.productType)),categories,warnings:r.warnings,counts:{products:r.products.length,variants:r.products.reduce((a,p)=>a+p.variants.length,0),images:r.products.reduce((a,p)=>a+p.images.length,0),collections:r.collections.length,brands:new Set(r.products.map(p=>p.vendor).filter(Boolean)).size,types:new Set(r.products.map(p=>p.productType).filter(Boolean)).size,assets:r.assets.length,menus:(r.menus||[]).length},products:products.slice((page-1)*50,page*50).map(p=>({id:p.id,title:p.title,handle:p.handle,vendor:p.vendor,productType:p.productType,variants:p.variants.length,images:p.images.length,thumbnail:thumbnail(p),incomplete:p.incomplete,incompleteReason:p.incompleteReason,inventoryUnsupported:p.inventoryUnsupported})),totalFiltered:products.length,page,collections:r.collections.map(c=>({id:c.id,title:c.title,handle:c.handle,members:c.members.length})),assets:r.assets,menus:(r.menus||[]).map(m=>({id:m.id,title:m.title,handle:m.handle,items:m.items})),locations:[...new Map(r.products.flatMap(p=>p.variants.flatMap(v=>(v.inventory||[]).map(l=>[l.location,{id:l.location,name:l.name}])))).values()]};
   }
   if(['preview','scheduled_preview'].includes(job.kind)&&job.status==='complete'){
     const r=job.result,page=Math.max(1,Number(url.searchParams.get('page'))||1);
-    return {...common,source:r.source,demo:job.data.demo===true,destinationCurrency:r.destinationCurrency,sourceShop:job.data.sourceShop,scanId:job.data.scanId||null,page,totalOperations:r.operations.length,counts:r.operations.reduce((a,o)=>(a[o.kind+':'+o.action]=(a[o.kind+':'+o.action]||0)+1,a),{}),operations:r.operations.slice((page-1)*100,page*100).map(o=>({kind:o.kind,action:o.action,title:o.title,handle:o.handle,targetId:o.targetId,fields:Object.keys(o.input||{}),changes:o.before?{before:o.before.product,after:Object.fromEntries(Object.entries(o.input||{}).filter(([k])=>Object.hasOwn(o.before.product,k))),variants:o.variantUpdates,beforeVariants:o.before.variants,stock:o.quantityUpdates}:null,metafields:o.metafields?.length||0,variantUpdates:o.variantUpdates?.length||0,appendImages:o.appendImages?.length||0,members:o.memberIds?.length||0})),conflicts:r.conflicts,warnings:r.warnings};
+    return {...common,source:r.source,demo:job.data.demo===true,destinationCurrency:r.destinationCurrency,sourceShop:job.data.sourceShop,scanId:job.data.scanId||null,rules:r.rules,page,totalOperations:r.operations.length,counts:r.operations.reduce((a,o)=>(a[o.kind+':'+o.action]=(a[o.kind+':'+o.action]||0)+1,a),{}),operations:r.operations.slice((page-1)*100,page*100).map(o=>({kind:o.kind,action:o.action,sourceId:o.sourceId,title:o.title,handle:o.handle,targetId:o.targetId,fields:Object.keys(o.input||{}),changes:o.before?{before:o.before.product,after:Object.fromEntries(Object.entries(o.input||{}).filter(([k])=>Object.hasOwn(o.before.product,k))),variants:o.variantUpdates,beforeVariants:o.before.variants,stock:o.quantityUpdates}:null,metafields:o.metafields?.length||0,variantUpdates:o.variantUpdates?.length||0,appendImages:o.appendImages?.length||0,members:o.memberIds?.length||0})),conflicts:r.conflicts,warnings:r.warnings};
   }
-  if(job.kind==='import'&&['running','stopping','interrupted','cancelled'].includes(job.status)){const completed=steps.count(job);return {...common,completed,result:job.status==='running'||job.status==='stopping'?null:job.result,resumable:['interrupted','cancelled'].includes(job.status)};}
+  if(job.kind==='import'&&['running','stopping','interrupted','cancelled'].includes(job.status)){const completed=steps.count(job),plan=store.get(job.shop,job.data.previewId)?.result,progress=jobProgress(job,plan,steps.load(job));return {...common,completed,progress,result:job.status==='running'||job.status==='stopping'?null:job.result,resumable:['interrupted','cancelled'].includes(job.status)};}
   return {...common,result:job.result};
 }
 const server=createServer(async(req,res)=>{
@@ -148,7 +149,7 @@ const server=createServer(async(req,res)=>{
       // Data-request fulfillment requires a separate merchant privacy workflow before protected-data release.
       return send(res,200,{ok:true});
     }
-    if(['/', '/imports', '/history', '/schedules', '/settings'].includes(url.pathname)&&method==='GET'){
+    if(['/', '/imports', '/history', '/schedules', '/settings', '/catalogs', '/media', '/connections', '/operations'].includes(url.pathname)&&method==='GET'){
       let shop;try{shop=shopDomain(url.searchParams.get('shop')||'')}catch{return send(res,400,{error:'Open StoreClone from Shopify Admin'})}
       res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; script-src 'self' https://cdn.shopify.com; style-src 'self' 'unsafe-inline' https://cdn.shopify.com; font-src 'self' https://cdn.shopify.com data:; img-src 'self' https://cdn.shopify.com https://cdn.shopifycdn.net https://*.myshopify.com data:; connect-src 'self' https://*.shopify.com; frame-ancestors https://"+shop+" https://admin.shopify.com; base-uri 'none'; object-src 'none'",'Cache-Control':'no-store','Link':'<https://cdn.shopify.com/shopifycloud/app-bridge.js>; rel="preload"; as="script", <https://cdn.shopify.com/shopifycloud/polaris-2.js>; rel="preload"; as="script"'});
       return res.end(index);
@@ -167,6 +168,10 @@ const server=createServer(async(req,res)=>{
     if(url.pathname==='/api/schedules'&&method==='GET')return send(res,200,{schedules:db.prepare('SELECT id,name,source,interval_minutes,enabled,next_at,last_job FROM schedules WHERE shop=? ORDER BY name').all(shop)});
     if(url.pathname==='/api/jobs'&&method==='GET')return send(res,200,{jobs:store.list(shop)});
     if(url.pathname==='/api/presets'&&method==='GET')return send(res,200,{presets:db.prepare('SELECT name,data FROM presets WHERE shop=? ORDER BY name').all(shop).map(r=>({name:r.name,rules:JSON.parse(r.data)}))});
+    if(url.pathname==='/api/catalogs'&&method==='GET')return send(res,200,{catalogs:listCatalogs(db,shop,linked)});
+    if(url.pathname==='/api/catalog/detail'&&method==='GET'){const scan=assertScan(store,shop,url.searchParams.get('scanId'),linked);return send(res,200,catalogDetail(scan.result,url.searchParams.get('kind'),url.searchParams.get('id'),url.searchParams.get('page')))}
+    if(url.pathname==='/api/catalog/group'&&method==='GET'){const scan=assertScan(store,shop,url.searchParams.get('scanId'),linked);return send(res,200,{ids:groupMembers(scan.result,url.searchParams.get('kind'),url.searchParams.get('id'))})}
+    if(url.pathname==='/api/drafts'&&method==='GET'){const scan=assertScan(store,shop,url.searchParams.get('scanId'),linked);return send(res,200,{draft:getDraft(db,shop,scan.id)})}
     const jobMatch=url.pathname.match(/^\/api\/jobs\/([a-f0-9-]{36})$/);
     if(jobMatch&&method==='GET'){
       const job=store.get(shop,jobMatch[1]);if(!job)return send(res,404,{error:'Job not found'});
@@ -203,10 +208,12 @@ const server=createServer(async(req,res)=>{
       db.prepare('UPDATE schedules SET enabled=0 WHERE (shop=? AND source=?) OR (shop=? AND source=?)').run(shop,other,other,shop);
       return send(res,200,{ok:true});
     }
+    if(url.pathname==='/api/drafts/save'){const scan=assertScan(store,shop,data.scanId,linked);return send(res,200,{draft:saveDraft(db,shop,scan,data.rules,data.revision)})}
+    if(url.pathname==='/api/drafts/delete'){const scan=assertScan(store,shop,data.scanId,linked);const draft=getDraft(db,shop,scan.id);if(!draft||draft.revision!==data.revision)throw Error('Draft changed; reopen it before deleting');db.prepare('DELETE FROM import_drafts WHERE shop=? AND scan_id=?').run(shop,scan.id);return send(res,200,{ok:true})}
     if(url.pathname==='/api/presets'){
       const name=String(data.name||'').trim().slice(0,100);
       if(!name)throw Error('Preset name required');
-      const {rights,currencyConfirmed,...rules}=data.rules||{};
+      const {rights,currencyConfirmed,recordRules,assetRules,...rules}=data.rules||{};
       db.prepare('INSERT INTO presets VALUES(?,?,?) ON CONFLICT(shop,name) DO UPDATE SET data=excluded.data').run(shop,name,JSON.stringify(rules));
       return send(res,200,{ok:true});
     }
@@ -271,6 +278,7 @@ const server=createServer(async(req,res)=>{
       const preview=store.get(shop,data.previewId);
       if(!['preview','scheduled_preview'].includes(preview?.kind)||preview.status!=='complete'||Date.now()-preview.updated>3600000)throw Error('Generate a fresh preview first');
       if(preview.data.sourceShop&&!linked(shop,preview.data.sourceShop))throw Error('Source authorization revoked');
+      if(!preview.result.operations.length)throw Error('Resolve or exclude conflicts and generate a new preview first');
       const previous=db.prepare("SELECT id FROM jobs WHERE shop=? AND kind='import' AND json_extract(data,'$.previewId')=?").get(shop,preview.id);
       if(previous)return send(res,200,{id:previous.id});
       return send(res,202,{id:store.create(shop,'import',{previewId:preview.id,sourceShop:preview.data.sourceShop})});

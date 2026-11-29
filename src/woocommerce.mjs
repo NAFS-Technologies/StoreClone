@@ -184,5 +184,5 @@ export function wooDemoRules(scan,rules){
   const excluded=new Set(Array.isArray(rules.excludedProducts)?rules.excludedProducts.map(String):[]);
   const products=scan.products.filter(p=>!p.incomplete&&(!selected||selected.has(p.id))&&!excluded.has(p.id)&&!(rules.fields?.includes('inventory')&&p.inventoryUnsupported)).slice(0,20).map(p=>p.id);
   if(!products.length)throw Error('Select at least one eligible product for the demo');
-  return {...rules,products,excludedProducts:[],collections:[],assets:[],menus:[],mode:'skip'};
+  return {...rules,products,excludedProducts:[],collections:[],assets:[],menus:[],recordRules:{},assetRules:{},mode:'skip'};
 }

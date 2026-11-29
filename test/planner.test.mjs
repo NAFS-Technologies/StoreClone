@@ -20,7 +20,7 @@ test('merge retains destination tags and variant structure',()=>{
 });
 test('ambiguous handle/SKU match never overwrites',()=>{
   const existing=[{id:'a',handle:'dress',variants:[]},{id:'b',handle:'different',variants:[{sku:'A'}]}];
-  assert.throws(()=>createPlan(scan,{...rules,products:['1'],collections:[],mode:'merge'},{...dest,products:existing}),/No eligible/);
+  const result=createPlan(scan,{...rules,products:['1'],collections:[],mode:'merge'},{...dest,products:existing});assert.equal(result.operations.length,0);assert.equal(result.conflicts[0].sourceId,'1');assert.equal(result.conflicts[0].candidates.length,2);
 });
 test('authorized inventory location mapping required',()=>{
   const tracked={...p,variants:[{...p.variants[0],tracked:true,cost:'4.00',inventory:[{location:'source-location',quantity:7}]}]};

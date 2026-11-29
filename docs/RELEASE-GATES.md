@@ -39,3 +39,7 @@ Exclusive worker leasing, per-record import checkpoint ledger, interruption-safe
 ## Preflight (read-only)
 
 Run the credential-safe `npm run preflight:shopify` against two distinct development shops, using authorized Admin API tokens in a private environment. It verifies API version and access scopes, collects the actual statically resolvable `api.gql` call documents and validates their syntax and schema against each store. A nonzero exit blocks release. It does not execute mutations, test merchant session/token exchange, staff authorization, webhook delivery, media uploads, or embedded UX. Record its result, then perform the complete Gate A fixture migration and reconciliation; never use production stores as test fixtures.
+
+## Workspace UI iteration
+
+Native catalog views, detail pages, persistent drafts and save bar, per-product conflict choices, resource picker, banner metadata and ordering, onboarding progress and persistent operations routes have been implemented. Drafts preserve source snapshots, not live stock. Individual fields cannot widen global selected fields; a new preview and explicit confirmation are required. Complete embedded browser QA, accessibility verification, native picker permissions and theme-editor activation before production. Background notifications and automated retry of uncertain writes are not enabled; use history and fresh preview for recovery.
