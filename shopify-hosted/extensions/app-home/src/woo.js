@@ -1,3 +1,4 @@
+import {sourceSeo,shippingMetadata} from './fidelity.js';
 import {publicHttps,toProduct,selectProducts,descriptionHtml} from './catalog.js';
 
 const PAGE=100,MAX=50000;
@@ -19,7 +20,7 @@ export function connection(source,key,secret){
 export function wooRead(conn,fetcher=fetch){
   const basic='Basic '+btoa(conn.key+':'+conn.secret);
   return async(path,params={})=>{
-    if(!/^(?:products(?:\/(?:categories|reviews|\d+\/variations))?|settings\/general\/woocommerce_currency|orders|customers|coupons)$/.test(path))throw Error('Unsupported WooCommerce resource');
+    if(!/^(?:products(?:\/(?:categories|brands|reviews|\d+\/variations))?|settings\/(?:general\/woocommerce_(?:currency|calc_taxes)|products\/woocommerce_(?:weight|dimension)_unit|tax\/woocommerce_prices_include_tax)|orders(?:\/\d+\/refunds)?|customers|coupons|taxes(?:\/classes)?|shipping\/zones(?:\/\d+\/(?:locations|methods))?)$/.test(path))throw Error('Unsupported WooCommerce resource');
     const url=new URL(conn.url+'/wp-json/wc/v3/'+path);
     for(const [k,v] of Object.entries(params))url.searchParams.set(k,String(v));
     let response;
@@ -94,7 +95,7 @@ function normalized(p,vars,fx,location){
   return {product:{handle:safeSlug(p.slug,p.id),title:p.name,body_html:p.description||p.short_description,product_type:arr(p.categories)[0]?.name||'',vendor:arr(p.brands)[0]?.name||'',tags:uniq(arr(p.tags).map(t=>t.name)),options:attrs.map(a=>({name:a.name})),variants:mapped,images},stock};
 }
 
-function productMetadata(p,variants,input,fx){
+function productMetadata(p,variants,input,fx,units){
  const meta=x=>new Map(arr(x.meta_data).filter(m=>typeof m?.key==='string'&&['string','number'].includes(typeof m.value)).map(m=>[m.key,String(m.value)]));
  const fields=meta(p),plain=(x,n)=>descriptionHtml(String(x||'')).replace(/<[^>]*>/g,' ').trim().slice(0,n);
  const title=plain(fields.get('_yoast_wpseo_title')||fields.get('rank_math_title')||p.yoast_head_json?.title,70);
@@ -112,6 +113,7 @@ function productMetadata(p,variants,input,fx){
   if(cash(cost))dest.inventoryItem.cost=money(cost,fx);
   if(typeof v.virtual==='boolean')dest.inventoryItem.requiresShipping=!v.virtual;
   if(['taxable','none'].includes(v.tax_status))dest.taxable=v.tax_status==='taxable';
+  const shipping=shippingMetadata(p,v,units);Object.assign(dest.inventoryItem,shipping.inventoryItem);if(shipping.metafields.length)dest.metafields=[...(dest.metafields||[]),...shipping.metafields];
  }
 }
 
@@ -128,6 +130,10 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
   const selected=demo?sampled.slice(0,20):sampled;
   const handleCounts=new Map();for(const p of selected){const h=safeSlug(p.slug,p.id);handleCounts.set(h,(handleCounts.get(h)||0)+1)}
   const products=[],warnings=[],byCategory=new Map(),brands=new Map(),seen=new Set();
+  const units={};
+  if(fields.metadata!==false&&selected.some(p=>p.type==='variable'||p.weight||Object.values(p.dimensions||{}).some(Boolean))){
+   for(const k of ['weight','dimension'])try{const r=await read('settings/products/woocommerce_'+k+'_unit');units[k]=r.body.value}catch{warnings.push('WooCommerce '+k+' unit could not be verified; affected measurements are omitted.')}
+  }
   for(const p of selected){
     if(stop())throw Error('Scan stopped. Reconnect and start a new preview.');
     const handle=safeSlug(p.slug,p.id),row={handle,title:str(p.name)||'Product '+p.id,sourceId:'woo:'+p.id};
@@ -142,7 +148,7 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
         const vars=p.type==='variable'?await wooPages(read,'products/'+p.id+'/variations',{cap:250,stop}):[];
         const {product,stock}=normalized(p,vars,fx,location);
         const input=toProduct(product,conn.url);
-        if(fields.metadata!==false)productMetadata(p,p.type==='variable'?vars:[p],input,fx);
+        if(fields.metadata!==false)productMetadata(p,p.type==='variable'?vars:[p],input,fx,units);
         if(fields.images===false){delete input.files;for(const v of input.variants||[])delete v.file;}
         if(fields.description===false)delete input.descriptionHtml;
         if(fields.vendor===false)delete input.vendor;
@@ -151,23 +157,24 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
         products.push({...row,input});
       }
       for(const c of arr(p.categories)){const a=byCategory.get(c.id)||[];a.push(handle);byCategory.set(c.id,a);}
-      for(const b of arr(p.brands)){if(!isId(b.id)||!str(b.name))continue;const a=brands.get(b.id)||{name:b.name,slug:b.slug,handles:[]};a.handles.push(handle);brands.set(b.id,a)}
+      for(const b of arr(p.brands)){if(!isId(b.id)||!str(b.name))continue;const a=brands.get(b.id)||{...b,name:b.name,slug:b.slug,handles:[]};a.handles.push(handle);brands.set(b.id,a)}
     }catch(e){products.push({...row,issue:e.message});}
     onPage('Preparing products',products.length,selected.length);
   }
   const collections=[],occupied=new Set();
+  if(brands.size&&fields.metadata!==false&&!demo&&fields.collections!==false){try{const terms=await wooPages(read,'products/brands',{cap:5000,stop});for(const b of terms){const prev=brands.get(b.id);if(prev&&str(b.name))brands.set(b.id,{...prev,...b,handles:prev.handles})}}catch{warnings.push('Full brand term metadata is unavailable; product brand associations are retained.')}}
   if(!demo&&fields.collections!==false){
     for(const [kind,c,handles] of [...categories.map(c=>['category',c,byCategory.get(c.id)||[]]),...[...brands].map(([id,b])=>['brand',{...b,id},b.handles])]){
-      if(!handles.length)continue;
+      if(!handles.length&&(kind!=='category'||percentage!==100))continue;
       let handle=safeSlug(kind==='brand'?'brand-'+(c.slug||c.name):c.slug,c.id);
       if(occupied.has(handle))handle=safeSlug(handle+'-'+kind+'-'+c.id,c.id);
       occupied.add(handle);
-      const row={handle,title:c.name,sourceId:'woo:'+kind+':'+c.id};
+      const row={handle,title:c.name,sourceId:'woo:'+kind+':'+c.id,...(!handles.length?{emptySource:true}:{})};
       const identity=JSON.stringify([conn.url,row.sourceId]),mapped=target.collectionMappings?.get(identity);if(target.collectionMappings?.has(identity)&&!mapped){collections.push({...row,issue:'Multiple destination collections share this migration identity'});continue}
       const existingId=mapped?.id||target.collections.get(handle);if(existingId){collections.push({...row,existingId,...(mapped?{destinationHandle:mapped.handle}:{})});continue}
       if(handles.length>2500){collections.push({...row,issue:'More than 2,500 selected members; use a smaller migration sample'});continue}
       let image;try{if(c.image?.src&&fields.images!==false)image={src:publicHttps(c.image.src,conn.url).href,altText:str(c.image.alt)}}catch{}
-      collections.push({...row,handles,input:{handle,title:c.name,descriptionHtml:descriptionHtml(c.description),...(image?{image}:{})}});
+      collections.push({...row,handles,input:{handle,title:c.name,descriptionHtml:descriptionHtml(c.description),...(fields.metadata!==false&&sourceSeo(c)?{seo:sourceSeo(c)}:{}),...(image?{image}:{})}});
     }
   }
   warnings.push('New products are drafts. Existing handles are preserved. Source stock may change before import; re-scan after cutover.');
