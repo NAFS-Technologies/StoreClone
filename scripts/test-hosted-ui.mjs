@@ -40,7 +40,7 @@ const server=createServer(async(req,res)=>{
    const rows=path.endsWith('/categories')?[]:items;return json(res,rows,{'X-WP-Total':String(rows.length),'X-WP-TotalPages':String(Math.ceil(rows.length/100))});
   }
   res.writeHead(200,{'Content-Type':'text/html'});res.end('<!doctype html><body><script type="module">import init from "/bundle.js";await init();</script></body>');
- }catch(e){res.writeHead(500,{'Content-Type':'application/json'});res.end(JSON.stringify({error:String(e.message)}))}
+ }catch(e){console.error('Mock API assertion:',e.message);res.writeHead(500,{'Content-Type':'application/json'});res.end(JSON.stringify({error:String(e.message)}))}
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const origin='http://127.0.0.1:'+server.address().port,browser=await chromium.launch({headless:true});
@@ -58,13 +58,13 @@ try{
    const real=window.fetch.bind(window);
    window.fetch=(url,opts)=>String(url).startsWith('shopify:admin/')?real('/fixture/admin',opts):String(url).startsWith(source+'/wp-json/')?real('/fixture/woo?path='+encodeURIComponent(new URL(url).pathname),opts):real(url,opts);
   },{source});
-  const errors=[];page.on('pageerror',e=>errors.push(e.message));
-  await page.goto(origin);await page.waitForFunction(()=>document.body.textContent.includes('Migration workspace'));return {page,errors};
+  const errors=[];page.on('pageerror',e=>{errors.push(e.message);console.error('Hosted UI error:',e.message)});
+  await page.goto(origin);await page.waitForFunction(()=>!!document.querySelector('s-section[heading="Migration workspace"]'));return {page,errors};
  }
  const {page,errors}=await open();
  const field=(tag,label)=>page.locator(tag+'[label="'+label+'"]');
  const set=async(tag,label,v,event='input')=>field(tag,label).evaluate((e,{v,event})=>{if(typeof v==='boolean')e.checked=v;else e.value=v;e.dispatchEvent(new Event(event,{bubbles:true}))},{v,event});
- const button=async name=>page.locator('s-button').filter({hasText:new RegExp('^'+name+'$')}).evaluate(e=>{if(e.disabled)throw Error('Button disabled: '+e.textContent);e.click()});
+ const button=async name=>{console.log('Hosted UI action:',name);await page.waitForFunction(name=>[...document.querySelectorAll('s-button')].some(e=>e.textContent.trim()===name&&!e.disabled),name);await page.locator('s-button').filter({hasText:new RegExp('^'+name+'
  await set('s-select','Source platform','woocommerce','change');
  await set('s-text-field','WooCommerce installation URL',source);
  await set('s-text-field','Consumer key',key);await set('s-text-field','Consumer secret',secret);
@@ -73,7 +73,30 @@ try{
  await set('s-text-field','Save configuration as a preset','Catalog demo');
  await page.waitForFunction(()=>[...document.querySelectorAll('s-button')].find(e=>e.textContent==='Save preset'&&!e.disabled));
  await button('Save preset');await page.waitForFunction(()=>document.body.textContent.includes('Catalog demo'));
- await button('Preview import');await page.waitForFunction(()=>document.body.textContent.includes('Import preview'));
+ await button('Preview import');await page.waitForFunction(()=>!!document.querySelector('s-section[heading="Import preview"]'));
+ await page.waitForFunction(()=>document.querySelector('s-text-field[label="Consumer secret"]').value==='');
+ await set('s-checkbox','I have permission to reuse this catalog and its images.',true,'change');
+ await set('s-checkbox','I verified BDT → BDT at multiplier 1.',true,'change');
+ await button('Import catalog');await page.waitForFunction(()=>document.body.textContent.includes('2 created · 0 skipped'));
+ assert.equal(productWrites,2);assert.equal(imageWrites,1);assert.equal(saved.active.rows.every(r=>r.state==='created'),true);assert.equal(saved.history[0].completed,true);
+ assert.deepEqual(errors,[]);await page.close();
+ // A completely new page reads installation-owned history and presets, not local storage.
+ const second=await open();await second.page.waitForFunction(()=>document.body.textContent.includes('Catalog demo'));
+ await second.page.locator('s-button').filter({hasText:/^Migration history$/}).evaluate(e=>e.click());
+ await second.page.waitForFunction(()=>document.body.textContent.includes('2/2 processed'));
+ assert.deepEqual(second.errors,[]);await second.page.close();
+ console.log('PASS: hosted App Home preview, persistent preset, WooCommerce credential clearing, claimed draft import, shared media, cross-device history (mocked APIs).');
+}finally{await browser.close();await new Promise(r=>server.close(r))}
+)}).evaluate(e=>e.click())};
+ await set('s-select','Source platform','woocommerce','change');
+ await set('s-text-field','WooCommerce installation URL',source);
+ await set('s-text-field','Consumer key',key);await set('s-text-field','Consumer secret',secret);
+ await set('s-number-field','Price adjustment (%)','10');
+ await set('s-checkbox','Demo migration (up to 20 products, no collections)',true,'change');
+ await set('s-text-field','Save configuration as a preset','Catalog demo');
+ await page.waitForFunction(()=>[...document.querySelectorAll('s-button')].find(e=>e.textContent==='Save preset'&&!e.disabled));
+ await button('Save preset');await page.waitForFunction(()=>document.body.textContent.includes('Catalog demo'));
+ await button('Preview import');await page.waitForFunction(()=>!!document.querySelector('s-section[heading="Import preview"]'));
  await page.waitForFunction(()=>document.querySelector('s-text-field[label="Consumer secret"]').value==='');
  await set('s-checkbox','I have permission to reuse this catalog and its images.',true,'change');
  await set('s-checkbox','I verified BDT → BDT at multiplier 1.',true,'change');
