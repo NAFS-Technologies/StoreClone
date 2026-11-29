@@ -1,0 +1,89 @@
+import {useEffect,useRef,useState} from 'preact/hooks';
+import {connection} from './woo.js';
+import {modules,scanAdditional,executeAdditional,additionalCsv,readHistoryLock,clearHistoryLock} from './additional.js';
+
+const value=e=>e.currentTarget.value;
+const checked=e=>e.currentTarget.checked;
+export function AdditionalMigration({identity,disabled=false}){
+ const [source,setSource]=useState(''),[key,setKey]=useState(''),[secret,setSecret]=useState('');
+ const [entity,setEntity]=useState('customers'),[page,setPage]=useState('1'),[blog,setBlog]=useState(''),[demo,setDemo]=useState(false);
+ const [authorized,setAuthorized]=useState(false),[confirmed,setConfirmed]=useState(false),[plan,setPlan]=useState(null);
+ const [busy,setBusy]=useState(''),[error,setError]=useState(''),[results,setResults]=useState([]),[csv,setCsv]=useState(''),[pending,setPending]=useState(null),[unlock,setUnlock]=useState(false);
+ const [previous,setPrevious]=useState(null),[excluded,setExcluded]=useState(new Set());
+ const stop=useRef(false),running=useRef(false),alive=useRef(true);
+ useEffect(()=>{alive.current=true;void refreshLock();return()=>{alive.current=false;stop.current=true}},[]);
+ async function refreshLock(){try{const x=await readHistoryLock();if(alive.current)setPending(x.pending)}catch{if(alive.current)setError('Unable to verify the migration checkpoint. Reopen this page.');}}
+ function reset(){setPlan(null);setConfirmed(false);setCsv('');setResults([]);setExcluded(new Set());setError('')}
+ const exportOnly=entity==='reviews'||entity==='refund_archive';
+ async function scan(){
+  if(running.current||disabled||!authorized)return;
+  running.current=true;setBusy('scan');reset();stop.current=false;
+  try{
+   const input=source.trim(),conn=connection(/^https:\/\//i.test(input)?input:'https://'+input,key.trim(),secret.trim());
+   const current=await scanAdditional(conn,{entity,page:Number(page),blogHandle:blog,demo,authorized,expectedTotal:previous?.origin===conn.url&&previous?.entity===entity?previous.total:undefined});
+   if(!alive.current)return;
+   if(current.shop.myshopifyDomain!==identity.myshopifyDomain)throw Error('Destination store changed. Reopen StoreClone.');
+   setPlan(current);setPrevious({origin:current.origin,entity,total:current.total,pages:current.pages});setAuthorized(false);
+  }catch(e){if(alive.current)setError(e.message||'Scan did not complete.')}
+  finally{running.current=false;if(alive.current){setKey('');setSecret('');setBusy('')}}
+ }
+ async function run(){
+  if(running.current||disabled||!plan||!confirmed||pending&&!exportOnly)return;
+  running.current=true;setBusy('import');setError('');setResults([]);stop.current=false;
+  try{
+   const selected={...plan,records:plan.records.filter(r=>!excluded.has(r.position))};
+   if(exportOnly)setCsv(additionalCsv(selected,true));
+   else {
+    const done=await executeAdditional(selected,{confirmed:true,stop:()=>stop.current,progress:r=>{if(alive.current)setResults([...r])}});
+    if(!alive.current)return;
+    setResults(done);if(done.length<selected.records.length)setError('Batch stopped. Review the remaining records and reconnect for a fresh preview.');
+   }
+  }catch{if(alive.current)setError('Migration did not complete. Inspect Shopify and refresh the checkpoint before retrying.')}
+  finally{running.current=false;if(alive.current){setPlan(null);setConfirmed(false);setBusy('');void refreshLock()}}
+ }
+ async function release(){
+  if(running.current||!unlock||disabled)return;
+  running.current=true;setBusy('unlock');
+  try{await clearHistoryLock(undefined,true);setUnlock(false);await refreshLock();}
+  catch(e){setError(e.message)}finally{running.current=false;setBusy('')}
+ }
+ const locked=!!busy||disabled;
+ const valid=plan?.records.filter(r=>r.payload&&!r.issue&&!excluded.has(r.position)).length||0;
+ const counts={created:results.filter(r=>r.status==='created').length,skipped:results.filter(r=>r.status==='skipped').length,review:results.filter(r=>r.status==='review').length};
+ return <s-page heading="Additional WooCommerce data">
+  <s-link slot="breadcrumb-actions" href="/migrations">Migrations</s-link>
+  <s-section heading="Migration sequence"><s-paragraph>Import products first using Migrations. Then migrate customers before historical orders, followed by reviews, SEO redirects, discounts and content. Use a frozen source or reconcile each page before cutover.</s-paragraph><s-text>Destination: {identity.name} · {identity.myshopifyDomain}</s-text></s-section>
+  {disabled&&<s-banner tone="warning">Finish or close the catalog migration before importing additional data.</s-banner>}
+  {pending&&<s-banner tone="critical" heading="Uncertain previous write"><s-stack gap="base"><s-paragraph>Inspect the destination and close all other StoreClone sessions. Search the order tag scwoo-{pending.token.slice(0,48)} for order writes. Clearing a checkpoint does not undo or retry a write.</s-paragraph><s-checkbox label="I inspected the previous write and closed other sessions" checked={unlock} onChange={e=>setUnlock(checked(e))} disabled={locked}/><s-button disabled={!unlock||locked} onClick={release}>Clear checkpoint after reconciliation</s-button></s-stack></s-banner>}
+  {error&&<s-banner tone="critical">{error}</s-banner>}
+  <s-section heading="Source and data type">
+   <s-stack gap="base">
+    <s-text-field label="WooCommerce installation URL" value={source} disabled={locked} onInput={e=>{setSource(value(e));setPrevious(null);setPage('1');reset()}}/>
+    <s-text-field label="Read-only consumer key" type="password" value={key} disabled={locked} onInput={e=>setKey(value(e))}/>
+    <s-text-field label="Consumer secret" type="password" value={secret} disabled={locked} onInput={e=>setSecret(value(e))}/>
+    <s-select label="Data to migrate" value={entity} disabled={locked} onChange={e=>{setEntity(value(e));setPage('1');setPrevious(null);setAuthorized(false);reset()}}>{Object.entries(modules).map(([k,v])=><s-option key={k} value={k}>{v}</s-option>)}</s-select>
+    {entity==='posts'&&<s-text-field label="Existing Shopify blog handle" value={blog} disabled={locked} onInput={e=>{setBlog(value(e));reset()}}/>}
+    <s-number-field label="Source page (100 records per page)" value={page} min={1} max={2000} step={1} disabled={locked} onInput={e=>{setPage(value(e));reset()}}/>
+    <s-checkbox label="Demo preview (up to 5 records)" checked={demo} disabled={locked} onChange={e=>{setDemo(checked(e));reset()}}/>
+    <s-banner tone="info">WooCommerce must permit authenticated REST requests and expose X-WP-Total and X-WP-TotalPages. Credentials and personal data are kept in memory only. Re-enter credentials for each new page.</s-banner>
+    <s-checkbox label="I am authorized to access and migrate this store's data, including personal data where applicable" checked={authorized} disabled={locked} onChange={e=>setAuthorized(checked(e))}/>
+    <s-button variant="primary" loading={busy==='scan'} disabled={locked||!authorized||!source.trim()||!key.trim()||!secret.trim()} onClick={scan}>Scan source page</s-button>
+   </s-stack>
+  </s-section>
+  {previous&&<s-section heading="Source coverage"><s-paragraph>{previous.total} source records · {previous.pages} pages. Page numbering refers to the source, not completed imports.</s-paragraph>{Number(page)<previous.pages&&<s-button disabled={locked||!!plan} onClick={()=>{setPage(String(Number(page)+1));reset();setAuthorized(false)}}>Next source page</s-button>}</s-section>}
+  {plan&&<s-section heading="Review migration batch">
+   <s-stack gap="base">
+    <s-paragraph>{modules[plan.entity]} · Page {plan.page} of {plan.pages||1} · {valid} eligible selected · {plan.records.filter(r=>r.issue).length} exceptions · {plan.records.filter(r=>r.skip).length} not applicable</s-paragraph>
+    {plan.demo&&<s-banner>Demo preview only covers the first five records on this page.</s-banner>}
+    {plan.entity==='orders'&&<s-banner tone="warning">Disable fulfillment, marketing and third-party order automations before importing. Historical paid transactions are recorded, not charged. Inventory and Shopify receipts are bypassed. Existing customer association can affect the customer's default address. Orders with refunds, fees, unsupported states or unreconciled totals require manual handling.</s-banner>}
+    {exportOnly&&<s-banner>Export only. Reviews must be imported into the chosen Shopify review app and moderated. Refund archive does not create refunds or move money. Review text may contain personal information; handle the CSV securely.</s-banner>}
+    {plan.entity==='coupons'&&<s-banner>Supported unused coupons are scheduled for 2099; review and activate them manually.</s-banner>}
+    {plan.records.map(r=><s-stack key={r.position} gap="small"><s-checkbox label={'Record '+r.position+(r.issue?' — requires review':r.skip?' — not applicable':' — eligible')} disabled={locked||!!r.issue||r.skip} checked={!!r.payload&&!r.issue&&!excluded.has(r.position)} onChange={e=>{setExcluded(old=>{const n=new Set(old);if(checked(e))n.delete(r.position);else n.add(r.position);return n});setConfirmed(false)}}/>{r.issue&&<s-text color="subdued">{r.issue}</s-text>}</s-stack>)}
+    <s-checkbox label={exportOnly?'I confirm the selected records may be exported securely':'I confirm this destination and the selected migration writes'} checked={confirmed} disabled={locked} onChange={e=>setConfirmed(checked(e))}/>
+    <s-stack direction="inline" gap="base"><s-button variant="primary" loading={busy==='import'} disabled={locked||!confirmed||!valid||(!exportOnly&&!!pending)} onClick={run}>{exportOnly?'Prepare CSV':'Import selected records'}</s-button><s-button disabled={locked} onClick={reset}>Discard preview</s-button>{busy==='import'&&<s-button onClick={()=>{stop.current=true}}>Stop after current record</s-button>}</s-stack>
+   </s-stack>
+  </s-section>}
+  {results.length>0&&<s-section heading="Batch results"><s-paragraph>{counts.created} created · {counts.skipped} skipped · {counts.review} require review · {results.length} processed</s-paragraph>{results.filter(r=>r.status==='review').map(r=><s-text key={r.position}>Record {r.position}: inspect source and destination before retrying.</s-text>)}</s-section>}
+  {csv&&<s-section heading="CSV export"><s-paragraph>Copy the CSV into a UTF-8 .csv file, review it and import it using the compatible app. Nothing has been written to Shopify. Clear this export after use.</s-paragraph><s-text-area label="CSV contents" value={csv} readOnly rows={8}/><s-button onClick={()=>setCsv('')}>Clear export</s-button></s-section>}
+ </s-page>
+}
