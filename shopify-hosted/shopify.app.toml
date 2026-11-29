@@ -8,10 +8,20 @@ embedded_app_direct_api_access = true
 direct_api_mode = "online"
 
 [access_scopes]
-scopes = "read_products,write_products,write_files,read_locations,read_inventory,write_inventory"
+scopes = "read_products,write_products,read_files,write_files,read_locations,read_inventory,write_inventory"
 
 [webhooks]
 api_version = "2026-10"
 
 [auth]
 redirect_urls = ["https://shopify.dev/apps/default-app-home/api/auth"]
+
+[product.metafields.app.storeclone_source_identity]
+name = "StoreClone source identity"
+type = "json"
+access.admin = "merchant_read"
+
+[collection.metafields.app.storeclone_source_identity]
+name = "StoreClone source identity"
+type = "json"
+access.admin = "merchant_read"

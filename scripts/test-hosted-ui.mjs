@@ -20,7 +20,7 @@ try{
  await page.addInitScript(()=>{
    // This tests the compiled Preact flow with mocked Shopify host services, not
    // the visual appearance of the real extension-native Admin renderer.
-   const store=new Map(),writes=[];
+   const store=new Map(),writes=[];let saved=null,digest=null,rev=0;
    window.__writes=writes;
    window.shopify={storage:{get:async k=>store.get(k),set:async(k,v)=>store.set(k,v)},loading(){},toast:{show(){}},resourcePicker:async()=>undefined};
    // Custom-element hosts expose the same public value/checked props. No native UI
@@ -41,12 +41,14 @@ try{
      if(url.startsWith('shopify:admin/')){
        const {query,variables}=JSON.parse(opts.body);let data;
        if(query.startsWith('query HostedIdentity')||query.startsWith('query Destination'))data={shop};
+       else if(query.startsWith('query StoreCloneState'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:saved?{value:JSON.stringify(saved),compareDigest:digest}:null}};
+       else if(query.startsWith('mutation StoreCloneSave')){const f=variables.fields[0];if(f.compareDigest!==digest)throw Error('Checkpoint digest mismatch');saved=JSON.parse(f.value);window.__saved=saved;digest='r'+(++rev);data={metafieldsSet:{metafields:[{compareDigest:digest}],userErrors:[]}}}
        else if(query.startsWith('query StockLocations'))data={locations:{nodes:[],pageInfo:{hasNextPage:false}}};
        else if(query.startsWith('query ProductHandles'))data={products:{nodes:[],pageInfo:{hasNextPage:false}}};
        else if(query.startsWith('query CollectionHandles'))data={collections:{nodes:[],pageInfo:{hasNextPage:false}}};
        else if(query.startsWith('query ExistingProduct'))data={productByIdentifier:null};
        else if(query.startsWith('query ExistingCollection'))data={collectionByIdentifier:null};
-       else if(query.startsWith('mutation CreateDraft')){writes.push(variables);data={productSet:{product:{id:'gid://shopify/Product/42',handle:variables.input.handle},userErrors:[]}}}
+       else if(query.startsWith('mutation CreateDraft')){if(saved.active.rows.find(r=>r.handle===variables.input.handle)?.state!=='started')throw Error('Missing pre-write claim');writes.push(variables);data={productSet:{product:{id:'gid://shopify/Product/'+(41+writes.length),handle:variables.input.handle,updatedAt:'2026-11-29T00:00:00Z'},userErrors:[]}}}
        else throw Error('Unexpected Shopify operation '+query.slice(0,50));
        return new Response(JSON.stringify({data}),{status:200,headers:{'Content-Type':'application/json'}});
      }
@@ -79,7 +81,8 @@ try{
  await page.locator('s-modal#confirm-import s-button[slot="primary-action"]').evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})));
  await heading('Migration activity');
  await page.waitForFunction(()=>document.body.textContent.includes('2 of 2 records processed'));
- assert.equal(await page.evaluate(()=>window.__writes.length),2);
+ await page.waitForFunction(()=>window.__saved?.history?.[0]?.completed===true);
+ assert.equal(await page.evaluate(()=>window.__writes.length),2);assert.equal(await page.evaluate(()=>window.__saved.active.rows.every(r=>r.state==='created')),true);
  assert.equal(await page.evaluate(()=>window.__writes.every(w=>w.input.status==='DRAFT')),true);
  await link('Migration');await heading('https://source.example.com');
  assert.equal(page.url(),detailUrl);

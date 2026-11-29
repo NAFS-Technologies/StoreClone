@@ -5,11 +5,15 @@
   "scripts": {
     "build": "shopify app build",
     "dev": "shopify app dev",
-    "deploy": "shopify app deploy"
+    "deploy": "shopify app deploy",
+    "check:bundle": "node scripts/check-bundle.mjs"
   },
   "dependencies": {
+    "preact": "10.29.8"
+  },
+  "devDependencies": {
     "@shopify/cli": "5.1.0",
     "@shopify/ui-extensions": "2026.10.0",
-    "preact": "10.29.8"
+    "esbuild": "0.28.1"
   }
 }

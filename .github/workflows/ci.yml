@@ -22,14 +22,30 @@ jobs:
         run: |
           for file in src/*.mjs public/*.js test/*.mjs scripts/*.mjs; do node --check "$file"; done
           npm test
-      - name: Compile Shopify-hosted App Home and enforce bundle limit
-        working-directory: shopify-hosted
-        run: |
-          npm ci --ignore-scripts
-          node ../scripts/check-hosted-build.mjs
       - name: Install Chromium for merchant UI tests
         run: npx playwright install --with-deps chromium
       - name: Test merchant workflow in Chromium
-        run: |
-          npm run test:ui
-          node scripts/test-hosted-ui.mjs
+        run: npm run test:ui
+      - name: Install hosted extension build dependencies
+        run: npm ci --prefix shopify-hosted
+      - name: Test Shopify-hosted App Home in Chromium (mock APIs)
+        run: node scripts/test-hosted-ui.mjs
+
+  hosted:
+    name: Shopify-hosted App Home bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: shopify-hosted
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - run: npm ci
+      - name: Runtime dependency security gate
+        run: npm audit --omit=dev --audit-level=moderate
+      - name: Build-tool advisory report (high/critical gate)
+        run: npm audit --audit-level=high
+      - run: npm run check:bundle

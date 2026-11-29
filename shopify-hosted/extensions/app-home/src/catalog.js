@@ -223,13 +223,15 @@ export async function prepareImport(source, percentage, destination, fetchPage =
   const selected = new Map();
   const productHandles = new Set(allProducts.map(product => product.handle));
   const products = selectProducts(allProducts, percentage).map(product => {
-    const row = {handle: product.handle, title: product.title};
+    const row = {handle: product.handle, title: product.title,sourceId:String(product.id??product.handle)};
     try {
       if (!target.products.has(row.handle)) row.handle = destinationHandle(product, 'product', productHandles);
-      const existingId = target.products.get(row.handle);
+      const identity=JSON.stringify([origin,row.sourceId]),mapped=target.productMappings?.get(identity);
+      if(target.productMappings?.has(identity)&&!mapped)throw Error('Multiple destination products share this migration identity');
+      const existingId = mapped?.id||target.products.get(row.handle);
       if (existingId) {
         selected.set(product.handle, row.handle);
-        return {...row, existingId};
+        return {...row, existingId,...(mapped?{destinationHandle:mapped.handle}:{})};
       }
       const input = toProduct(product, origin, row.handle);
       const omitted = (product.images?.length ?? 0) - (input.files?.length ?? 0);
@@ -247,18 +249,20 @@ export async function prepareImport(source, percentage, destination, fetchPage =
   // Fetch a bounded batch so large catalogs leave room for Shopify storefront rate limits.
   for (let offset = 0; offset < candidates.length; offset += 4) {
     const batch = await Promise.all(candidates.slice(offset, offset + 4).map(async collection => {
-      const row = {handle: collection.handle, title: collection.title};
+      const row = {handle: collection.handle, title: collection.title,sourceId:String(collection.id??collection.handle)};
       try {
         if (!target.collections.has(row.handle)) row.handle = destinationHandle(collection, 'collection', collectionHandles);
-        const existingId = target.collections.get(row.handle);
-        if (existingId) return {...row, existingId};
+        const identity=JSON.stringify([origin,row.sourceId]),mapped=target.collectionMappings?.get(identity);
+        if(target.collectionMappings?.has(identity)&&!mapped)throw Error('Multiple destination collections share this migration identity');
+        const existingId = mapped?.id||target.collections.get(row.handle);
+        if (existingId) return {...row, existingId,...(mapped?{destinationHandle:mapped.handle}:{})};
         const members = collectionPath ? allProducts : await publicPages(origin, `/collections/${encodeURIComponent(collection.handle)}/products.json`, 'products', request);
         const handles = members.map(product => selected.get(product.handle)).filter(Boolean);
         if (percentage < 100 && !handles.length) return null;
         if (handles.length > PAGE_SIZE * 10) return {...row, issue: 'More than 2,500 selected members. Preview a smaller sample.'};
         const src = imageUrl(collection.image, origin);
         return {...row, handles, input: {
-          ...row,
+          handle:row.handle,title:row.title,
           descriptionHtml: descriptionHtml(collection.body_html),
           ...(src ? {image: {src, altText: collection.image.alt ?? collection.image.altText ?? ''}} : {}),
         }};
@@ -268,5 +272,5 @@ export async function prepareImport(source, percentage, destination, fetchPage =
     }));
     collections.push(...batch.filter(Boolean));
   }
-  return {origin, target, products, collections, warnings, sourceProductCount: allProducts.length};
+  return {platform:'shopify',origin, target, products, collections, warnings, sourceProductCount: allProducts.length};
 }
