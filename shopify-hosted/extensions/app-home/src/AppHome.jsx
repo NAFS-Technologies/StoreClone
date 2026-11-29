@@ -175,7 +175,7 @@ function StoreClone(){
   else if(!identity)page=<s-page heading="Migrations"><s-section><s-spinner accessibilityLabel="Loading migrations"/></s-section></s-page>;
   else if(route.page==='index')page=<Migrations {...context}/>;
   else if(route.page==='catalogs')page=<SourceCatalogs {...context}/>;
-  else if(route.page==='additional')page=<AdditionalMigration identity={identity} disabled={!!pending||!!stateError||!!busy}/>;
+  else if(route.page==='additional')page=<AdditionalMigration identity={identity} locations={locations} disabled={!!pending||!!stateError||!!busy}/>;
   else if(route.page==='settings')page=<Settings identity={identity} prefs={prefs} save={savePrefs} {...safety} busy={busy} error={error}/>;
   else if(route.page==='new')page=<SourceForm {...{go,platform,source,secret,setKey,setSecret,error}} consumerKey={key} choosePlatform={choosePlatform} setSource={sourceChanged} next={nextSource} restoring={restoring} {...presetProps}/>;
   else if(route.page==='options'&&(!source||platform==='woocommerce'&&(!key||!secret)&&busy!=='scan'))page=<SourceForm {...{go,platform,source,secret,setKey,setSecret,error}} consumerKey={key} choosePlatform={choosePlatform} setSource={sourceChanged} next={nextSource} restoring={restoring} {...presetProps}/>;
