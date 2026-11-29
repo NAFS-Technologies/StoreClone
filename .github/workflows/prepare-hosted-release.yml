@@ -47,5 +47,5 @@ jobs:
             *) echo "Unsupported app configuration"; exit 1 ;;
           esac
           npm run build -- --no-input "${flags[@]}"
-          npm run deploy -- --no-input --allow-updates --no-release --source-control-url "$COMMIT_URL" "${flags[@]}"
+          npm run deploy -- --no-input --no-release --source-control-url "$COMMIT_URL" "${flags[@]}"
           echo "Prepared an unreleased version. Inspect Shopify Dev Dashboard and complete the smoke tests before releasing."
