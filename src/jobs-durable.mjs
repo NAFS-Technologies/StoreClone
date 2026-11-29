@@ -57,5 +57,5 @@ export function assertQuota(db,shop,now=Date.now(),daily=50){
 }
 export function retention(db,now=Date.now()){
   db.prepare("DELETE FROM codes WHERE expires<?").run(now);
-  db.prepare("DELETE FROM jobs WHERE kind IN ('scan','preview','scheduled_preview') AND status NOT IN "+ACTIVE+" AND updated<? AND id NOT IN (SELECT COALESCE(json_extract(data,'$.scanId'),'') FROM jobs UNION SELECT COALESCE(json_extract(data,'$.previewId'),'') FROM jobs)").run(now-30*86400000);
+  db.prepare("DELETE FROM jobs WHERE kind IN ('scan','preview','scheduled_preview') AND status NOT IN "+ACTIVE+" AND updated<? AND id NOT IN (SELECT scan_id FROM import_drafts) AND id NOT IN (SELECT COALESCE(json_extract(data,'$.scanId'),'') FROM jobs UNION SELECT COALESCE(json_extract(data,'$.previewId'),'') FROM jobs)").run(now-30*86400000);
 }

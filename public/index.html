@@ -14,6 +14,9 @@
 <s-app-nav>
   <s-link href="/" rel="home">Home</s-link>
   <s-link href="/imports">Imports</s-link>
+  <s-link href="/catalogs">Source catalogs</s-link>
+  <s-link href="/media">Media library</s-link>
+  <s-link href="/connections">Connected stores</s-link>
   <s-link href="/history">Import history</s-link>
   <s-link href="/schedules">Schedules</s-link>
   <s-link href="/settings">Settings</s-link>
@@ -44,7 +47,7 @@
         </s-box>
       </s-stack>
     </s-section>
-    <s-section heading="Recent activity">
+    <s-section heading="Setup guide"><s-stack gap="small"><s-progress id="setup-progress" value="0" max="4" accessibilityLabel="Setup progress"></s-progress><s-text id="setup-caption" color="subdued"></s-text><div id="setup-steps" class="section-stack"></div></s-stack></s-section><s-section heading="Recent activity">
       <s-button slot="secondary-actions" data-route="/history">View all</s-button>
       <div id="home-activity"><s-spinner accessibilityLabel="Loading activity"></s-spinner></div>
     </s-section>
@@ -92,15 +95,17 @@
     <s-stack direction="inline" justifyContent="end"><s-button variant="primary" id="scan-submit-bottom">Scan source</s-button></s-stack>
   </s-page>
 
-  <s-page id="selection-panel" heading="Select data" inlineSize="large" hidden>
-    <s-link slot="breadcrumb-actions" href="/imports" id="selection-back">New import</s-link>
+  <s-page id="selection-panel" heading="Source catalog" inlineSize="large" hidden>
+    <s-link slot="breadcrumb-actions" href="/catalogs" id="selection-back">Source catalogs</s-link>
+    <s-button id="save-draft-selection" slot="secondary-actions">Save draft</s-button>
     <s-button slot="primary-action" variant="primary" id="selection-next">Configure import</s-button>
     <s-section>
       <s-stack direction="inline" justifyContent="space-between" alignItems="center"><s-text color="subdued">Step 2 of 4 · Selection</s-text><s-text id="scan-source" color="subdued"></s-text></s-stack>
       <div id="stats" class="metric-grid"></div>
     </s-section>
     <s-banner id="scan-warnings" tone="info" hidden><s-paragraph id="scan-warning-text"></s-paragraph><s-button id="scan-warning-open" slot="secondary-actions">View scan notes</s-button></s-banner>
-    <s-section heading="Products" padding="none">
+    <s-section><s-stack direction="inline" alignItems="center" gap="small" id="catalog-tabs" accessibilityLabel="Catalog resource views"></s-stack></s-section>
+    <s-section id="products-section" heading="Products" padding="none">
       <s-text id="product-count" slot="accessory" color="subdued"></s-text>
       <s-table id="product-table" paginate>
         <s-box slot="filters" padding="base">
@@ -119,12 +124,15 @@
       <s-box id="product-empty" padding="large" hidden><s-paragraph color="subdued">No products match your filters.</s-paragraph></s-box>
     </s-section>
     <div id="resource-sections" class="section-stack"></div>
+    <s-section id="group-section" padding="none" heading="Brands" hidden><s-table id="group-table" paginate><s-box slot="filters" padding="base"><s-search-field id="group-search" label="Search groups" placeholder="Search by name"></s-search-field></s-box><s-table-header-row><s-table-header listSlot="primary">Name</s-table-header><s-table-header format="numeric" listSlot="secondary">Products</s-table-header><s-table-header>Actions</s-table-header></s-table-header-row><s-table-body id="group-rows"></s-table-body></s-table><s-box id="group-empty" padding="large" hidden><s-paragraph>No matching groups.</s-paragraph></s-box></s-section>
+    <s-section id="media-grid-section" heading="Media library" hidden><s-stack direction="inline" justifyContent="space-between" alignItems="center"><s-text id="media-grid-count"></s-text><s-button id="media-list-view">List view</s-button></s-stack><div id="media-grid" class="media-grid"></div><s-stack direction="inline" justifyContent="space-between"><s-button id="media-prev">Previous</s-button><s-text id="media-page"></s-text><s-button id="media-next">Next</s-button></s-stack></s-section>
+    <s-banner id="draft-notice" tone="info" hidden></s-banner>
     <s-stack direction="inline" justifyContent="space-between" alignItems="center"><s-button id="selection-source">Back</s-button><s-button id="selection-next-bottom" variant="primary">Configure import</s-button></s-stack>
   </s-page>
 
   <s-page id="config-panel" heading="Configure import" hidden>
     <s-link slot="breadcrumb-actions" href="/imports" id="config-back">Select data</s-link>
-    <s-button slot="primary-action" variant="primary" id="build-preview">Review import</s-button>
+    <s-button slot="primary-action" variant="primary" id="build-preview">Review import</s-button><s-button slot="secondary-actions" id="save-draft-config">Save draft</s-button><s-button slot="secondary-actions" id="discard-draft-config">Discard changes</s-button>
     <s-section heading="Import behavior">
       <s-text color="subdued">Step 3 of 4 · Configuration</s-text>
       <s-select id="mode" label="When a matching product already exists" value="skip">
@@ -173,6 +181,7 @@
       <s-paragraph id="preview-summary"></s-paragraph>
     </s-section>
     <s-banner id="preview-warning" tone="warning" hidden><s-paragraph id="preview-warning-text"></s-paragraph><s-button id="preview-warning-open" slot="secondary-actions">Review conflicts and notes</s-button></s-banner>
+    <s-section id="conflict-section" heading="Conflicts to resolve" padding="none" hidden><s-box padding="base"><s-stack direction="inline" alignItems="center" justifyContent="space-between"><s-text color="subdued" id="conflict-count"></s-text><s-button id="exclude-conflicts" tone="critical">Exclude product conflicts</s-button></s-stack></s-box><s-table id="conflict-table" paginate><s-table-header-row><s-table-header listSlot="primary">Record</s-table-header><s-table-header listSlot="secondary">Reason</s-table-header><s-table-header>Action</s-table-header></s-table-header-row><s-table-body id="conflict-rows"></s-table-body></s-table></s-section>
     <s-section heading="Proposed changes" padding="none">
       <s-table id="preview-table" paginate>
         <s-table-header-row><s-table-header listSlot="primary">Record</s-table-header><s-table-header listSlot="inline">Action</s-table-header><s-table-header listSlot="secondary">Changes</s-table-header><s-table-header>Details</s-table-header></s-table-header-row>
@@ -192,7 +201,7 @@
       <s-stack gap="base">
         <s-stack direction="inline" gap="base" alignItems="center"><s-spinner accessibilityLabel="Processing job"></s-spinner><s-heading id="wait-title">Processing</s-heading></s-stack>
         <s-badge id="wait-status">Queued</s-badge>
-        <s-paragraph id="wait-detail"></s-paragraph>
+        <s-paragraph id="wait-detail"></s-paragraph><s-box id="progress-box" hidden><s-progress id="job-progress" value="0" max="100" accessibilityLabel="Import progress"></s-progress><div id="job-metrics" class="metric-grid"></div><s-divider></s-divider><s-heading>Recent records</s-heading><div id="job-recent" class="section-stack"></div></s-box>
         <s-paragraph>Processing continues on the server if you leave this page. Open Import history to check its status.</s-paragraph>
         <s-stack direction="inline" gap="small"><s-button id="cancel" tone="critical">Stop job safely</s-button><s-button data-route="/history">View import history</s-button></s-stack>
       </s-stack>
@@ -240,6 +249,9 @@
     </s-section>
   </s-page>
 
+  <s-page id="catalogs-panel" heading="Source catalogs" inlineSize="large" hidden><s-button slot="primary-action" variant="primary" data-route="/imports">Scan source</s-button><s-section heading="Saved source scans and drafts" padding="none"><s-box padding="base"><s-paragraph>Return to a previously scanned catalog and resume your saved import configuration. Scans are snapshots; scan again for the latest source data.</s-paragraph></s-box><s-table><s-table-header-row><s-table-header listSlot="primary">Source</s-table-header><s-table-header listSlot="inline">Draft</s-table-header><s-table-header listSlot="secondary">Scanned</s-table-header><s-table-header>Actions</s-table-header></s-table-header-row><s-table-body id="catalog-rows"></s-table-body></s-table><s-box id="catalog-empty" padding="large" hidden><s-stack gap="base" alignItems="center"><s-heading>No source catalogs</s-heading><s-paragraph>Scan a store to discover products and create a draft.</s-paragraph><s-button data-route="/imports" variant="primary">Scan a store</s-button></s-stack></s-box></s-section></s-page>
+  <s-page id="media-panel" heading="Media library" inlineSize="large" hidden><s-button slot="primary-action" variant="primary" data-route="/imports">Discover media</s-button><s-section heading="Source catalogs"><s-paragraph>Choose a catalog to browse its discovered banner and homepage images. Images are not uploaded until an import is confirmed.</s-paragraph><div id="media-catalogs" class="section-stack"></div></s-section></s-page>
+  <s-page id="resource-panel" heading="Resource details" hidden><s-link slot="breadcrumb-actions" href="/catalogs" id="resource-back">Source catalog</s-link><s-button id="resource-select" slot="primary-action" variant="primary">Include in import</s-button><div id="resource-details" class="section-stack"></div><s-stack direction="inline" alignItems="center" justifyContent="space-between"><s-button id="resource-prev">Previous</s-button><s-text id="resource-page"></s-text><s-button id="resource-next">Next</s-button></s-stack></s-page>
   <s-page id="settings-panel" heading="Settings" hidden>
     <s-section heading="Connected stores">
       <s-paragraph>Authorize catalog access between stores with one-time, destination-specific pairing codes.</s-paragraph>
@@ -257,6 +269,8 @@
     <s-section heading="Data and safety" slot="aside"><s-paragraph>StoreClone uses explicit source authorization, draft-first imports and verified changes. New records and media cannot be deleted through rollback.</s-paragraph></s-section>
   </s-page>
 </main>
+<ui-save-bar id="draft-save-bar"><button id="native-save" variant="primary">Save</button><button id="native-discard">Discard</button></ui-save-bar>
+<s-modal id="override-modal" heading="Resolve product" size="large"><s-paragraph id="override-description"></s-paragraph><s-select id="override-mode" label="Import action"><s-option value="inherit">Use global rule</s-option><s-option value="merge">Merge selected fields</s-option><s-option value="overwrite">Replace selected fields</s-option><s-option value="skip">Keep matching destination product</s-option><s-option value="duplicate">Create separate draft copy</s-option><s-option value="exclude">Exclude this product</s-option></s-select><s-select id="override-target" label="Destination product"></s-select><s-button id="pick-product">Choose destination product in Shopify</s-button><s-divider></s-divider><s-heading>Fields to import</s-heading><s-paragraph>Individual choices can only narrow global field permissions. A new preview is required after changing a rule.</s-paragraph><div id="override-fields" class="form-grid two"></div><s-divider></s-divider><s-heading>Variant fields</s-heading><div id="override-variants" class="form-grid two"></div><s-banner id="override-error" tone="critical" hidden></s-banner><s-button slot="secondary-actions" commandFor="override-modal" command="--hide">Cancel</s-button><s-button id="save-override" slot="primary-action" variant="primary">Save and review again</s-button></s-modal>
 <s-modal id="confirm-dialog" heading="Confirm action">
   <s-paragraph id="confirm-text"></s-paragraph>
   <s-button id="dismiss" slot="secondary-actions" variant="secondary" commandFor="confirm-dialog" command="--hide">Cancel</s-button>
