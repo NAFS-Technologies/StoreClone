@@ -43,7 +43,7 @@ async function renderScan(){
   $('prev').disabled=page===1;$('next').disabled=page*50>=scan.totalFiltered;
   table('products',scan.products.map(p=>{const input=element('input');input.type='checkbox';input.checked=selectedAll?!excluded.has(p.id):selected.has(p.id);input.disabled=p.incomplete;input.setAttribute('aria-label','Select '+p.title);
     input.onchange=()=>{if(selectedAll){if(input.checked)excluded.delete(p.id);else excluded.add(p.id)}else{if(input.checked)selected.add(p.id);else selected.delete(p.id)};selectionCount()};
-    const title=element('div',p.title);title.append(element('small',p.handle+(p.incomplete?' · incomplete':'')));return [input,title,p.vendor,p.productType,p.variants,p.images]}));
+    const title=element('div',p.title);title.append(element('small',p.handle+(p.incomplete?' · '+(p.incompleteReason||'incomplete'):p.inventoryUnsupported?' · '+p.inventoryUnsupported:'')));return [input,title,p.vendor,p.productType,p.variants,p.images]}));
   selectionCount();
 }
 function selectionCount(){$('selection-count').textContent=selectedAll?(scan.counts.products-excluded.size)+' selected (all minus exclusions)':selected.size+' selected'}
@@ -51,15 +51,22 @@ async function startSelection(job){
   requireComplete(job);scanId=job.id;selectedAll=true;selected.clear();excluded.clear();page=1;$('search').value='';show('selection-panel',2);
   await renderScan();chooseList('collections',scan.collections,'all-collections');chooseList('assets',scan.assets,'all-assets',true);chooseList('menus',scan.menus||[],'all-menus');
   $('source-locations').textContent=JSON.stringify(scan.locations,null,2);
+  const woo=scan.platform==='woocommerce';
+  $('source-currency').textContent='Source: '+scan.source+' · Currency: '+(scan.currency||'Not available');
+  $('woo-stock').hidden=!woo;$('woo-demo-option').hidden=!woo;$('woo-demo').checked=false;
+  $('woo-location').replaceChildren(new Option('Select a location',''),...me.locations.map(l=>new Option(l.name,l.id)));
+  for(const k of ['cost','metafields']){$('f-'+k).disabled=woo;if(woo)$('f-'+k).checked=false}
+  $('rights').checked=false;$('currency').checked=false;
   notice(scan.warnings.slice(0,4).join(' '));
 }
 function selectedList(target){return [...$(target).querySelectorAll('input:checked')].map(c=>c.dataset.record)}
 function rules(){
-  const output={fields:Object.keys(fieldNames).filter(k=>$('f-'+k).checked),mode:$('mode').value,pricePct:Number($('price').value),fxRate:Number($('fx').value),variantFields:Object.keys(variantNames).filter(k=>$('vf-'+k).checked),automatedCollections:$('automated-collections').checked,skuPrefix:$('sku').value,title:$('title-field').checked,rights:$('rights').checked,currencyConfirmed:$('currency').checked,products:selectedAll?'all':[...selected],excludedProducts:[...excluded],collections:selectedList('collections'),assets:selectedList('assets'),menus:selectedList('menus'),imageMode:$('image-mode').value};
+  const output={fields:Object.keys(fieldNames).filter(k=>$('f-'+k).checked&&!$('f-'+k).disabled),mode:$('mode').value,pricePct:Number($('price').value),fxRate:Number($('fx').value),variantFields:Object.keys(variantNames).filter(k=>$('vf-'+k).checked),automatedCollections:$('automated-collections').checked,skuPrefix:$('sku').value,title:$('title-field').checked,rights:$('rights').checked,currencyConfirmed:$('currency').checked,products:selectedAll?'all':[...selected],excludedProducts:[...excluded],collections:selectedList('collections'),assets:selectedList('assets'),menus:selectedList('menus'),imageMode:$('image-mode').value};
   for(const k of maps)output[k]=JSON.parse($('map-'+k).value||'{}');
+  if(scan?.platform==='woocommerce'&&output.fields.includes('inventory')&&scan.locations.length){if(!$('woo-location').value)throw Error('Select a destination location for WooCommerce inventory');output.locationMap={'woo:stock':$('woo-location').value}}
   return output;
 }
-async function renderPreview(job){requireComplete(job);previewId=job.id;previewPage=job.page||1;$('preview-page').textContent='Page '+previewPage+' of '+Math.max(1,Math.ceil((job.totalOperations||0)/100));$('preview-prev').disabled=previewPage<=1;$('preview-next').disabled=previewPage*100>=job.totalOperations;$('schedule-create').hidden=!job.sourceShop;show('preview-panel',3);stats('preview-counts',job.counts);
+async function renderPreview(job){requireComplete(job);previewId=job.id;$('preview-heading').textContent=job.demo?'Review demo migration':'Review the proposed changes';previewPage=job.page||1;$('preview-page').textContent='Page '+previewPage+' of '+Math.max(1,Math.ceil((job.totalOperations||0)/100));$('preview-prev').disabled=previewPage<=1;$('preview-next').disabled=previewPage*100>=job.totalOperations;$('schedule-create').hidden=!job.sourceShop;show('preview-panel',3);stats('preview-counts',job.counts);
   $('warnings').replaceChildren(...[...job.conflicts.map(x=>x.title+': '+x.reason),...job.warnings].slice(0,100).map(x=>element('p',x,'warning')));
   table('operations',job.operations.map(o=>[o.kind+' · '+o.action,o.title,[...o.fields,o.variantUpdates?o.variantUpdates+' variant updates':'',o.members?o.members+' memberships':'',o.metafields?o.metafields+' metafields':'',o.appendImages?o.appendImages+' images to append':'',o.changes?'Before / after: '+JSON.stringify(o.changes):''].filter(Boolean).join(', ')]));
   notice('Destination: '+me.shop+' · Currency: '+job.destinationCurrency+' · '+job.conflicts.length+' conflicts excluded. Review the fields and counts before confirming.');
@@ -75,10 +82,28 @@ function renderResult(job){
 for(const [k,v] of Object.entries(fieldNames))$('fields').append(checkbox('f-'+k,v,!['inventory','cost','metafields'].includes(k)));
 for(const [k,v] of Object.entries(variantNames))$('variant-fields').append(checkbox('vf-'+k,v,k!=='shipping'));
 for(const k of maps){const l=element('label',k.replace('Map',' mapping'));l.htmlFor='map-'+k;const t=element('textarea');t.id='map-'+k;t.value='{}';$('mappings').append(l,t)}
-form('scan-form',async()=>{const r=await request('scan',{url:$('source').value,sourceShop:$('source-shop').value||undefined,media:$('media').checked,metafields:$('scan-metafields').checked});await poll(r.id,1,startSelection)});
+function updateSourcePlatform(){
+  const woo=$('source-platform').value==='woocommerce';
+  $('woo-connection').hidden=!woo;$('shopify-source-options').hidden=woo;$('shopify-pairing').hidden=woo;
+  $('source-label').textContent=woo?'WooCommerce store URL':'Public Shopify URL';
+  $('source').placeholder=woo?'https://yourstore.com':'https://example.myshopify.com';
+  $('woo-key').required=woo;$('woo-secret').required=woo;$('source').required=woo;
+  $('scan-submit').textContent=woo?'Connect and scan':'Scan store';
+  if(!woo){$('woo-key').value='';$('woo-secret').value=''}
+}
+$('source-platform').addEventListener('change',updateSourcePlatform);
+updateSourcePlatform();
+form('scan-form',async()=>{
+  const woo=$('source-platform').value==='woocommerce';
+  let r;
+  try{
+    r=await request('scan',woo?{platform:'woocommerce',url:$('source').value,consumerKey:$('woo-key').value,consumerSecret:$('woo-secret').value,media:$('media').checked}:{url:$('source').value,sourceShop:$('source-shop').value||undefined,media:$('media').checked,metafields:$('scan-metafields').checked});
+  }finally{if(woo){$('woo-key').value='';$('woo-secret').value=''}}
+  await poll(r.id,1,startSelection);
+});
 form('rules-form',async()=>{
   const config=rules();
-  const r=await request('preview',{scanId,rules:config});await poll(r.id,3,renderPreview);
+  const r=await request('preview',{scanId,rules:config,demo:scan?.platform==='woocommerce'&&$('woo-demo').checked});await poll(r.id,3,renderPreview);
 });
 action('select-all',async()=>{selectedAll=true;excluded.clear();selected.clear();await renderScan()});
 action('clear',async()=>{selectedAll=false;selected.clear();excluded.clear();await renderScan()});

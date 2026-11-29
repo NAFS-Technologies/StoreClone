@@ -41,7 +41,8 @@ export function createPlan(scan,raw,destination,mappings={}){
   }
   const reserved=new Set(byHandle.keys()),matched=new Set(),eligible=new Set();
   for(const p of scan.products.filter(p=>has(rules.products,p.id)&&!rules.excludedProducts.includes(p.id))){
-    if(p.incomplete){conflicts.push({title:p.title,reason:'Source data incomplete'});continue}
+    if(p.incomplete){conflicts.push({title:p.title,reason:p.incompleteReason||'Source data incomplete'});continue}
+    if(rules.fields.includes('inventory')&&p.inventoryUnsupported){conflicts.push({title:p.title,reason:p.inventoryUnsupported});continue}
     const mapped=Object.hasOwn(mappings,p.id)?existingById.get(mappings[p.id]):undefined;
     const candidates=new Set();
     for(const v of p.variants||[])for(const [index,key] of [[bySku,v.sku],[byBarcode,v.barcode]])if(key)for(const id of index.get(key)||[])candidates.add(id);

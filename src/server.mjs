@@ -4,10 +4,11 @@ import {randomBytes,createHash,createHmac} from 'node:crypto';
 import {openDb,jobs,purgeShop} from './db.mjs';
 import {workerLease,ledger,createSchedule,scheduleNext,assertQuota,retention} from './jobs-durable.mjs';
 import {incrementalPlan} from './sync.mjs';
-import {verifySession,shopDomain,equal,publicUrl} from './security.mjs';
+import {verifySession,shopDomain,equal,publicUrl,seal,unseal} from './security.mjs';
 import {shopify} from './shopify.mjs';
 import {discoverPublic,discoverAdmin} from './discovery.mjs';
 import {createPlan} from './planner.mjs';
+import {wooConnection,discoverWoo,wooDemoRules} from './woocommerce.mjs';
 import {stagedImage} from './media.mjs';
 import {destinationCatalog,executePlan,executeRollback} from './execute.mjs';
 
@@ -41,7 +42,14 @@ async function worker(){
     try{
       authorize(job);
       if(job.kind==='scan'){
-        const scan=job.data.sourceShop?await discoverAdmin(api,job.data.sourceShop,{metafields:job.data.metafields,media:job.data.media}):await discoverPublic(job.data.url,{media:job.data.media});
+        let scan;
+        if(job.data.platform==='woocommerce'){
+          const saved=db.prepare('SELECT sealed,expires FROM woo_scan_credentials WHERE job_id=?').get(job.id);
+          db.prepare('DELETE FROM woo_scan_credentials WHERE job_id=?').run(job.id);
+          if(!saved||saved.expires<=Date.now())throw Error('WooCommerce credentials expired; reconnect and scan again');
+          const connection=unseal(saved.sealed,encryptionKey);
+          scan=await discoverWoo(connection,{media:job.data.media,authorize:()=>authorize(job)});
+        }else scan=job.data.sourceShop?await discoverAdmin(api,job.data.sourceShop,{metafields:job.data.metafields,media:job.data.media}):await discoverPublic(job.data.url,{media:job.data.media});
         authorize(job);store.set(job,'complete',scan);
       }else if(job.kind==='preview'||job.kind==='scheduled_preview'){
         const scheduled=job.kind==='scheduled_preview';
@@ -93,11 +101,11 @@ function summarize(job,url){
   if(job.kind==='scan'&&job.status==='complete'){
     const r=job.result,query=(url.searchParams.get('q')||'').toLowerCase(),page=Math.max(1,Number(url.searchParams.get('page'))||1);
     const products=r.products.filter(p=>[p.title,p.handle,p.vendor,p.productType].some(v=>String(v||'').toLowerCase().includes(query)));
-    return {...common,source:r.source,currency:r.currency,warnings:r.warnings,counts:{products:r.products.length,variants:r.products.reduce((a,p)=>a+p.variants.length,0),images:r.products.reduce((a,p)=>a+p.images.length,0),collections:r.collections.length,brands:new Set(r.products.map(p=>p.vendor).filter(Boolean)).size,types:new Set(r.products.map(p=>p.productType).filter(Boolean)).size,assets:r.assets.length,menus:(r.menus||[]).length},products:products.slice((page-1)*50,page*50).map(p=>({id:p.id,title:p.title,handle:p.handle,vendor:p.vendor,productType:p.productType,variants:p.variants.length,images:p.images.length,incomplete:p.incomplete})),totalFiltered:products.length,page,collections:r.collections.map(c=>({id:c.id,title:c.title,handle:c.handle,members:c.members.length})),assets:r.assets,menus:(r.menus||[]).map(m=>({id:m.id,title:m.title,handle:m.handle,items:m.items})),locations:[...new Map(r.products.flatMap(p=>p.variants.flatMap(v=>(v.inventory||[]).map(l=>[l.location,{id:l.location,name:l.name}])))).values()]};
+    return {...common,source:r.source,platform:r.platform||'shopify',currency:r.currency,warnings:r.warnings,counts:{products:r.products.length,variants:r.products.reduce((a,p)=>a+p.variants.length,0),images:r.products.reduce((a,p)=>a+p.images.length,0),collections:r.collections.length,brands:new Set(r.products.map(p=>p.vendor).filter(Boolean)).size,types:new Set(r.products.map(p=>p.productType).filter(Boolean)).size,assets:r.assets.length,menus:(r.menus||[]).length},products:products.slice((page-1)*50,page*50).map(p=>({id:p.id,title:p.title,handle:p.handle,vendor:p.vendor,productType:p.productType,variants:p.variants.length,images:p.images.length,incomplete:p.incomplete,incompleteReason:p.incompleteReason,inventoryUnsupported:p.inventoryUnsupported})),totalFiltered:products.length,page,collections:r.collections.map(c=>({id:c.id,title:c.title,handle:c.handle,members:c.members.length})),assets:r.assets,menus:(r.menus||[]).map(m=>({id:m.id,title:m.title,handle:m.handle,items:m.items})),locations:[...new Map(r.products.flatMap(p=>p.variants.flatMap(v=>(v.inventory||[]).map(l=>[l.location,{id:l.location,name:l.name}])))).values()]};
   }
   if(['preview','scheduled_preview'].includes(job.kind)&&job.status==='complete'){
     const r=job.result,page=Math.max(1,Number(url.searchParams.get('page'))||1);
-    return {...common,source:r.source,destinationCurrency:r.destinationCurrency,sourceShop:job.data.sourceShop,page,totalOperations:r.operations.length,counts:r.operations.reduce((a,o)=>(a[o.kind+':'+o.action]=(a[o.kind+':'+o.action]||0)+1,a),{}),operations:r.operations.slice((page-1)*100,page*100).map(o=>({kind:o.kind,action:o.action,title:o.title,handle:o.handle,targetId:o.targetId,fields:Object.keys(o.input||{}),changes:o.before?{before:o.before.product,after:Object.fromEntries(Object.entries(o.input||{}).filter(([k])=>Object.hasOwn(o.before.product,k))),variants:o.variantUpdates,stock:o.quantityUpdates}:null,metafields:o.metafields?.length||0,variantUpdates:o.variantUpdates?.length||0,appendImages:o.appendImages?.length||0,members:o.memberIds?.length||0})),conflicts:r.conflicts,warnings:r.warnings};
+    return {...common,source:r.source,demo:job.data.demo===true,destinationCurrency:r.destinationCurrency,sourceShop:job.data.sourceShop,page,totalOperations:r.operations.length,counts:r.operations.reduce((a,o)=>(a[o.kind+':'+o.action]=(a[o.kind+':'+o.action]||0)+1,a),{}),operations:r.operations.slice((page-1)*100,page*100).map(o=>({kind:o.kind,action:o.action,title:o.title,handle:o.handle,targetId:o.targetId,fields:Object.keys(o.input||{}),changes:o.before?{before:o.before.product,after:Object.fromEntries(Object.entries(o.input||{}).filter(([k])=>Object.hasOwn(o.before.product,k))),variants:o.variantUpdates,stock:o.quantityUpdates}:null,metafields:o.metafields?.length||0,variantUpdates:o.variantUpdates?.length||0,appendImages:o.appendImages?.length||0,members:o.memberIds?.length||0})),conflicts:r.conflicts,warnings:r.warnings};
   }
   if(job.kind==='import'&&['running','stopping','interrupted','cancelled'].includes(job.status)){const completed=steps.count(job);return {...common,completed,result:job.status==='running'||job.status==='stopping'?null:job.result,resumable:['interrupted','cancelled'].includes(job.status)};}
   return {...common,result:job.result};
@@ -180,6 +188,14 @@ const server=createServer(async(req,res)=>{
     }
     if(url.pathname==='/api/scan'){
       let input;
+      if(data.platform==='woocommerce'){
+        const connection=wooConnection(data);
+        assertQuota(db,shop);
+        db.exec('BEGIN IMMEDIATE');
+        let id;
+        try{id=store.create(shop,'scan',{platform:'woocommerce',url:connection.url,media:data.media===true});db.prepare('INSERT INTO woo_scan_credentials VALUES(?,?,?)').run(id,seal(connection,encryptionKey),Date.now()+3600000);db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}
+        return send(res,202,{id});
+      }
       if(data.sourceShop){const sourceShop=shopDomain(data.sourceShop);if(!linked(shop,sourceShop))throw Error('Source shop has not authorized this destination');input={sourceShop,metafields:data.metafields===true,media:data.media===true}}
       else input={url:publicUrl(String(data.url||'')).href,media:data.media===true};
       assertQuota(db,shop);
@@ -191,7 +207,11 @@ const server=createServer(async(req,res)=>{
       if(scan?.kind!=='scan'||scan.status!=='complete')throw Error('Complete a scan first');
       if(data.rules?.fields?.includes('metafields')&&!scan.data.metafields)throw Error('Rescan an authorized source with portable metafields enabled');
       if(scan.data.sourceShop&&!linked(shop,scan.data.sourceShop))throw Error('Source authorization revoked');
-      return send(res,202,{id:store.create(shop,'preview',{scanId:scan.id,sourceShop:scan.data.sourceShop,rules:data.rules})});
+      const woo=scan.result.platform==='woocommerce';
+      if(woo&&data.rules?.fields?.some(f=>['cost','metafields'].includes(f)))throw Error('WooCommerce cost and plugin metadata are not supported in this migration');
+      const demo=woo&&data.demo===true;
+      const rules=demo?wooDemoRules(scan.result,data.rules||{}):data.rules;
+      return send(res,202,{id:store.create(shop,'preview',{scanId:scan.id,sourceShop:scan.data.sourceShop,rules,demo})});
     }
     if(url.pathname==='/api/import'){
       assertQuota(db,shop);
@@ -237,7 +257,7 @@ const server=createServer(async(req,res)=>{
       if(!row||!linked(shop,row.source))throw Error('Enable an authorized schedule first');
       db.prepare('UPDATE schedules SET next_at=? WHERE id=? AND shop=?').run(Date.now(),data.id,shop);scheduleNext(db,store);return send(res,200,{ok:true});
     }
-    if(url.pathname==='/api/cancel')return send(res,200,{cancelled:store.cancel(shop,data.id)});
+    if(url.pathname==='/api/cancel'){const cancelled=store.cancel(shop,data.id);if(cancelled)db.prepare('DELETE FROM woo_scan_credentials WHERE job_id=? AND job_id IN (SELECT id FROM jobs WHERE shop=?)').run(data.id,shop);return send(res,200,{cancelled});}
     return send(res,404,{error:'Not found'});
   }catch(e){return send(res,400,{error:String(e.message).slice(0,500)})}
 });

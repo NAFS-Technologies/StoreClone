@@ -40,13 +40,14 @@ export function publicUrl(value) {
   if(url.protocol!=='https:'||url.username||url.password||url.port||!url.hostname.includes('.')||url.hostname.endsWith('.')||ipaddr.isValid(url.hostname.replace(/^\[|\]$/g,''))) throw Error('Only public HTTPS hostnames are supported');
   return url;
 }
-export async function safeGet(value,{maxBytes=12_000_000,redirects=3,binary=false}={}) {
+export async function safeGet(value,{maxBytes=12_000_000,redirects=3,binary=false,authorization}={}) {
   const url=publicUrl(value);
+  if(authorization!==undefined&&(typeof authorization!=='string'||!/^Basic [A-Za-z0-9+/]+={0,2}$/.test(authorization)||redirects!==0))throw Error('Authenticated source requests must not follow redirects');
   const addresses=await lookup(url.hostname,{all:true,verbatim:true});
   if(!addresses.length||addresses.some(x=>!publicAddress(x.address))) throw Error('Source resolves to a non-public network');
   const chosen=addresses.find(x=>x.family===4)||addresses[0];
   const result=await new Promise((resolve,reject)=>{
-    const req=https.request(url,{method:'GET',agent:false,lookup:(_h,opts,cb)=>opts.all?cb(null,[chosen]):cb(null,chosen.address,chosen.family),headers:{'User-Agent':'StoreClone/0.1 catalog migration','Accept':binary?'image/jpeg,image/png,image/webp,image/gif':'application/json,text/html'}},res=>{
+    const req=https.request(url,{method:'GET',agent:false,lookup:(_h,opts,cb)=>opts.all?cb(null,[chosen]):cb(null,chosen.address,chosen.family),headers:{'User-Agent':'StoreClone/0.1 catalog migration','Accept':binary?'image/jpeg,image/png,image/webp,image/gif':'application/json,text/html',...(authorization?{Authorization:authorization}:{})}},res=>{
       const code=res.statusCode;
       if(code>=300&&code<400){res.resume();return resolve({code,location:res.headers.location});}
       if(code!==200){res.resume();return reject(Error('Source returned HTTP '+code));}
