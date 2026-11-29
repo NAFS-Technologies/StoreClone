@@ -106,7 +106,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
    else if(entity==='reviews')record.payload={...reviewExport(r,mappedProduct(mapping,conn.url,r.product_id).handle),...reviewExtras(r,conn.url,options)};
    else if(entity==='refund_archive'){if(!list(r.refunds).length){record.skip=true}else record.payload=refundExport(r)}
    else if(entity==='customer_merge'){
-    const p=normalizeCustomer(r,tag),id=await exactCustomer(query,p.input.email);
+    const p=normalizeCustomer(r,'scwoo-'+(await digest(JSON.stringify([conn.url,'customers',r.id]))).slice(0,48)),id=await exactCustomer(query,p.input.email);
     if(!id)record.issue='No existing customer with this exact email; run customer import first.';
     else record.payload=await previewCustomerMerge(p,id,query);
    }
@@ -195,7 +195,7 @@ export async function readHistoryLock(query=adminQuery){
  const {currentAppInstallation:a}=await query('query HistoryLock{currentAppInstallation{id metafield(namespace:"storeclone",key:"history_pending_v1"){value compareDigest}}}');
  const m=a.metafield;let pending=null,recent=[],cursor=null;
  if(!/^gid:\/\/shopify\/AppInstallation\/\d+$/.test(a?.id||'')||m&&typeof m.compareDigest!=='string')throw Error('Shopify checkpoint unavailable.');
- if(m){const v=JSON.parse(m.value);if(v.pending!==null&&(!/^[a-f0-9]{64}$/.test(v.pending?.token||'')||!Object.hasOwn(modules,v.pending?.entity)))throw Error('Migration lock is invalid.');pending=v.pending;recent=v.recent||[];cursor=v.cursor||null;if(cursor&&(!/^[a-f0-9]{64}$/.test(cursor.key)||!/^[a-f0-9]{64}$/.test(cursor.fingerprint)||typeof cursor.outcomes!=='string'||!/^[csr]{0,100}$/.test(cursor.outcomes)))throw Error('Stored record cursor invalid.');if(!Array.isArray(recent)||recent.length>500||recent.some(t=>! /^[a-f0-9]{64}$/.test(t)))throw Error('Migration history checkpoint is invalid.');}
+ if(m){const v=JSON.parse(m.value);if(v.pending!==null&&(!/^[a-f0-9]{64}$/.test(v.pending?.token||'')||!Object.hasOwn(access,v.pending?.entity)))throw Error('Migration lock is invalid.');pending=v.pending;recent=v.recent||[];cursor=v.cursor||null;if(cursor&&(!/^[a-f0-9]{64}$/.test(cursor.key)||!/^[a-f0-9]{64}$/.test(cursor.fingerprint)||typeof cursor.outcomes!=='string'||!/^[csr]{0,100}$/.test(cursor.outcomes)))throw Error('Stored record cursor invalid.');if(!Array.isArray(recent)||recent.length>500||recent.some(t=>! /^[a-f0-9]{64}$/.test(t)))throw Error('Migration history checkpoint is invalid.');}
  return {ownerId:a.id,compareDigest:m?.compareDigest??null,pending,recent,cursor};
 }
 async function writeLock(query,lock,pending,recent=lock.recent,cursor=lock.cursor){
@@ -207,6 +207,7 @@ export async function clearHistoryLock(query=adminQuery,confirmed=false){
  if(!confirmed)throw Error('Inspect the prior write in Shopify before clearing the checkpoint.');
  const lock=await readHistoryLock(query);if(lock.pending){if(Date.now()-(lock.pending.started||0)<15*60*1000)throw Error('A write may still be active. Reconcile it after closing all other sessions and after 15 minutes.');await writeLock(query,lock,null);}
 }
+// Preview only current run's own still-draft products; never delete records.
 async function action(plan,row,query){
  const {entity}=plan,p=row.payload;
  if(entity==='product_updates')return mappedProductAction(p,query);
@@ -232,7 +233,9 @@ async function action(plan,row,query){
   const matches=orders.nodes.filter(o=>o.tags.includes(tag));
   if(matches.length===1&&orders.nodes.length===1&&!orders.pageInfo.hasNextPage){if(plan.options?.modifiedAfter||plan.options?.auditExisting||p.cancellation||p.expectedRefund){const actual=await readOrderAudit(query,tag);if(actual.length!==1||!orderMatches(p,actual[0]))throw Error('Existing order differs from source; reconcile instead of rewriting financial history.');}return null;}
   if(orders.nodes.length||orders.pageInfo.hasNextPage)throw Error('Order duplicate lookup ambiguous.');
-  const customer=await exactCustomer(query,p.mail),order={...p.input,lineItems:await historicalLines(plan,p.lineItems,query)};
+  let customer=await exactCustomer(query,p.mail);
+  if(p.sourceCustomerId){const customerTag='scwoo-'+(await digest(JSON.stringify([plan.origin,'customers',p.sourceCustomerId]))).slice(0,48);const {customers}=await query('query HistoryMappedCustomer($q:String!){customers(first:3,query:$q){nodes{id tags} pageInfo{hasNextPage}}}',{q:'tag:'+quote(customerTag)});const matches=customers.nodes.filter(c=>c.tags.includes(customerTag));if(customers.pageInfo.hasNextPage||matches.length!==customers.nodes.length||matches.length>1||matches[0]&&customer&&matches[0].id!==customer)throw Error('Customer source mapping conflicts with order email.');customer=matches[0]?.id||customer;}
+  const order={...p.input,lineItems:await historicalLines(plan,p.lineItems,query)};
   if(p.sourceCustomerId&&!customer)throw Error('Registered customer not mapped by exact email. Migrate customers first.');
   if(customer)order.customer={toAssociate:{id:customer}};
   return async()=>{

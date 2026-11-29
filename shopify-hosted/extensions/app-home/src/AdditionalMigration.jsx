@@ -5,7 +5,7 @@ const value=e=>e.currentTarget.value,checked=e=>e.currentTarget.checked;
 export function AdditionalMigration({identity,locations=[],disabled=false}){
  const [source,setSource]=useState(''),[key,setKey]=useState(''),[secret,setSecret]=useState(''),[entity,setEntity]=useState('customers'),[page,setPage]=useState('1');
  const [blog,setBlog]=useState(''),[after,setAfter]=useState(''),[before,setBefore]=useState(''),[location,setLocation]=useState(''),[demo,setDemo]=useState(false),[terminalOrders,setTerminal]=useState(false),[reviewerIdentity,setReviewer]=useState(false);
- const [fields,setFields]=useState({title:true,descriptionHtml:true,vendor:true,productType:true,seo:true,prices:true,cost:true});
+ const [fields,setFields]=useState({title:true,descriptionHtml:true,vendor:true,productType:true,seo:true,prices:true,cost:true,addVariants:false,fillImages:false});
  const [authorized,setAuthorized]=useState(false),[confirmed,setConfirmed]=useState(false),[plan,setPlan]=useState(null),[results,setResults]=useState([]),[csv,setCsv]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[pending,setPending]=useState(null),[unlock,setUnlock]=useState(false),[excluded,setExcluded]=useState(new Set());
  const alive=useRef(true),stop=useRef(false),running=useRef(false);
  const exporting=isExport(entity),locked=busy||disabled,windowed=['orders','orders_audit','product_updates'].includes(entity);

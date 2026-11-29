@@ -1,131 +1,66 @@
-import {adminQuery} from './admin.js';
-import {readRunLedger,closeRunLedger,reportRows} from './run-ledger.js';
-import {exportCsv} from './history-normalize.js';
 import {useEffect,useRef,useState} from 'preact/hooks';
 import {connection} from './woo.js';
+import {adminQuery} from './admin.js';
+import {executeAdditional,scanAdditional,modules,readHistoryLock,clearHistoryLock,additionalCsv,exportOnly} from './additional.js';
+import {readRunLedger,closeRunLedger,reportRows} from './run-ledger.js';
+import {exportCsv} from './history-normalize.js';
 import {previewFullStore,executeFullStore,storeModules,initialModules} from './full-store.js';
-const value=e=>e.currentTarget.value,checked=e=>e.currentTarget.checked;
 const labels={pending:'Pending',running:'Running',complete:'Completed',review:'Requires review',interrupted:'Interrupted',paused:'Paused',demo_excluded:'Excluded from demo'};
-const fieldLabels={images:'Product and collection images',description:'Descriptions',vendor:'Brand/vendor',tags:'Tags',metadata:'SEO, cost, weight, dimensions and supported custom metadata'};
-function ModuleRow({row}){
- return <s-table-row><s-table-cell>{storeModules[row.entity]}</s-table-cell><s-table-cell>{row.total??'On scan'}</s-table-cell><s-table-cell>{row.state?labels[row.state]||row.state:row.blocked?'Blocked':row.export?'Export':'Ready to process'}</s-table-cell><s-table-cell>{row.state?<s-stack gap="small"><s-text>{row.processed} processed · {row.created} submitted · {row.skipped} skipped · {row.review} review</s-text>{row.verified>0&&<s-text>{row.verified} verified</s-text>}{row.exported>0&&<s-text>{row.exported} exported</s-text>}{row.auditMissing>0&&<s-text>{row.auditMissing} missing/unverified mappings</s-text>}</s-stack>:row.blocked?<s-text color="critical">{row.reason}</s-text>:row.eligible!=null?<s-text>{row.eligible} new · {row.existing} existing · {row.exceptions} source exceptions</s-text>:<s-text>Eligibility checked on processing</s-text>}</s-table-cell></s-table-row>
-}
+const defaults={source:'',key:'',secret:'',authorized:false,confirmed:false,selected:initialModules.filter(k=>k!=='posts'),fields:{images:true,description:true,vendor:true,tags:true,metadata:true,collections:true},stock:'',fx:'1',blogHandle:'',demo:false,terminalOrders:false,reviewerIdentity:false,bulk:false,modifiedAfter:'',modifiedBefore:'',resume:false,addVariants:false,fillImages:false,mergeCollections:false,closeConfirmed:false,entity:'customers',page:'1',updateFields:{title:true,descriptionHtml:true,vendor:true,productType:true,seo:true,prices:true,cost:true},unlock:false};
+const fieldLabels={images:'Product and collection images',description:'Descriptions',vendor:'Brand/vendor',tags:'Tags',metadata:'SEO, cost, weight, dimensions and custom metadata'};
 function ModuleTable({rows}){
- return <s-table><s-table-header-row><s-table-header>Data</s-table-header><s-table-header format="numeric">Source records</s-table-header><s-table-header>Status</s-table-header><s-table-header>Details</s-table-header></s-table-header-row><s-table-body>{rows.map(row=><ModuleRow key={row.entity} row={row}/>)}</s-table-body></s-table>
+ return <s-table><s-table-header-row>{['Data','Source records','Status','Details'].map(t=><s-table-header key={t}>{t}</s-table-header>)}</s-table-header-row><s-table-body>{rows.map(r=><s-table-row key={r.entity}><s-table-cell>{storeModules[r.entity]}</s-table-cell><s-table-cell>{r.total??'On scan'}</s-table-cell><s-table-cell>{labels[r.state]||(r.blocked?'Blocked':r.export?'Export':'Ready')}</s-table-cell><s-table-cell>{r.state?<s-stack gap="small"><s-text>{r.processed} processed · {r.created} submitted · {r.skipped} skipped · {r.review} review</s-text>{['verified','exported','auditMissing','omittedExceptions'].filter(k=>r[k]>0).map(k=><s-text key={k}>{r[k]} {k==='auditMissing'?'audit gaps':k==='omittedExceptions'?'unlisted exceptions':k}</s-text>)}</s-stack>:r.blocked?r.reason:r.eligible!=null?r.eligible+' new · '+r.existing+' existing · '+r.exceptions+' exceptions':'Eligibility checked on processing'}</s-table-cell></s-table-row>)}</s-table-body></s-table>
 }
-export function FullMigration({identity,locations=[],disabled=false}){
- const [step,setStep]=useState('connect'),[source,setSource]=useState(''),[key,setKey]=useState(''),[secret,setSecret]=useState('');
- const [authorized,setAuthorized]=useState(false),[confirmed,setConfirmed]=useState(false),[selected,setSelected]=useState(initialModules.filter(k=>k!=='posts'));
- const [bulk,setBulk]=useState(false);
- const [stock,setStock]=useState(''),[fx,setFx]=useState('1'),[blogHandle,setBlogHandle]=useState(''),[demo,setDemo]=useState(false),[terminalOrders,setTerminalOrders]=useState(false),[reviewerIdentity,setReviewerIdentity]=useState(false);
- const [modifiedAfter,setModifiedAfter]=useState(''),[modifiedBefore,setModifiedBefore]=useState(''),[resume,setResume]=useState(false),[ledger,setLedger]=useState(null),[closeConfirmed,setCloseConfirmed]=useState(false),[showReport,setShowReport]=useState(false);
- const [fields,setFields]=useState({images:true,description:true,vendor:true,tags:true,metadata:true,collections:true});
- const [busy,setBusy]=useState(''),[status,setStatus]=useState(''),[error,setError]=useState(''),[preview,setPreview]=useState(null),[report,setReport]=useState(null),[saved,setSaved]=useState(null),[exportPart,setExportPart]=useState(null),[storageError,setStorageError]=useState(false);
- const connRef=useRef(null),alive=useRef(true),stop=useRef(false),running=useRef(false),exportResolve=useRef(null);
- const storageKey='storeclone:full-store-report:v1:'+identity.myshopifyDomain;
- async function refreshLedger(){try{const l=await readRunLedger(adminQuery);if(alive.current){setLedger(l.value);if(l.value?.report)setSaved(l.value.report)}}catch{if(alive.current)setStorageError(true)}}
- useEffect(()=>{alive.current=true;void refreshLedger();return()=>{alive.current=false;stop.current=true;connRef.current=null;exportResolve.current?.(false);exportResolve.current=null}},[]);
- function reset(){
-  if(running.current)return;
-  connRef.current=null;setStep('connect');setKey('');setSecret('');setAuthorized(false);setConfirmed(false);setPreview(null);setReport(null);setExportPart(null);setError('');setStatus('');setResume(false);setShowReport(false);void refreshLedger();
- }
- function connect(){
-  try{
-   if(!authorized||disabled)return;
-   const input=source.trim();connRef.current=connection(/^https:\/\//i.test(input)?input:'https://'+input,key.trim(),secret.trim());
-   setKey('');setSecret('');setError('');setStep('configure');
-  }catch(e){setError(e.message)}
- }
- function toggle(entity,on){setSelected(prev=>on?[...new Set([...prev,entity])]:prev.filter(k=>k!==entity))}
- async function scan(){
-  if(running.current||disabled||!connRef.current||!selected.length)return;
-  running.current=true;stop.current=false;setBusy('scan');setError('');setPreview(null);setConfirmed(false);
-  try{
-   const p=await previewFullStore(connRef.current,{selected,stock,fx,blogHandle,demo,terminalOrders,reviewerIdentity,fields,modifiedAfter,modifiedBefore,bulk},{authorized:true,stop:()=>stop.current,progress:s=>{if(alive.current)setStatus(s)}});
-   if(!alive.current)return;
-   if(p.target.domain!==identity.myshopifyDomain)throw Error('Destination changed. Reopen StoreClone.');
-   setPreview(p);setStep('review');
-  }catch(e){if(alive.current)setError(e.message||'Source preview failed.')}
-  finally{running.current=false;if(alive.current){setBusy('');setStatus('')}}
- }
- function exportPage(part){
-  if(!alive.current||stop.current)return Promise.resolve(false);
-  setExportPart(part);
-  return new Promise(resolve=>{exportResolve.current=resolve});
- }
- function continueExport(go){
-  const resolve=exportResolve.current;exportResolve.current=null;setExportPart(null);resolve?.(go);
- }
- function pause(){stop.current=true;continueExport(false)}
- async function execute(){
-  if(running.current||disabled||!confirmed||!preview||!connRef.current||preview.counts.some(r=>r.blocked))return;
-  running.current=true;stop.current=false;setBusy('run');setStep('activity');setError('');setReport(null);setStorageError(false);
-  try{
-   const result=await executeFullStore(preview,connRef.current,{confirmed:true,durable:true,resume,stop:()=>stop.current,onExport:exportPage,progress:r=>{if(alive.current)setReport(r)},checkpoint:async r=>{try{if(!globalThis.shopify?.storage?.set)throw Error();await globalThis.shopify.storage.set(storageKey,r);if(alive.current)setSaved(r)}catch{if(alive.current)setStorageError(true)}}});
-   if(alive.current)setReport(result);
-  }catch(e){if(alive.current)setError(e.message||'Migration stopped. Inspect Shopify checkpoints before continuing.')}
-  finally{connRef.current=null;running.current=false;exportResolve.current?.(false);exportResolve.current=null;if(alive.current){setExportPart(null);setPreview(null);setConfirmed(false);setBusy('');void refreshLedger()}}
- }
- async function closePrevious(){if(!closeConfirmed||running.current)return;setBusy('close');try{await closeRunLedger(adminQuery,true);setCloseConfirmed(false);setResume(false);await refreshLedger()}catch(e){setError(e.message)}finally{setBusy('')}}
- const locked=!!busy||disabled;
- const unfinishedRun=ledger&&['running','paused','interrupted'].includes(ledger.report.state);
- return <s-page heading="WooCommerce full-store migration">
-  <s-link slot="breadcrumb-actions" href="/migrations">Migrations</s-link>
-  <s-section><s-stack gap="small"><s-text type="strong">Destination: {identity.name} · {identity.myshopifyDomain}</s-text><s-text color="subdued">1. Connect · 2. Configure · 3. Review · 4. Migrate and reconcile</s-text></s-stack></s-section>
-  {disabled&&<s-banner tone="warning">Resolve any unfinished catalog migration before starting a full-store migration.</s-banner>}
-  {error&&<s-banner tone="critical">{error}</s-banner>}
-  {step==='connect'&&<>
-   <s-section heading="Connect your WooCommerce store"><s-stack gap="base">
-    <s-paragraph>Use a dedicated WooCommerce read-only REST API key. The source must permit authenticated HTTPS REST access from Shopify extensions and expose pagination headers. StoreClone runs in Shopify; credentials and raw personal records remain in memory only.</s-paragraph>
-    <s-text-field label="WooCommerce installation URL" value={source} disabled={locked} onInput={e=>setSource(value(e))}/>
-    <s-text-field label="Consumer key" type="password" value={key} disabled={locked} onInput={e=>setKey(value(e))}/>
-    <s-text-field label="Consumer secret" type="password" value={secret} disabled={locked} onInput={e=>setSecret(value(e))}/>
-    <s-checkbox label="I own or am authorized to migrate this source store and its personal data where applicable" checked={authorized} disabled={locked} onChange={e=>setAuthorized(checked(e))}/>
-    <s-button variant="primary" disabled={locked||!authorized||!source.trim()||!key.trim()||!secret.trim()} onClick={connect}>Continue to data selection</s-button>
-   </s-stack></s-section>
-   {unfinishedRun&&<s-section heading="Resume or close previous migration"><s-stack gap="base"><s-paragraph>Shopify stores the previous full-run checkpoint. Re-enter the same configuration and credentials, authorize a fresh preview and choose Resume. The source identity/count fingerprint must match; no personal data is stored in the checkpoint.</s-paragraph><s-button disabled={locked} onClick={()=>{setSource(ledger.report.origin);setSelected(ledger.report.modules.map(m=>m.entity));setDemo(ledger.report.demo);setResume(true)}}>Resume saved full migration</s-button>{resume&&<s-text>Resume selected. Re-enter the original options after connecting.</s-text>}<s-checkbox label="Close the previous full-run checkpoint without deleting any Shopify data" checked={closeConfirmed} disabled={locked} onChange={e=>setCloseConfirmed(checked(e))}/><s-button disabled={locked||!closeConfirmed} onClick={closePrevious}>Close previous full run</s-button></s-stack></s-section>}
-   {saved&&<s-section heading="Previous full migration summary"><s-paragraph>{saved.origin} · {labels[saved.state]||saved.state} · {saved.finishedAt||saved.startedAt}</s-paragraph><ModuleTable rows={saved.modules}/><s-paragraph>To resume, first reconcile uncertain records in Migrations or Additional data, then reconnect to create a fresh preview. Completed native records are protected by destination mapping and duplicate checks; exports must be handled separately.</s-paragraph></s-section>}
-  </>}
-  {step==='configure'&&<>
-   <s-section heading="Data to migrate"><s-stack gap="base">
-    <s-checkbox label="Select all initial migration modules" checked={initialModules.every(k=>selected.includes(k))} disabled={locked} onChange={e=>setSelected(old=>checked(e)?[...new Set([...old,...initialModules])]:old.filter(k=>!initialModules.includes(k)))}/>
-    {initialModules.map(entity=><s-checkbox key={entity} label={storeModules[entity]} checked={selected.includes(entity)} disabled={locked} onChange={e=>toggle(entity,checked(e))}/>)}
-    <s-divider/>
-    <s-heading>Optional existing-record changes</s-heading><s-paragraph>Explicitly mapped product fields, exact SKU prices and cost can be updated. Customer merge fills missing names or phone; existing addresses and marketing permissions are preserved. Freeze destination edits and stock changes before using these controls.</s-paragraph>
-    {['product_updates','customer_merge'].map(entity=><s-checkbox key={entity} label={storeModules[entity]} checked={selected.includes(entity)} disabled={locked} onChange={e=>toggle(entity,checked(e))}/>)}
-   </s-stack></s-section>
-   <s-section heading="Mappings and import settings"><s-stack gap="base">
-    <s-number-field label="Currency multiplier for new catalog prices" min={0.000001} value={fx} disabled={locked} onInput={e=>setFx(value(e))}/>
-    <s-select label="Inventory destination" value={stock||'none'} disabled={locked} onChange={e=>setStock(value(e)==='none'?'':value(e))}><s-option value="none">Do not import stock</s-option>{locations.map(l=><s-option key={l.id} value={l.id}>{l.name}</s-option>)}</s-select>
-    {Object.entries(fieldLabels).map(([k,label])=><s-checkbox key={k} label={label} checked={fields[k]} disabled={locked} onChange={e=>setFields(old=>({...old,[k]:checked(e)}))}/>)}
-    <s-heading>Optional final cutover window</s-heading><s-paragraph>Both UTC timestamps are required. Orders, mapped product changes and order audit use the window. New products and customers are rescanned with duplicate checks.</s-paragraph><s-text-field label="Modified after (UTC)" value={modifiedAfter} placeholder="2026-11-01T00:00:00Z" disabled={locked} onInput={e=>setModifiedAfter(value(e))}/><s-text-field label="Modified before (UTC)" value={modifiedBefore} placeholder="2026-11-30T00:00:00Z" disabled={locked} onInput={e=>setModifiedBefore(value(e))}/>
-    {selected.includes('posts')&&<s-text-field label="Existing destination blog handle (required for posts)" value={blogHandle} disabled={locked} onInput={e=>setBlogHandle(value(e))}/>}
-    {selected.some(k=>['orders','orders_audit'].includes(k))&&<s-checkbox label="Enable experimental historical cancellations and refund transactions (development-store validated only)" checked={terminalOrders} disabled={locked} onChange={e=>setTerminalOrders(checked(e))}/>}
-    {selected.includes('reviews')&&<s-checkbox label="Include reviewer name and email only with documented permission" checked={reviewerIdentity} disabled={locked} onChange={e=>setReviewerIdentity(checked(e))}/>}
-    <s-checkbox label="Use Shopify Bulk API for destination catalog scan (read only; falls back to pagination)" checked={bulk} disabled={locked} onChange={e=>setBulk(checked(e))}/>
-    <s-checkbox label="Demo migration (up to 20 products and 5 other records per module)" checked={demo} disabled={locked} onChange={e=>setDemo(checked(e))}/>
-    <s-button variant="primary" loading={busy==='scan'} disabled={locked||!selected.length} onClick={scan}>Scan selected data</s-button>
-    {busy==='scan'?<s-button onClick={pause}>Stop scan</s-button>:<s-button variant="secondary" onClick={reset}>Disconnect source</s-button>}
-    {status&&<s-text>{status}</s-text>}
-   </s-stack></s-section>
-  </>}
-  {step==='review'&&preview&&<>
-   <s-section heading="Review migration"><s-stack gap="base">
-    <s-paragraph>Source: {preview.origin} ({preview.sourceCurrency}) · Destination currency: {preview.target.currency}</s-paragraph>
-    <ModuleTable rows={preview.counts}/>
-    {preview.warnings.map((w,i)=><s-banner key={i} tone="warning">{w}</s-banner>)}
-    {preview.catalog?.products.length>0&&<s-stack gap="small"><s-heading>Product sample</s-heading>{preview.catalog.products.slice(0,5).map(p=><s-text key={p.handle}>{p.title} · {p.issue?'Requires review':p.existingId?'Existing':'New draft'}</s-text>)}</s-stack>}
-    <s-banner tone="warning">This preview includes source counts, a catalog preview and scope checks. Confirming authorizes all eligible records in selected modules under the configured conservative mapping rules. Existing unrelated handles are never overwritten. Pause external marketing, fulfillment, email and accounting automations before importing historical orders. The source should be frozen.</s-banner>
-    <s-checkbox label="I verified the source and destination, understand the selected updates and exports, and authorize this migration" checked={confirmed} disabled={locked} onChange={e=>setConfirmed(checked(e))}/>
-    <s-stack direction="inline" gap="base"><s-button variant="primary" disabled={locked||!confirmed||preview.counts.some(r=>r.blocked)} onClick={execute}>{resume?'Resume full migration':demo?'Run demo migration':'Start full migration'}</s-button><s-button disabled={locked} onClick={()=>{setPreview(null);setConfirmed(false);setStep('configure')}}>Change selection</s-button><s-button disabled={locked} onClick={reset}>Disconnect</s-button></s-stack>
-   </s-stack></s-section>
-  </>}
-  {step==='activity'&&<>
-   {report&&<s-section heading="Migration activity"><s-stack gap="base"><s-text type="strong">{labels[report.state]||report.state}</s-text><ModuleTable rows={report.modules}/>{report.current&&<s-paragraph>Processing {storeModules[report.current.entity]}: page {report.current.page}, {report.current.pageProcessed}/{report.current.pageTotal} records</s-paragraph>}{report.modules.filter(m=>m.exceptions?.length).map(m=><s-stack key={m.entity} gap="small"><s-heading>{storeModules[m.entity]} — exceptions</s-heading>{m.exceptions.slice(0,20).map((r,i)=><s-text key={i}>{r.handle||('Page '+(r.page||1)+', record '+(r.position||'?'))}: {r.reason||'Inspect destination'}</s-text>)}{m.exceptions.length>20&&<s-text>{m.exceptions.length-20} additional listed exceptions; review the saved summary and source.</s-text>}{m.omittedExceptions>0&&<s-text>{m.omittedExceptions} further exceptions exceed the summary cap.</s-text>}</s-stack>)}</s-stack></s-section>}
-   {storageError&&<s-banner tone="warning">Summary or checkpoint access needs review. Shopify per-record write checks remain active.</s-banner>}
-   {report&&busy!=='run'&&<s-section heading="Consolidated migration report"><s-button onClick={()=>setShowReport(v=>!v)}>{showReport?'Hide report':'Prepare consolidated CSV'}</s-button>{showReport&&<s-stack gap="small"><s-paragraph>Copy the CSV to a UTF-8 file. Report contains summary counts and bounded exceptions, not raw customer/order data.</s-paragraph><s-text-area label="Migration report CSV" value={exportCsv(reportRows(report))} readOnly rows={12}/></s-stack>}</s-section>}
-   {exportPart&&<s-section heading="Save export before continuing"><s-stack gap="base"><s-paragraph>{storeModules[exportPart.entity]} · Page {exportPart.page} of {exportPart.pages||1} · Part {exportPart.part}/{exportPart.parts} · {exportPart.records} records</s-paragraph><s-banner>Copy the CSV into a UTF-8 file before continuing. This export exists only in memory. Reviews must be imported into the review app; audit, refund and configuration exports do not modify Shopify.</s-banner><s-text-area label="CSV contents" readOnly rows={10} value={exportPart.csv}/><s-button variant="primary" onClick={()=>continueExport(true)}>I saved this CSV — continue</s-button><s-button onClick={pause}>Pause without continuing</s-button></s-stack></s-section>}
-   {busy==='run'?<s-section><s-button onClick={pause}>Pause after current record</s-button><s-paragraph>Keep StoreClone open. Closing the app stops foreground processing.</s-paragraph></s-section>:<s-section><s-stack direction="inline" gap="base"><s-button variant="primary" onClick={reset}>Start a fresh preview</s-button><s-link href="/additional">Reconcile additional data</s-link><s-link href="/migrations">Review catalog checkpoints</s-link></s-stack></s-section>}
-  </>}
+export function FullMigration({identity,locations=[],disabled=false,targeted=false}){
+ const [form,setForm]=useState(defaults),[step,setStep]=useState('connect'),[busy,setBusy]=useState(''),[status,setStatus]=useState(''),[error,setError]=useState('');
+ const [ledger,setLedger]=useState(null),[preview,setPreview]=useState(null),[report,setReport]=useState(null),[part,setPart]=useState(null),[showReport,setShowReport]=useState(false),[pending,setPending]=useState(null),[excluded,setExcluded]=useState(new Set()),[results,setResults]=useState([]);
+ const conn=useRef(null),alive=useRef(true),stop=useRef(false),running=useRef(false),resolve=useRef(null);
+ const locked=disabled||!!busy,previous=ledger?.report,unfinished=previous&&['running','paused','interrupted'].includes(previous.state),selected=new Set(form.selected);
+ const includes=k=>targeted?form.entity===k:selected.has(k);
+ const set=(key,value)=>setForm(old=>({...old,[key]:value}));
+ const toggle=(key,on)=>setForm(old=>({...old,selected:on?[...new Set([...old.selected,key])]:old.selected.filter(k=>k!==key)}));
+ const text=(key,label,type)=><s-text-field label={label} value={form[key]} type={type} disabled={locked} onInput={e=>set(key,e.currentTarget.value)}/>;
+ const check=(key,label)=><s-checkbox label={label} checked={!!form[key]} disabled={locked} onChange={e=>set(key,e.currentTarget.checked)}/>;
+ const button=(label,onClick,off=false,primary=false)=><s-button variant={primary?'primary':'secondary'} disabled={locked||off} onClick={onClick}>{label}</s-button>;
+ async function refresh(){try{if(targeted){const l=await readHistoryLock();if(alive.current)setPending(l.pending)}else{const l=await readRunLedger(adminQuery);if(alive.current)setLedger(l.value)}}catch{if(alive.current)setError('Unable to read migration checkpoint. Reopen StoreClone.')}}
+ function endExport(go){resolve.current?.(go);resolve.current=null;if(alive.current)setPart(null)}
+ function pause(){stop.current=true;endExport(false)}
+ useEffect(()=>{alive.current=true;void refresh();return()=>{alive.current=false;stop.current=true;conn.current=null;endExport(false)}},[]);
+ function reset(){if(running.current)return;conn.current=null;setForm({...defaults,source:form.source});setStep('connect');setPreview(null);setReport(null);setPart(null);setShowReport(false);setResults([]);setExcluded(new Set());setError('');setStatus('');void refresh()}
+ function connect(){try{if(locked||!form.authorized)return;const source=form.source.trim();conn.current=connection(/^https:\/\//i.test(source)?source:'https://'+source,form.key.trim(),form.secret.trim());setForm(old=>({...old,key:'',secret:''}));setStep('configure');setError('')}catch(e){setError(e.message)}}
+ async function work(mode,fn){if(locked||running.current)return;running.current=true;stop.current=false;setBusy(mode);setError('');try{await fn()}catch(e){if(alive.current)setError(e.message||'Migration stopped. Inspect checkpoints.')}finally{running.current=false;if(alive.current)setBusy('')}}
+ async function scan(){if(!conn.current||!form.selected.length&&!targeted)return;await work('scan',async()=>{if(targeted){const entity=form.entity;const p=await scanAdditional(conn.current,{entity,page:Number(form.page),blogHandle:form.blogHandle,demo:form.demo,authorized:true,options:{...(['orders','orders_audit','product_updates'].includes(entity)?{modifiedAfter:form.modifiedAfter,modifiedBefore:form.modifiedBefore}:{}),...(entity==='product_updates'?{location:form.stock,updateFields:{...form.updateFields,addVariants:form.addVariants,fillImages:form.fillImages}}:{}),...(entity==='reviews'?{reviewerIdentity:form.reviewerIdentity}:{}),...(['orders','orders_audit'].includes(entity)?{terminalOrders:form.terminalOrders}:{})}});if(!alive.current)return;if(p.shop.myshopifyDomain!==identity.myshopifyDomain)throw Error('Destination changed.');setPreview(p);setExcluded(new Set());set('confirmed',false);setStep('review');return}const p=await previewFullStore(conn.current,form,{authorized:true,stop:()=>stop.current,progress:s=>{if(alive.current)setStatus(s)}});if(!alive.current)return;if(p.target.domain!==identity.myshopifyDomain)throw Error('Destination changed.');setPreview(p);set('confirmed',false);setStep('review');setStatus('')})}
+ async function run(){if(!form.confirmed||!preview||!conn.current||(targeted?pending&&!exportOnly(form.entity):preview.counts.some(r=>r.blocked)))return;await work('run',async()=>{setStep('activity');try{
+  if(targeted){const p={...preview,records:preview.records.filter(r=>!excluded.has(r.position))};if(exportOnly(form.entity))setPart({csv:additionalCsv(p,true),entity:form.entity,page:form.page});else await executeAdditional(p,{confirmed:true,stop:()=>stop.current,progress:r=>{if(alive.current)setResults([...r])}});return}
+  const r=await executeFullStore(preview,conn.current,{confirmed:true,resume:form.resume,stop:()=>stop.current,progress:p=>{if(alive.current)setReport(p)},onExport:p=>{if(!alive.current||stop.current)return false;setPart(p);return new Promise(r=>{resolve.current=r})}});
+  if(alive.current)setReport(r)
+ }finally{conn.current=null;if(!targeted)endExport(false);if(alive.current){setPreview(null);void refresh()}}})}
+ const section=(heading,children)=><s-section heading={heading}><s-stack gap="base">{children}</s-stack></s-section>;
+ const csv=(label,rows)=><s-text-area label={label} value={rows} rows={10} readOnly/>;
+ return <s-page heading={targeted?"Additional WooCommerce data":"WooCommerce full-store migration"}>
+ <s-link slot="breadcrumb-actions" href="/migrations">Migrations</s-link>
+ {section('Destination',<><s-text type="strong">{identity.name} · {identity.myshopifyDomain}</s-text></>)}
+ {disabled&&<s-banner tone="warning">Resolve the catalog checkpoint first.</s-banner>}{error&&<s-banner tone="critical">{error}</s-banner>}
+ {targeted&&pending&&section('Uncertain previous write',<><s-paragraph>Inspect Shopify; close other sessions. Clearing does not retry or undo writes. {pending.token.slice(0,16)}</s-paragraph>{check('unlock','I inspected the write and closed other sessions')}{button('Clear checkpoint after reconciliation',()=>work('clear',async()=>{await clearHistoryLock(undefined,true);set('unlock',false);await refresh()}),!form.unlock)}</>)}
+ {step==='connect'&&<>
+ {section('Connect your WooCommerce store',<><s-paragraph>Use read-only REST keys, HTTPS CORS and pagination headers.</s-paragraph>{text('source','WooCommerce installation URL')}{text('key','Consumer key','password')}{text('secret','Consumer secret','password')}{check('authorized','I own or am authorized to migrate this source store and its personal data where applicable')}{button('Continue to data selection',connect,!form.authorized||!form.source||!form.key||!form.secret,true)}</>)}
+ {unfinished&&section('Resume or close previous migration',<><s-text>Freeze source; inspect uncertain writes before resuming.</s-text>{button('Resume saved full migration',()=>setForm(old=>({...old,source:previous.origin,selected:previous.modules.map(m=>m.entity),demo:previous.demo,resume:true})))}{form.resume&&<s-text>Re-enter original settings.</s-text>}{check('closeConfirmed','Close previous checkpoint without deleting data')}{button('Close previous full run',()=>work('close',async()=>{await closeRunLedger(adminQuery,true);set('resume',false);set('closeConfirmed',false);await refresh()}),!form.closeConfirmed)}</>)}
+ {previous&&section('Previous full migration summary',<><s-text>{previous.origin} · {labels[previous.state]}</s-text><ModuleTable rows={previous.modules}/>{!unfinished&&<s-link href="/settings">Archive eligible drafts from the latest catalog batch</s-link>}{button(showReport?'Hide report':'Prepare consolidated CSV',()=>setShowReport(x=>!x))}{showReport&&csv('Migration report CSV',exportCsv(reportRows(previous)))}</>)}
+ {status&&<s-text>{status}</s-text>}</>}
+ {step==='configure'&&<>
+ {section('Data to migrate',targeted?<><s-select label="Data to migrate" value={form.entity} disabled={locked} onChange={e=>setForm(old=>({...old,entity:e.currentTarget.value,page:'1',modifiedAfter:'',modifiedBefore:''}))}>{Object.entries(modules).map(([k,v])=><s-option key={k} value={k}>{v}</s-option>)}</s-select><s-number-field label="Source page (100 records)" value={form.page} min={1} max={2000} disabled={locked} onInput={e=>set('page',e.currentTarget.value)}/></>:<><s-checkbox label="Select all initial migration modules" checked={initialModules.every(k=>selected.has(k))} disabled={locked} onChange={e=>set('selected',e.currentTarget.checked?[...new Set([...form.selected,...initialModules])]:form.selected.filter(k=>!initialModules.includes(k)))}/>{[...initialModules,'product_updates','customer_merge'].map(k=><s-checkbox key={k} label={storeModules[k]} checked={selected.has(k)} disabled={locked} onChange={e=>toggle(k,e.currentTarget.checked)}/>)}</>)}
+ {section('Mappings and import settings',<>{!targeted&&<><s-number-field label="Currency multiplier for new catalog prices" value={form.fx} min={0.000001} disabled={locked} onInput={e=>set('fx',e.currentTarget.value)}/>{Object.entries(fieldLabels).map(([k,label])=><s-checkbox key={k} label={label} checked={form.fields[k]} disabled={locked} onChange={e=>set('fields',{...form.fields,[k]:e.currentTarget.checked})}/>)}{check('bulk','Read-only Shopify Bulk API scan (pagination fallback)')}{selected.has('collections')&&check('mergeCollections','Add missing members to mapped collections')}</>}
+ {targeted&&form.entity==='product_updates'&&Object.keys(form.updateFields).map(k=><s-checkbox key={k} label={k} checked={form.updateFields[k]} disabled={locked} onChange={e=>set('updateFields',{...form.updateFields,[k]:e.currentTarget.checked})}/>)}
+ {includes('product_updates')&&<>{check('addVariants','Add missing SKU variants to mapped drafts')}{check('fillImages','Fill empty mapped draft galleries')}</>}{(!targeted||includes('product_updates'))&&<s-select label="Inventory destination" value={form.stock||'none'} disabled={locked} onChange={e=>set('stock',e.currentTarget.value==='none'?'':e.currentTarget.value)}><s-option value="none">Do not import stock</s-option>{locations.map(l=><s-option key={l.id} value={l.id}>{l.name}</s-option>)}</s-select>}
+ {(!targeted||['orders','orders_audit','product_updates'].includes(form.entity))&&<>{text('modifiedAfter','Modified after (UTC, optional)')}{text('modifiedBefore','Modified before (UTC, optional)')}</>}
+ {includes('posts')&&text('blogHandle','Existing destination blog handle')}{(includes('orders')||includes('orders_audit'))&&check('terminalOrders','Experimental terminal orders (dev-store tested only)')}{includes('reviews')&&check('reviewerIdentity','Include reviewer identity with documented permission')}{check('demo',targeted?'Demo: five records':'Demo migration (20 products, 5 other records per module)')}{button(targeted?'Scan source page':'Scan selected data',scan,!targeted&&!form.selected.length,true)}{busy==='scan'?<s-button onClick={pause}>Stop scan</s-button>:button('Disconnect source',reset)}{status&&<s-text>{status}</s-text>}</>)}</>}
+ {targeted&&step==='review'&&preview&&section('Review migration batch',<><s-text>Page {preview.page} of {preview.pages||1} · {preview.total} source records</s-text><s-banner tone="warning">Disable external order automations. Unsupported records need reconciliation.</s-banner>{preview.records.map(r=><s-stack key={r.position}><s-checkbox label={'Record '+r.position+(r.issue?' — review':r.skip?' — skipped':' — eligible')} disabled={locked||!!r.issue||r.skip} checked={!r.issue&&!r.skip&&!excluded.has(r.position)} onChange={e=>{setExcluded(old=>{const n=new Set(old);if(e.currentTarget.checked)n.delete(r.position);else n.add(r.position);return n});set('confirmed',false)}}/>{r.issue&&<s-text>{r.issue}</s-text>}</s-stack>)}{check('confirmed','I confirm this destination and selected records')}{button(exportOnly(form.entity)?'Prepare CSV':'Import selected records',run,!form.confirmed||!!pending&&!exportOnly(form.entity)||!preview.records.some(r=>r.payload&&!r.issue&&!excluded.has(r.position)),true)}{button('Discard preview',reset)}</>)}
+ {!targeted&&step==='review'&&preview&&section('Review migration',<><s-text>{preview.origin} ({preview.sourceCurrency}) → {preview.target.currency}</s-text><ModuleTable rows={preview.counts}/>{preview.warnings.map((w,i)=><s-banner key={i} tone="warning">{w}</s-banner>)}{preview.catalog?.products.slice(0,5).map(p=><s-text key={p.handle}>{p.title} · {p.issue?'Review':p.existingId?'Existing':'Draft'}</s-text>)}<s-banner tone="warning">Freeze both stores. Disable email, fulfillment and accounting automations.</s-banner>{check('confirmed','I verified the source and destination, understand the selected updates and exports, and authorize this migration')}{button(form.resume?'Resume full migration':form.demo?'Run demo migration':'Start full migration',run,!form.confirmed||preview.counts.some(r=>r.blocked),true)}{button('Change selection',()=>{set('confirmed',false);setPreview(null);setStep('configure')})}{button('Disconnect',reset)}</>)}
+ {step==='activity'&&<>
+ {targeted&&results.length>0&&section('Results',<><s-text>{['created','skipped','review'].map(k=>results.filter(r=>r.status===k).length+' '+k).join(' · ')}</s-text>{results.filter(r=>r.status==='review').map(r=><s-text key={r.position}>Record {r.position}: inspect destination.</s-text>)}</>)}
+ {report&&section('Migration activity',<><s-text type="strong">{labels[report.state]}</s-text><ModuleTable rows={report.modules}/>{report.current&&<s-text>Page {report.current.page} · {report.current.pageProcessed}/{report.current.pageTotal}</s-text>}{report.modules.flatMap(m=>(m.exceptions||[]).slice(0,10).map((r,i)=><s-text key={m.entity+i}>{storeModules[m.entity]} · {r.handle||('Page '+(r.page||1)+', record '+(r.position||'?'))}: {r.reason||'Review'}</s-text>))}</>)}
+ {targeted&&part&&section('CSV export',<>{csv('CSV contents',part.csv)}{button('Clear export',()=>setPart(null))}</>)}
+ {!targeted&&part&&section('Save export before continuing',<><s-text>{storeModules[part.entity]} · Page {part.page} · Part {part.part}/{part.parts} · {part.records} records</s-text><s-banner>Save UTF-8 CSV securely.</s-banner>{csv('CSV contents',part.csv)}<s-button variant="primary" onClick={()=>endExport(true)}>I saved this CSV — continue</s-button></>)}
+ {busy==='run'?section('Controls',<><s-button onClick={pause}>Pause after current record</s-button><s-text>Keep the app open.</s-text></>):section('Results',<>{report&&button(showReport?'Hide report':'Prepare consolidated CSV',()=>setShowReport(x=>!x))}{showReport&&report&&csv('Migration report CSV',exportCsv(reportRows(report)))}{button('Start a fresh preview',reset,false,true)}<s-link href="/additional">Reconcile additional data</s-link><s-link href="/migrations">Review catalog checkpoints</s-link></>)}</>}
  </s-page>
 }

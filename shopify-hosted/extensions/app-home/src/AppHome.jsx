@@ -8,7 +8,6 @@ import {nextBatch,mappingSuggestions,transformPlan,collectionsOnly} from './cont
 import {readHistory,normalizeHistory,migrationId,migrationPath,readRoute,migrationSummary,persistMigration,upsertMigration,selectCatalog,resourceStatus,filterResources,changeSelection,pageRows} from './workspace.js';
 import {Migrations,SourceCatalogs,Settings,SourceForm,OptionsForm,MigrationDetail,Catalog,ResourceDetail,Review,Activity,Unavailable} from './pages.jsx';
 
-import {AdditionalMigration} from './AdditionalMigration.jsx';
 import {FullMigration} from './FullMigration.jsx';
 
 const defaultFields={images:true,description:true,vendor:true,tags:true,collections:true,metadata:true};
@@ -176,8 +175,8 @@ function StoreClone(){
   else if(!identity)page=<s-page heading="Migrations"><s-section><s-spinner accessibilityLabel="Loading migrations"/></s-section></s-page>;
   else if(route.page==='index')page=<Migrations {...context}/>;
   else if(route.page==='catalogs')page=<SourceCatalogs {...context}/>;
-  else if(route.page==='full-migration')page=<FullMigration identity={identity} locations={locations} disabled={!!pending||!!stateError||!!busy}/>;
-  else if(route.page==='additional')page=<AdditionalMigration identity={identity} locations={locations} disabled={!!pending||!!stateError||!!busy}/>;
+  else if(route.page==='full-migration')page=<FullMigration key="full" identity={identity} locations={locations} disabled={!!pending||!!stateError||!!busy}/>;
+  else if(route.page==='additional')page=<FullMigration key="targeted" targeted identity={identity} locations={locations} disabled={!!pending||!!stateError||!!busy}/>;
   else if(route.page==='settings')page=<Settings identity={identity} prefs={prefs} save={savePrefs} {...safety} busy={busy} error={error}/>;
   else if(route.page==='new')page=<SourceForm {...{go,platform,source,secret,setKey,setSecret,error}} consumerKey={key} choosePlatform={choosePlatform} setSource={sourceChanged} next={nextSource} restoring={restoring} {...presetProps}/>;
   else if(route.page==='options'&&(!source||platform==='woocommerce'&&(!key||!secret)&&busy!=='scan'))page=<SourceForm {...{go,platform,source,secret,setKey,setSecret,error}} consumerKey={key} choosePlatform={choosePlatform} setSource={sourceChanged} next={nextSource} restoring={restoring} {...presetProps}/>;

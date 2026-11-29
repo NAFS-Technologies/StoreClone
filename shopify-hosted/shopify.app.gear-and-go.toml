@@ -25,3 +25,4 @@ access.admin = "merchant_read"
 name = "StoreClone source identity"
 type = "json"
 access.admin = "merchant_read"
+

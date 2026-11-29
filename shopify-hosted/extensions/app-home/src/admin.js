@@ -87,6 +87,25 @@ function checked(payload, key) {
   return payload[key];
 }
 
+export async function mergeCollectionMembers(row,origin,ids,query){
+ const read=async()=>{let after=null,all=[],stamp;
+  do{const {collection:c}=await query('query MappedCollectionMembers($id:ID!,$after:String){collection(id:$id){id updatedAt metafield(namespace:"$app",key:"storeclone_source_identity"){value} products(first:250,after:$after){nodes{id} pageInfo{hasNextPage endCursor}}}}',{id:row.existingId,after});
+   if(c?.metafield?.value!==JSON.stringify([origin,row.sourceId])||stamp&&stamp!==c.updatedAt)throw Error('Collection identity or membership changed.');
+   stamp=c.updatedAt;all.push(...c.products.nodes.map(p=>p.id));const next=c.products.pageInfo.hasNextPage?c.products.pageInfo.endCursor:null;if(next&&next===after||all.length>10000)throw Error('Collection membership audit limit.');after=next;
+  }while(after);return {all,stamp};
+ };
+ if(ids.some(id=>!id))throw Error('Missing mapped collection members.');
+ const before=await read(),existing=new Set(before.all),add=[...new Set(ids)].filter(id=>!existing.has(id));
+ if(!add.length)return {id:row.existingId,handle:row.handle,unchanged:true};
+ if(add.length>2500)throw Error('Collection addition exceeds batch limit.');
+ const sourcesToCreate=[];for(let i=0;i<add.length;i+=250)sourcesToCreate.push({source:{title:'StoreClone additions',targetType:'PRODUCTS',inclusion:{matchType:'ANY',selections:add.slice(i,i+250).map(productId=>({productId}))}}});
+ const {collectionUpdate:r}=await query('mutation MergeCollectionMembers($collection:CollectionUpdateInput!){collectionUpdate(collection:$collection){collection{id} job{id done} userErrors{field}}}',{collection:{id:row.existingId,sourcesToCreate}});
+ if(r?.userErrors?.length||r?.collection?.id!==row.existingId)throw Error('Collection addition requires reconciliation.');
+ if(r.job&&!r.job.done){let done=false;for(let i=0;i<20;i++){const {job}=await query('query MergeCollectionJob($id:ID!){job(id:$id){done}}',{id:r.job.id});if(job?.done){done=true;break;}await new Promise(r=>setTimeout(r,500))}if(!done)throw Error('Collection membership job still processing.');}
+ const after=await read(),members=new Set(after.all);if([...before.all,...add].some(id=>!members.has(id)))throw Error('Collection membership not reconciled.');
+ return {id:row.existingId,handle:row.handle};
+}
+
 export async function importCatalog(plan, progress, query = adminQuery, {stop=()=>false,prior=[],checkpoint=()=>{},claim=()=>{},persistent=false,deduplicate=false,adaptive=false}={}) {
   const {shop} = await query(DESTINATION);
   if (shop.myshopifyDomain !== plan.target.domain || shop.currencyCode !== plan.target.currency) {
@@ -118,6 +137,7 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
           const {[key]: existing} = await query(lookup, {handle: row.destinationHandle||row.handle});
           if (row.existingId && existing?.id === row.existingId) {
             if(kind==='product')productIds.set(row.handle, existing.id);
+            if(kind==='collection'&&row.mergeMembers){attempted=true;const merged=await mergeCollectionMembers(row,plan.origin,row.handles.map(h=>productIds.get(h)),query);return {...item,id:merged.id,status:merged.unchanged?'skipped':'verified'};}
             return {...item, status: 'skipped', id:existing.id, detail: 'Handle already exists.'};
           }
           if (existing || row.existingId) return {...item,status:'review',detail:'The destination changed after the preview. No write performed.'};

@@ -83,3 +83,29 @@ test('customer merge fills only missing fields and refuses stale previews',async
  assert.deepEqual(p.patch,{lastName:'Last',phone:'+8801700000000'});const w=await customerMergeAction(p,q);await w();assert.equal(c.firstName,'Existing');
  await assert.rejects(customerMergeAction(p,q),/no longer empty/);
 });
+
+test('customer merge appends only missing addresses and source tag, preserving default',async()=>{
+ const addr={firstName:'Demo',lastName:'User',address1:'Road 1',city:'Dhaka',countryCode:'BD'},next={...addr,address1:'Road 2'};
+ const tag='scwoo-'+ 'a'.repeat(48);
+ const c={id:'gid://shopify/Customer/1',updatedAt:'2020-01-01',firstName:'Demo',lastName:'User',defaultEmailAddress:{emailAddress:'demo@example.com'},defaultPhoneNumber:null,tags:['merchant'],defaultAddress:{id:'gid://shopify/MailingAddress/1'},addressesV2:{nodes:[{...addr,countryCodeV2:'BD'}],pageInfo:{hasNextPage:false}}};
+ const calls=[];
+ const q=async(query,v)=>{
+  if(query.startsWith('query MergeCustomer'))return {customer:structuredClone(c)};
+  calls.push([query,v]);
+  if(query.startsWith('mutation MergeCustomerAddress')){assert.ok(query.includes('setAsDefault:false'));c.addressesV2.nodes.push(v.address);return {customerAddressCreate:{address:{id:'gid://shopify/MailingAddress/2'},userErrors:[]}}}
+  if(query.startsWith('mutation MergeCustomerIdentity')){c.tags.push(...v.tags);return {tagsAdd:{node:{id:c.id},userErrors:[]}}}
+  throw Error('unexpected mutation');
+ };
+ const source={input:{email:'demo@example.com',firstName:'Different',lastName:'User',tags:[tag,'marketing']},addresses:[addr,next,next]};
+ const p=await previewCustomerMerge(source,c.id,q);assert.deepEqual(p.addresses,[next]);assert.deepEqual(p.tags,[tag]);assert.equal(calls.length,0);
+ await (await customerMergeAction(p,q))();assert.equal(calls.length,2);assert.equal(c.defaultAddress.id,'gid://shopify/MailingAddress/1');assert.equal(c.firstName,'Demo');assert.deepEqual(c.tags,['merchant',tag]);
+ const repeat=await previewCustomerMerge(source,c.id,q);assert.equal(await customerMergeAction(repeat,q),null);
+});
+test('fill gallery only on explicitly mapped drafts with empty media',async()=>{
+ const m=mockProduct();m.dest.status='DRAFT';m.dest.media={nodes:[]};
+ const source={...product,images:[{src:origin+'/photo.png',alt:'Product'},{src:'https://other.example.com/x.png'},{src:origin+'/photo.png'}]};
+ const fields={fillImages:true};const p=await previewMappedProduct(source,origin,{id:productId},null,m.query,{fields});
+ assert.equal(p.images.length,1);assert.equal(p.images[0].originalSource,origin+'/photo.png');assert.equal(m.writes,0);
+ m.dest.media.nodes.push({id:'gid://shopify/MediaImage/1'});await assert.rejects(mappedProductAction(p,m.query),/Gallery changed/);
+ const repeat=await previewMappedProduct(source,origin,{id:productId},null,m.query,{fields});assert.equal(repeat.images.length,0);
+});
