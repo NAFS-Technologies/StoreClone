@@ -35,6 +35,7 @@ export function readRoute(path){
   if(clean==='/migrations/new/options')return {page:'options'};
   if(clean==='/catalogs')return {page:'catalogs'};
   if(clean==='/settings')return {page:'settings'};
+  if(clean==='/additional')return {page:'additional'};
   const match=/^\/migrations\/([a-z0-9-]+)(?:\/(products|collections|images|review|activity)(?:\/([^/]+))?)?$/.exec(clean);
   if(!match)return {page:'notfound'};
   let handle;try{handle=match[3]?decodeURIComponent(match[3]):undefined}catch{return {page:'notfound'}}
@@ -64,6 +65,7 @@ export function selectCatalog(plan,excludedProducts,excludedCollections,fields={
     if(!row.input)return row;
     const input={...row.input};
     for(const [field,key] of [['description','descriptionHtml'],['vendor','vendor'],['tags','tags'],['images','files']])if(fields[field]===false)delete input[key];
+    if(fields.metadata===false){delete input.seo;delete input.metafields;if(input.variants)input.variants=input.variants.map(({taxable,inventoryItem,...v})=>{const {cost,requiresShipping,...inventory}=inventoryItem||{};return {...v,inventoryItem:inventory}});}
     if(fields.images===false&&input.variants)input.variants=input.variants.map(({file,...variant})=>variant);
     return {...row,input};
   });
