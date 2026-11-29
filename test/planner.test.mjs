@@ -22,6 +22,20 @@ test('ambiguous handle/SKU match never overwrites',()=>{
   const existing=[{id:'a',handle:'dress',variants:[]},{id:'b',handle:'different',variants:[{sku:'A'}]}];
   const result=createPlan(scan,{...rules,products:['1'],collections:[],mode:'merge'},{...dest,products:existing});assert.equal(result.operations.length,0);assert.equal(result.conflicts[0].sourceId,'1');assert.equal(result.conflicts[0].candidates.length,2);
 });
+test('a non-ASCII source handle gets a stable draft handle without replacing existing products',()=>{
+  const source={...scan,products:[p,{...p,id:'2',handle:'shаhjahan-ƒcru'}]};
+  const selection={...rules,collections:[]};
+  const first=createPlan(source,selection,dest);
+  assert.equal(first.operations[0].handle,p.handle);
+  const fallback=first.operations[1].handle;
+  assert.match(fallback,/^sh-hjahan-cru-[0-9a-f]{10}$/);
+  assert.equal(first.operations[1].input.handle,fallback);
+  assert.equal(createPlan(source,selection,dest).operations[1].handle,fallback);
+  const withCollision={...dest,products:[{id:'existing',handle:fallback,variants:[]}]};
+  const guarded=createPlan(source,selection,withCollision);
+  assert.equal(guarded.operations.length,1);
+  assert.equal(guarded.conflicts[0].reason,'Destination handle reserved');
+});
 test('authorized inventory location mapping required',()=>{
   const tracked={...p,variants:[{...p.variants[0],tracked:true,cost:'4.00',inventory:[{location:'source-location',quantity:7}]}]};
   const s={...scan,products:[tracked],currency:'USD'};

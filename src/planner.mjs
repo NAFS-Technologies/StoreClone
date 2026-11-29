@@ -5,7 +5,8 @@ import {normalizeBulkRules,bulkProduct} from './bulk-rules.mjs';
 import {VARIANT_FIELDS,planMetafields,quantityUpdates,snapshotFields,variantSnapshot,collectionSources} from './fidelity.mjs';
 const FIELDS=['description','vendor','type','tags','category','seo','variants','images','inventory','cost','metafields'];
 const text=(x,n=255)=>String(x??'').slice(0,n);
-const handle=x=>{if(typeof x!=='string'||!/^[a-z0-9][a-z0-9-]{0,254}$/.test(x))throw Error('Invalid handle: '+x);return x};
+const validHandle=/^[a-z0-9][a-z0-9-]{0,254}$/;
+const handle=x=>{if(typeof x!=='string'||!validHandle.test(x))throw Error('Invalid handle: '+x);return x};
 const dict=x=>x&&typeof x==='object'&&!Array.isArray(x)?x:{};
 const pick=(map,key,fallback)=>Object.hasOwn(map,key)?String(map[key]):fallback;
 const html=x=>sanitize(x||'',{allowedTags:sanitize.defaults.allowedTags.concat(['img']),allowedAttributes:{a:['href','title'],img:['src','alt','width','height']},allowedSchemes:['https','mailto'],allowProtocolRelative:false});
@@ -102,10 +103,15 @@ export function createPlan(scan,raw,destination,mappings={}){
     const isNew=!target||rules.mode==='duplicate';
     if(!isNew&&(matched.has(target.id)||target.incomplete)){conflict('Destination match duplicated or incomplete',{candidates:candidateInfo});continue}
     if(!isNew)matched.add(target.id);
-    let productHandle=handle(p.handle);
+    let productHandle=isNew?p.handle:target.handle;
+    if(isNew&&(typeof productHandle!=='string'||!validHandle.test(productHandle))){
+      const base=String(p.handle||p.title).normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').slice(0,244).replace(/^-+|-+$/g,'');
+      productHandle=(base||'product')+'-'+slug(scan.source+p.id);
+      warnings.unshift('Destination handle for '+p.title+': '+productHandle);
+    }
     if(isNew&&reserved.has(productHandle)){
       if(rules.mode!=='duplicate'){conflict('Destination handle reserved');continue}
-      productHandle=handle(p.handle.slice(0,240)+'-clone-'+slug(scan.source+p.id));
+      productHandle=handle(productHandle.slice(0,238)+'-clone-'+slug(scan.source+p.id));
       if(reserved.has(productHandle)){conflict('Duplicate copy already exists');continue}
     }
     if(isNew)reserved.add(productHandle);

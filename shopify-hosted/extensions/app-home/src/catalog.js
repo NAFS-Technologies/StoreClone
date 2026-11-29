@@ -1,0 +1,203 @@
+const PAGE_SIZE = 250;
+const MAX_PAGES = 200;
+const handlePattern = /^[a-z0-9][a-z0-9_-]{0,254}$/i;
+
+function publicHttps(value, base) {
+  const url = new URL(value, base);
+  if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+      !/[.][a-z]{2,}$/i.test(url.hostname) || /\.(localhost|local|internal|test)$/i.test(url.hostname)) {
+    throw new Error('Use a public HTTPS URL.');
+  }
+  return url;
+}
+
+async function publicPages(origin, path, key, fetchPage) {
+  const records = new Map();
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const url = new URL(path, origin);
+    url.searchParams.set('limit', String(PAGE_SIZE));
+    url.searchParams.set('page', String(page));
+    const response = await fetchPage(url.href, {credentials: 'omit', signal: AbortSignal.timeout(30000)});
+    if (!response.ok) throw new Error(`Source ${url.pathname} returned HTTP ${response.status}.`);
+    const rows = (await response.json())[key];
+    if (!Array.isArray(rows)) throw new Error(`The source did not return a public ${key} list.`);
+    const size = records.size;
+    for (const row of rows) {
+      if (!handlePattern.test(row?.handle ?? '') || typeof row.title !== 'string' || !row.title.trim()) {
+        throw new Error(`The source returned an invalid ${key} record.`);
+      }
+      records.set(row.handle, row);
+    }
+    if (rows.length > 0 && records.size === size) throw new Error(`Source pagination repeated for ${url.pathname}.`);
+    if (rows.length < PAGE_SIZE) return [...records.values()];
+  }
+  throw new Error('Source scan exceeded 50,000 records. Preview one collection at a time.');
+}
+
+function selectProducts(products, percentage) {
+  if (percentage === 100) return products;
+  const groups = new Map();
+  for (const product of products) {
+    const type = product.product_type || '';
+    if (!groups.has(type)) groups.set(type, []);
+    groups.get(type).push(product);
+  }
+  const count = Math.ceil(products.length * percentage / 100);
+  const selected = [];
+  for (let index = 0; selected.length < count; index++) {
+    for (const group of groups.values()) {
+      if (group[index]) selected.push(group[index]);
+      if (selected.length === count) break;
+    }
+  }
+  return selected;
+}
+
+function imageUrl(image, origin) {
+  const src = image?.src || image?.url;
+  if (!src || typeof src !== 'string') return null;
+  try {
+    const url = publicHttps(src, origin);
+    url.hash = '';
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+function descriptionHtml(html) {
+  // Keep basic formatting while dropping attributes and active or embedded content.
+  return String(html ?? '')
+    .replace(/<!--[\s\S]*?(?:-->|$)|<(script|style|iframe|object|svg)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+    .replace(/<[^<>]*>|[<>]/g, tag => {
+      const allowed = /^<(\/?)(p|br|strong|b|em|i|ul|ol|li|h[1-6]|blockquote|div|span|table|tbody|tr|td|th)(?=[\s/>])/i.exec(tag);
+      if (allowed) return `<${allowed[1]}${allowed[2].toLowerCase()}>`;
+      if (tag === '<') return '&lt;';
+      if (tag === '>') return '&gt;';
+      return '';
+    });
+}
+
+function toProduct(product, origin) {
+  const variants = product.variants ?? [];
+  const options = (product.options ?? []).map((option, index) => {
+    const position = index + 1;
+    const values = [...new Set(variants.map(variant => variant[`option${position}`]).filter(Boolean))];
+    return {name: option.name, position, values: values.map(name => ({name}))};
+  });
+  if (variants.length === 1 && options.length === 0) {
+    options.push({name: 'Title', position: 1, values: [{name: 'Default Title'}]});
+  }
+  const images = new Map();
+  const files = new Map();
+  for (const image of product.images ?? []) {
+    const url = imageUrl(image, origin);
+    if (!url) continue;
+    if (!files.has(url)) files.set(url, {originalSource: url, alt: image.alt ?? '', contentType: 'IMAGE'});
+    if (image.id != null) images.set(String(image.id), files.get(url));
+  }
+  if (options.length > 3 || variants.length > PAGE_SIZE || files.size > PAGE_SIZE) {
+    throw new Error('Exceeds the per-product option, variant or image limit.');
+  }
+
+  const input = {
+    handle: product.handle,
+    title: product.title,
+    descriptionHtml: descriptionHtml(product.body_html),
+    vendor: product.vendor ?? '',
+    productType: product.product_type ?? '',
+    tags: (Array.isArray(product.tags) ? product.tags : String(product.tags ?? '').split(','))
+      .map(tag => String(tag).trim()).filter(Boolean),
+    status: 'DRAFT',
+  };
+  if (files.size) input.files = [...files.values()];
+  if (variants.length) {
+    input.productOptions = options;
+    input.variants = variants.map(variant => {
+      const price = String(variant.price ?? '');
+      const compareAtPrice = String(variant.compare_at_price ?? '');
+      if (!/^\d+(\.\d{1,4})?$/.test(price) || (compareAtPrice && !/^\d+(\.\d{1,4})?$/.test(compareAtPrice))) {
+        throw new Error('A variant has an invalid source price.');
+      }
+      const optionValues = options.map(option => {
+        const name = variant[`option${option.position}`] ?? (options.length === 1 && option.name === 'Title' ? 'Default Title' : '');
+        if (!option.name || !name) throw new Error('A variant is missing an option value.');
+        return {optionName: option.name, name};
+      });
+      if (!optionValues.length) throw new Error('Variant options are unavailable.');
+      const file = images.get(String(variant.featured_image?.id));
+      return {
+        optionValues,
+        price,
+        ...(compareAtPrice ? {compareAtPrice} : {}),
+        ...(variant.barcode ? {barcode: String(variant.barcode)} : {}),
+        ...(file ? {file} : {}),
+        inventoryItem: {tracked: false, ...(variant.sku ? {sku: String(variant.sku)} : {})},
+      };
+    });
+  }
+  return input;
+}
+
+export async function prepareImport(source, percentage, destination, fetchPage = fetch) {
+  if (!Number.isInteger(percentage) || percentage < 1 || percentage > 100) {
+    throw new Error('Enter a whole percentage from 1 to 100.');
+  }
+  const url = publicHttps(source.trim());
+  const collectionMatch = /^\/collections\/([a-z0-9_-]+)\/?$/i.exec(url.pathname);
+  if (url.pathname !== '/' && !collectionMatch) throw new Error('Enter a Shopify storefront homepage or collection URL.');
+  const {origin} = url;
+  const warnings = [];
+  const collectionPath = collectionMatch ? `/collections/${collectionMatch[1]}/products.json` : null;
+  const [allProducts, allCollections, target] = await Promise.all([
+    publicPages(origin, collectionPath || '/products.json', 'products', fetchPage),
+    publicPages(origin, '/collections.json', 'collections', fetchPage).catch(error => {
+      warnings.push(`Collections unavailable. ${error.message}`);
+      return [];
+    }),
+    destination(),
+  ]);
+  const sourceOrigin = new Set([target.primaryUrl, `https://${target.domain}`].filter(Boolean).map(value => new URL(value).origin));
+  if (sourceOrigin.has(origin)) throw new Error('Choose a source different from the destination store.');
+
+  const products = selectProducts(allProducts, percentage).map(product => {
+    const row = {handle: product.handle, title: product.title};
+    const existingId = target.products.get(product.handle);
+    if (existingId) return {...row, existingId};
+    try {
+      const input = toProduct(product, origin);
+      const omitted = (product.images?.length ?? 0) - (input.files?.length ?? 0);
+      if (omitted > 0) warnings.push(`${product.title}: ${omitted} duplicate or unsupported image URLs omitted.`);
+      return {...row, input};
+    } catch (error) {
+      return {...row, issue: error.message};
+    }
+  });
+
+  const selected = new Set(products.filter(product => !product.issue).map(product => product.handle));
+  const collections = [];
+  const candidates = allCollections.filter(collection => !collectionMatch || collection.handle === collectionMatch[1]);
+  // Fetch a bounded batch so large catalogs leave room for Shopify storefront rate limits.
+  for (let offset = 0; offset < candidates.length; offset += 4) {
+    const batch = await Promise.all(candidates.slice(offset, offset + 4).map(async collection => {
+      const row = {handle: collection.handle, title: collection.title};
+      if (target.collections.has(row.handle)) return {...row, existingId: target.collections.get(row.handle)};
+      try {
+        const members = collectionMatch ? allProducts : await publicPages(origin, `/collections/${row.handle}/products.json`, 'products', fetchPage);
+        const handles = members.filter(product => selected.has(product.handle)).map(product => product.handle);
+        if (percentage < 100 && !handles.length) return null;
+        if (handles.length > PAGE_SIZE * 10) return {...row, issue: 'More than 2,500 selected members. Preview a smaller sample.'};
+        const src = imageUrl(collection.image, origin);
+        return {...row, handles, input: {
+          ...row,
+          descriptionHtml: descriptionHtml(collection.body_html),
+          ...(src ? {image: {src, altText: collection.image.alt ?? collection.image.altText ?? ''}} : {}),
+        }};
+      } catch (error) {
+        return {...row, issue: error.message};
+      }
+    }));
+    collections.push(...batch.filter(Boolean));
+  }
+  return {origin, target, products, collections, warnings, sourceProductCount: allProducts.length};
+}

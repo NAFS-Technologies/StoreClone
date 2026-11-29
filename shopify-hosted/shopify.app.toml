@@ -1,0 +1,17 @@
+client_id = "e0dce1ef1134f059cd60dd32e17bd662"
+name = "StoreClone Hosted"
+application_url = "https://shopify.dev/apps/default-app-home"
+embedded = true
+
+[access.admin]
+embedded_app_direct_api_access = true
+direct_api_mode = "online"
+
+[access_scopes]
+scopes = "read_products,write_products,write_files"
+
+[webhooks]
+api_version = "2026-10"
+
+[auth]
+redirect_urls = ["https://shopify.dev/apps/default-app-home/api/auth"]

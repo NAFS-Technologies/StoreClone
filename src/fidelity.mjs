@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {load} from 'cheerio';
 import {pages,checked} from './shopify.mjs';
 
 export const VARIANT_FIELDS=['price','compareAtPrice','sku','barcode','shipping'];
@@ -68,6 +69,7 @@ export function snapshotFields(product,input){
   return out;
 }
 const equalValue=(a,b,k)=>{
+  if(k==='descriptionHtml'&&a!==b)return load(a??'',{},false).html()===load(b??'',{},false).html();
   if(k==='tags')return JSON.stringify([...(a||[])].sort())===JSON.stringify([...(b||[])].sort());
   if(k==='price'||k==='compareAtPrice'||k==='cost')return a==null||b==null?a==null&&b==null:Number(a)===Number(b);
   if(k==='measurement')return JSON.stringify(a)===JSON.stringify(b);
