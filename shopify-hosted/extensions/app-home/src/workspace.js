@@ -15,7 +15,7 @@ export async function readHistory(storage,shop){if(!storage?.get)return [];try{c
 export function selectionPlan(plan,excluded,includeCollections=true){
  const products=plan.products.filter(p=>!excluded.has(p.handle));
  const included=new Set(products.filter(p=>!p.issue).map(p=>p.handle));
- const collections=includeCollections?plan.collections.map(c=>c.input?{...c,handles:c.handles.filter(h=>included.has(h))}:c).filter(c=>!c.input||c.handles.length):[];
+ const collections=includeCollections?plan.collections.map(c=>c.input?{...c,handles:c.handles.filter(h=>included.has(h))}:c).filter(c=>!c.input||c.handles.length||c.emptySource):[];
  return {...plan,products,collections};
 }
 export function catalogDelta(previous,current){
