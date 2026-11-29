@@ -45,8 +45,8 @@ try{
   await page.route('https://cdn.shopify.com/shopifycloud/app-bridge.js',route=>route.fulfill({status:200,contentType:'text/javascript',body:"window.shopify={idToken:async()=> 'fixture-token',toast:{show(){}},config:{shop:'destination.myshopify.com'}};customElements.define('s-app-nav',class extends HTMLElement{});"}));
   await page.goto(origin+'/?shop='+dest,{waitUntil:'domcontentloaded'});
   const waitPanel=async id=>{await page.waitForFunction(id=>!document.getElementById(id).hidden,id,{timeout:30000})};
-  const click=async id=>page.locator('#'+id).click();
-  const set=async(id,v,event='change')=>page.locator('#'+id).evaluate((e,{v,event})=>{if(typeof v==='boolean')e.checked=v;else e.value=v;e.dispatchEvent(new Event(event,{bubbles:true,composed:true}))},{v,event});
+  const click=async id=>page.locator('s-button#'+id).click();
+  const set=async(id,v,event='change')=>page.locator(':is(s-select,s-checkbox,s-text-field,s-search-field,s-number-field,s-url-field)#'+id).evaluate((e,{v,event})=>{if(typeof v==='boolean')e.checked=v;else e.value=v;e.dispatchEvent(new Event(event,{bubbles:true,composed:true}))},{v,event});
   await waitPanel('home-panel');
   assert.ok(await page.evaluate(()=>!!customElements.get('s-table')));
   await page.waitForFunction(()=>document.getElementById('home-activity').textContent.includes('No imports yet'));
@@ -85,7 +85,7 @@ try{
   await click('review-confirm-bottom');await click('execute');await waitPanel('result-panel');
   assert.equal(posts.find(x=>x.path==='/api/import').data.confirm,true);
   assert.match(await page.locator('#results').textContent(),/Verified/);assert.equal(new URL(page.url()).pathname,'/operations');
-  await page.locator('#result-history').click();await waitPanel('history-panel');
+  await page.locator('s-button#result-history').click();await waitPanel('history-panel');
   await page.waitForFunction(()=>document.querySelectorAll('#history-rows s-table-row').length===1);
   // Native responsive table layout, route loading, and no overflow at a compact viewport.
   await page.setViewportSize({width:390,height:844});
