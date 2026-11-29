@@ -106,7 +106,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
    else if(entity==='reviews')record.payload={...reviewExport(r,mappedProduct(mapping,conn.url,r.product_id).handle),...reviewExtras(r,conn.url,options)};
    else if(entity==='refund_archive'){if(!list(r.refunds).length){record.skip=true}else record.payload=refundExport(r)}
    else if(entity==='customer_merge'){
-    const p=normalizeCustomer(r,tag),id=await exactCustomer(query,p.input.email);
+    const p=normalizeCustomer(r,'scwoo-'+(await digest(JSON.stringify([conn.url,'customers',r.id]))).slice(0,48)),id=await exactCustomer(query,p.input.email);
     if(!id)record.issue='No existing customer with this exact email; run customer import first.';
     else record.payload=await previewCustomerMerge(p,id,query);
    }
@@ -232,7 +232,9 @@ async function action(plan,row,query){
   const matches=orders.nodes.filter(o=>o.tags.includes(tag));
   if(matches.length===1&&orders.nodes.length===1&&!orders.pageInfo.hasNextPage){if(plan.options?.modifiedAfter||plan.options?.auditExisting||p.cancellation||p.expectedRefund){const actual=await readOrderAudit(query,tag);if(actual.length!==1||!orderMatches(p,actual[0]))throw Error('Existing order differs from source; reconcile instead of rewriting financial history.');}return null;}
   if(orders.nodes.length||orders.pageInfo.hasNextPage)throw Error('Order duplicate lookup ambiguous.');
-  const customer=await exactCustomer(query,p.mail),order={...p.input,lineItems:await historicalLines(plan,p.lineItems,query)};
+  let customer=await exactCustomer(query,p.mail);
+  if(p.sourceCustomerId){const customerTag='scwoo-'+(await digest(JSON.stringify([plan.origin,'customers',p.sourceCustomerId]))).slice(0,48);const {customers}=await query('query HistoryMappedCustomer($q:String!){customers(first:3,query:$q){nodes{id tags} pageInfo{hasNextPage}}}',{q:'tag:'+quote(customerTag)});const matches=customers.nodes.filter(c=>c.tags.includes(customerTag));if(customers.pageInfo.hasNextPage||matches.length!==customers.nodes.length||matches.length>1||matches[0]&&customer&&matches[0].id!==customer)throw Error('Customer source mapping conflicts with order email.');customer=matches[0]?.id||customer;}
+  const order={...p.input,lineItems:await historicalLines(plan,p.lineItems,query)};
   if(p.sourceCustomerId&&!customer)throw Error('Registered customer not mapped by exact email. Migrate customers first.');
   if(customer)order.customer={toAssociate:{id:customer}};
   return async()=>{
