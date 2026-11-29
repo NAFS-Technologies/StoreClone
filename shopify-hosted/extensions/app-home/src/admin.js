@@ -1,3 +1,4 @@
+import {bulkCatalog} from './bulk-read.js';
 import {sharedImages} from './media.js';
 const DESTINATION = `query Destination {
   shop { name myshopifyDomain primaryDomain { url } currencyCode }
@@ -40,9 +41,12 @@ export async function adminQuery(query, variables) {
       body: JSON.stringify({query, variables}),
     });
     if (!response.ok && response.status !== 429) throw new Error(`Shopify returned HTTP ${response.status}.`);
-    const {data, errors} = response.status === 429 ? {} : await response.json();
+    const {data, errors,extensions} = response.status === 429 ? {} : await response.json();
     if (response.status === 429 || (errors?.length && errors.every(error => error.extensions?.code === 'THROTTLED'))) {
-      await new Promise(resolve => setTimeout(resolve, 300 * 2 ** attempt));
+      const throttle=extensions?.cost?.throttleStatus,requested=extensions?.cost?.requestedQueryCost;
+      const calculated=Number.isFinite(requested)&&Number.isFinite(throttle?.currentlyAvailable)&&throttle?.restoreRate>0?1000*Math.max(0,requested-throttle.currentlyAvailable)/throttle.restoreRate:0;
+      const retry=Number(response.headers?.get('retry-after'))*1000;
+      await new Promise(resolve => setTimeout(resolve,Math.min(30000,Math.max(300*2**attempt,calculated,Number.isFinite(retry)?retry:0))));
       continue;
     }
     if (errors?.length) throw new Error(errors.map(error => error.message).join(' '));
@@ -66,11 +70,12 @@ async function destinationHandles(query, operation, key) {
   return {handles,vendors:[...vendors],types:[...types],identities};
 }
 
-export async function readDestination(query = adminQuery, {inventory=false}={}) {
+export async function readDestination(query = adminQuery, {inventory=false,bulk=false,bulkOptions={}}={}) {
+  const read=async(kind,operation)=>{if(bulk){try{return await bulkCatalog(kind,query,bulkOptions)}catch{if(bulkOptions.stop?.())throw Error('Scan stopped.');bulkOptions.onFallback?.(kind)}}return destinationHandles(query,operation,kind)};
   const [{shop}, products, collections] = await Promise.all([
     query(DESTINATION),
-    destinationHandles(query, PRODUCTS, 'products'),
-    destinationHandles(query, COLLECTIONS, 'collections'),
+    read('products', PRODUCTS),
+    read('collections', COLLECTIONS),
   ]);
   const locations=inventory?await destinationLocations(query):[];
   return {name: shop.name, domain: shop.myshopifyDomain, primaryUrl: shop.primaryDomain?.url, currency: shop.currencyCode, products:products.handles,collections:collections.handles,vendors:products.vendors,types:products.types,productMappings:products.identities,collectionMappings:collections.identities,locations};
@@ -82,7 +87,7 @@ function checked(payload, key) {
   return payload[key];
 }
 
-export async function importCatalog(plan, progress, query = adminQuery, {stop=()=>false,prior=[],checkpoint=()=>{},claim=()=>{},persistent=false,deduplicate=false}={}) {
+export async function importCatalog(plan, progress, query = adminQuery, {stop=()=>false,prior=[],checkpoint=()=>{},claim=()=>{},persistent=false,deduplicate=false,adaptive=false}={}) {
   const {shop} = await query(DESTINATION);
   if (shop.myshopifyDomain !== plan.target.domain || shop.currencyCode !== plan.target.currency) {
     throw new Error('The destination store or currency changed. Generate a new preview.');
@@ -100,9 +105,10 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
     const lookup = kind === 'product' ? PRODUCT : COLLECTION;
     const key = `${kind}ByIdentifier`;
     const pending=rows.filter(row=>!priorByKey.has(kind+':'+row.handle));
-    for (let offset = 0; offset < pending.length; offset += 4) {
+    let width=4;
+    for (let offset = 0; offset < pending.length;) {
       if(stop())return false;
-      const chunk=pending.slice(offset,offset+4);
+      const chunk=pending.slice(offset,offset+width);offset+=chunk.length;const start=Date.now();
       await claim(chunk.map(row=>({kind,handle:row.handle})));
       const batch = await Promise.all(chunk.map(async row => {
         const item = {kind, title: row.title, handle: row.handle};
@@ -126,6 +132,7 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
       results.push(...batch);
       progress(results.length, total);
       await checkpoint([...results],batch);
+      if(adaptive){const slow=Date.now()-start>10000||batch.some(r=>r.status==='retryable'||r.status==='review');width=slow?Math.max(1,Math.floor(width/2)):Math.min(8,width+1);}
     }
     return true;
   }

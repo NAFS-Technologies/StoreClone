@@ -16,13 +16,15 @@ function source({count=1}={}){
  };
 }
 function target(){
- let journal=null,digest=null,writes=0;
+ let journal=null,digest=null,writes=0,run=null,runDigest=null;
  const query=async(q,v)=>{
   if(q.startsWith('query Destination')||q.startsWith('query FullStoreIdentity'))return {shop};
   if(q.startsWith('query ProductHandles'))return {products:{nodes:[],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('query CollectionHandles'))return {collections:{nodes:[],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'write_customers'}]}};
   if(q.startsWith('query StoreCloneState'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:null}};
+  if(q.startsWith('query FullRunLedger'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:run?{value:JSON.stringify(run),compareDigest:runDigest}:null}};
+  if(q.startsWith('mutation FullRunSave')){const f=v.fields[0];assert.equal(f.compareDigest,runDigest);run=JSON.parse(f.value);runDigest=String((Number(runDigest)||0)+1);return {metafieldsSet:{metafields:[{compareDigest:runDigest}],userErrors:[]}};}
   if(q.startsWith('query HistoryLock'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:journal?{value:JSON.stringify(journal),compareDigest:digest}:null}};
   if(q.startsWith('mutation HistoryCheckpoint')){assert.equal(v.fields[0].compareDigest,digest);journal=JSON.parse(v.fields[0].value);digest=String((Number(digest)||0)+1);assert.ok(!JSON.stringify(journal).includes(c.email));return {metafieldsSet:{metafields:[{compareDigest:digest}],userErrors:[]}};}
   if(q.startsWith('query HistoryCustomer'))return {customers:{nodes:[],pageInfo:{hasNextPage:false}}};

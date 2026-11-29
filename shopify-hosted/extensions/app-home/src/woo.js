@@ -117,7 +117,7 @@ function productMetadata(p,variants,input,fx,units){
  }
 }
 
-export async function prepareWooImport(conn,{percentage=100,fx=1,location='',demo=false,fields={},onPage=()=>{},stop=()=>false}={},destination,fetcher=fetch){
+export async function prepareWooImport(conn,{percentage=100,fx=1,location='',demo=false,fields={},auditExisting=false,onPage=()=>{},stop=()=>false}={},destination,fetcher=fetch){
   if(!Number.isInteger(percentage)||percentage<1||percentage>100)throw Error('Enter a whole percentage from 1 to 100');
   if(!Number.isFinite(fx)||fx<=0||fx>1000000)throw Error('Enter a valid currency multiplier');
   const read=wooRead(conn,fetcher),target=await destination();
@@ -143,7 +143,7 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
       const identity=JSON.stringify([conn.url,row.sourceId]),mapped=target.productMappings?.get(identity);
       if(target.productMappings?.has(identity)&&!mapped)throw Error('Multiple destination products share this migration identity');
       const existingId=mapped?.id||target.products.get(handle);
-      if(existingId){products.push({...row,existingId,...(mapped?{destinationHandle:mapped.handle}:{})});}
+      if(existingId&&(!auditExisting||!mapped)){products.push({...row,existingId,...(mapped?{destinationHandle:mapped.handle}:{})});}
       else{
         const vars=p.type==='variable'?await wooPages(read,'products/'+p.id+'/variations',{cap:250,stop}):[];
         const {product,stock}=normalized(p,vars,fx,location);
@@ -154,7 +154,7 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
         if(fields.vendor===false)delete input.vendor;
         if(fields.tags===false)delete input.tags;
         if(location)for(let i=0;i<input.variants.length;i++){const v=input.variants[i],s=stock[i];if(s.quantity!==null){v.inventoryItem.tracked=true;v.inventoryQuantities=[{locationId:location,name:'available',quantity:s.quantity}];v.inventoryPolicy=s.policy}}
-        products.push({...row,input});
+        if(existingId){const {status,...expectedInput}=input;products.push({...row,existingId,destinationHandle:mapped.handle,expectedInput});}else products.push({...row,input});
       }
       for(const c of arr(p.categories)){const a=byCategory.get(c.id)||[];a.push(handle);byCategory.set(c.id,a);}
       for(const b of arr(p.brands)){if(!isId(b.id)||!str(b.name))continue;const a=brands.get(b.id)||{...b,name:b.name,slug:b.slug,handles:[]};a.handles.push(handle);brands.set(b.id,a)}
@@ -171,10 +171,11 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
       occupied.add(handle);
       const row={handle,title:c.name,sourceId:'woo:'+kind+':'+c.id,...(!handles.length?{emptySource:true}:{})};
       const identity=JSON.stringify([conn.url,row.sourceId]),mapped=target.collectionMappings?.get(identity);if(target.collectionMappings?.has(identity)&&!mapped){collections.push({...row,issue:'Multiple destination collections share this migration identity'});continue}
-      const existingId=mapped?.id||target.collections.get(handle);if(existingId){collections.push({...row,existingId,...(mapped?{destinationHandle:mapped.handle}:{})});continue}
+      const existingId=mapped?.id||target.collections.get(handle);if(existingId&&(!auditExisting||!mapped)){collections.push({...row,existingId,...(mapped?{destinationHandle:mapped.handle}:{})});continue}
       if(handles.length>2500){collections.push({...row,issue:'More than 2,500 selected members; use a smaller migration sample'});continue}
       let image;try{if(c.image?.src&&fields.images!==false)image={src:publicHttps(c.image.src,conn.url).href,altText:str(c.image.alt)}}catch{}
-      collections.push({...row,handles,input:{handle,title:c.name,descriptionHtml:descriptionHtml(c.description),...(fields.metadata!==false&&sourceSeo(c)?{seo:sourceSeo(c)}:{}),...(image?{image}:{})}});
+      const input={handle,title:c.name,descriptionHtml:descriptionHtml(c.description),...(fields.metadata!==false&&sourceSeo(c)?{seo:sourceSeo(c)}:{}),...(image?{image}:{})};
+      if(existingId)collections.push({...row,existingId,destinationHandle:mapped.handle,handles,expectedInput:input});else collections.push({...row,handles,input});
     }
   }
   warnings.push('New products are drafts. Existing handles are preserved. Source stock may change before import; re-scan after cutover.');
