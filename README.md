@@ -46,6 +46,10 @@ The SQLite worker uses a renewable exclusive database lease. Each import operati
 
 Run `npm run preflight:shopify` with `STORECLONE_TEST_SOURCE_SHOP`, `STORECLONE_TEST_SOURCE_TOKEN`, `STORECLONE_TEST_DESTINATION_SHOP` and `STORECLONE_TEST_DESTINATION_TOKEN` set in a private local environment. Use two distinct authorized development stores. The check performs only read-only API requests: verifies API version, shop identity, installation scopes, and validates the actual application GraphQL documents against each store's introspected schema. Tokens and raw shop data are not printed. This is a prerequisite, not proof that installation, writes, reconciliation, theme activation or review gates pass. See `docs/RELEASE-GATES.md`.
 
+## Shopify-native merchant interface
+
+The embedded UI uses Shopify App Bridge and the stable Polaris 2 web-component CDN (`polaris-2.js`). Home, Imports, Import history, Schedules and Settings are native admin navigation destinations. The import wizard separates source, record selection, mapping and review; Shopify tables provide responsive list layouts, selection/filtering, pagination, status badges and loading states. Maps use structured editors (taxonomy destination IDs remain an advanced manual field). The native confirmation overlay protects import, rollback, stop, resume, schedule and connection actions. Existing server-side rules and job endpoints are preserved. Run `npm run test:ui` after `npx playwright install chromium` to test the workflow with mocked API responses in Chromium; no Shopify store is modified. A real embedded development-store visual/accessibility test and Shopify Built for Shopify review remain separate release requirements.
+
 
 ## WooCommerce catalog migration
 
