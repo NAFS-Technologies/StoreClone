@@ -62,7 +62,7 @@ export async function previewFullStore(conn,input,{query=adminQuery,fetcher=fetc
  return {origin:conn.url,target,sourceCurrency,config,counts,catalog,warnings};
 }
 function newModule(entity,total){
- return {entity,total,processed:0,created:0,skipped:0,review:0,exported:0,verified:0,state:'pending',exceptions:[],omittedExceptions:0};
+ return {entity,total,processed:0,created:0,skipped:0,review:0,exported:0,verified:0,auditMissing:0,state:'pending',exceptions:[],omittedExceptions:0};
 }
 function addException(summary,record){
  if(summary.exceptions.length<500)summary.exceptions.push(record);
@@ -82,7 +82,7 @@ async function verifyCatalogMappings(plan,query,summary,progress,stop){
   if(stop())return false;
   if(row.issue)continue;
   const current=mapping.get(sourceKey(plan.origin,row));
-  if(!current?.id){summary.review++;addException(summary,{handle:row.handle,reason:'No verified app-owned destination mapping.'});continue}
+  if(!current?.id){summary.auditMissing++;addException(summary,{handle:row.handle,reason:'No verified app-owned destination mapping.'});continue}
   summary.verified++;
  }
  progress({...summary});
@@ -164,7 +164,7 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
    const moduleProgress=s=>{Object.assign(summary,s);progress(structuredClone(report))};
    if(['products','collections'].includes(summary.entity)){
     const ok=await runCatalogRows(preview.catalog,summary.entity,config,summary,query,stop,moduleProgress);
-    summary.state=ok?(summary.review?'review':'complete'):'interrupted';
+    summary.state=ok?(summary.review||summary.auditMissing?'review':'complete'):'interrupted';
     if(!ok){report.state=stop()?'paused':'interrupted';await publish();break;}
    }else{
     const options={...(summary.entity==='product_updates'?{location:config.stock}:{}),...(summary.entity==='reviews'?{reviewerIdentity:config.reviewerIdentity}:{}),...(['orders','orders_audit'].includes(summary.entity)?{terminalOrders:config.terminalOrders}:{})};
@@ -187,7 +187,7 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
    }
    await publish();
   }
-  if(report.state==='running')report.state=report.modules.some(x=>x.review||x.state==='review')?'review':'complete';
+  if(report.state==='running')report.state=report.modules.some(x=>x.review||x.auditMissing||x.state==='review')?'review':'complete';
  }catch{report.state='interrupted';const active=report.modules.find(x=>x.state==='running');if(active){active.state='interrupted';addException(active,{reason:'Source, permission or destination verification failed; rescan and inspect checkpoints.'})}}
  report.finishedAt=new Date().toISOString();await publish();return report;
 }
