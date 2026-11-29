@@ -106,7 +106,7 @@ export async function mergeCollectionMembers(row,origin,ids,query){
  return {id:row.existingId,handle:row.handle};
 }
 
-export async function importCatalog(plan, progress, query = adminQuery, {stop=()=>false,prior=[],checkpoint=()=>{},claim=()=>{},persistent=false,deduplicate=false,adaptive=false,runId}={}) {
+export async function importCatalog(plan, progress, query = adminQuery, {stop=()=>false,prior=[],checkpoint=()=>{},claim=()=>{},persistent=false,deduplicate=false,adaptive=false}={}) {
   const {shop} = await query(DESTINATION);
   if (shop.myshopifyDomain !== plan.target.domain || shop.currencyCode !== plan.target.currency) {
     throw new Error('The destination store or currency changed. Generate a new preview.');
@@ -159,7 +159,7 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
 
   const productsFinished=await run(plan.products, 'product', async row => {
     const input=await reuse(row.input);
-    const {productSet} = await query(CREATE_PRODUCT, {input: {...input,...(persistent?{metafields:[...(input.metafields||[]),...marker(row),...(runId?[{namespace:'$app',key:'storeclone_run_id',type:'single_line_text_field',value:runId}]:[])]}:{})}});
+    const {productSet} = await query(CREATE_PRODUCT, {input: {...input,...(persistent?{metafields:[...(input.metafields||[]),...marker(row)]}:{})}});
     const product = checked(productSet, 'product');
     if (product.handle === row.handle) productIds.set(row.handle, product.id);
     return product;
