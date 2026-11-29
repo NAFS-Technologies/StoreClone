@@ -9,8 +9,9 @@ assert.match(config,/target\s*=\s*"admin\.app\.home\.render"/);
 for(const name of ['shopify.app.toml','shopify.app.gear-and-go.toml']){
  const app=await readFile(new URL(name,base),'utf8');
  assert.match(app,/embedded_app_direct_api_access\s*=\s*true/);
- assert.match(app,/direct_api_mode\s*=\s*"online"/);
+ assert.match(app,/direct_api_mode\s*=\s*"offline"/);
  assert.match(app,/read_files/);
+ for(const scope of ["write_customers","write_orders","read_all_orders","write_discounts","write_content","write_online_store_navigation"])assert.ok(app.includes(scope),scope+" missing");
  assert.match(app,/\[product\.metafields\.app\.storeclone_source_identity\]/);
  assert.match(app,/\[collection\.metafields\.app\.storeclone_source_identity\]/);
  assert.equal((app.match(/access\.admin\s*=\s*"merchant_read"/g)||[]).length,2);

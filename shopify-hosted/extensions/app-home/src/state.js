@@ -4,7 +4,7 @@ const NS='storeclone',KEY='workspace_v1',MAX_BYTES=110000;
 export const MAX_BATCH=500;
 const states=new Set(['pending','started','created','verified','skipped','review','retryable','archived','archive_started']);
 const keyOf=(kind,handle)=>kind+':'+handle;
-const fieldsList=['images','description','vendor','tags','collections'];
+const fieldsList=['images','description','vendor','tags','collections','metadata'];
 const clip=(v,n=120)=>String(v??'').trim().slice(0,n);
 const gid=(v,kind)=>typeof v==='string'&&new RegExp('^gid://shopify/'+kind+'/\\d+$').test(v);
 const size=v=>new TextEncoder().encode(JSON.stringify(v)).byteLength;

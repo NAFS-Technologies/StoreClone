@@ -19,7 +19,7 @@ export function connection(source,key,secret){
 export function wooRead(conn,fetcher=fetch){
   const basic='Basic '+btoa(conn.key+':'+conn.secret);
   return async(path,params={})=>{
-    if(!/^(?:products(?:\/(?:categories|reviews|\d+\/variations))?|settings\/general\/woocommerce_currency|orders)$/.test(path))throw Error('Unsupported WooCommerce resource');
+    if(!/^(?:products(?:\/(?:categories|reviews|\d+\/variations))?|settings\/general\/woocommerce_currency|orders|customers|coupons)$/.test(path))throw Error('Unsupported WooCommerce resource');
     const url=new URL(conn.url+'/wp-json/wc/v3/'+path);
     for(const [k,v] of Object.entries(params))url.searchParams.set(k,String(v));
     let response;
@@ -93,6 +93,28 @@ function normalized(p,vars,fx,location){
   });
   return {product:{handle:safeSlug(p.slug,p.id),title:p.name,body_html:p.description||p.short_description,product_type:arr(p.categories)[0]?.name||'',vendor:arr(p.brands)[0]?.name||'',tags:uniq(arr(p.tags).map(t=>t.name)),options:attrs.map(a=>({name:a.name})),variants:mapped,images},stock};
 }
+
+function productMetadata(p,variants,input,fx){
+ const meta=x=>new Map(arr(x.meta_data).filter(m=>typeof m?.key==='string'&&['string','number'].includes(typeof m.value)).map(m=>[m.key,String(m.value)]));
+ const fields=meta(p),plain=(x,n)=>descriptionHtml(String(x||'')).replace(/<[^>]*>/g,' ').trim().slice(0,n);
+ const title=plain(fields.get('_yoast_wpseo_title')||fields.get('rank_math_title')||p.yoast_head_json?.title,70);
+ const description=plain(fields.get('_yoast_wpseo_metadesc')||fields.get('rank_math_description')||p.yoast_head_json?.description,320);
+ const seo={...(title&&!title.includes('%%')?{title}:{}),...(description&&!description.includes('%%')?{description}:{})};
+ if(Object.keys(seo).length)input.seo=seo;
+ const metafields=[],short=plain(p.short_description,20000);
+ if(short)metafields.push({namespace:'woocommerce',key:'short_description',type:'multi_line_text_field',value:short});
+ const attrs=arr(p.attributes).filter(a=>!a.variation&&str(a.name).trim()).slice(0,100).map(a=>({name:str(a.name).slice(0,255),values:arr(a.options).slice(0,100).map(v=>str(v).slice(0,255)).filter(Boolean)}));
+ if(attrs.length&&JSON.stringify(attrs).length<=32000)metafields.push({namespace:'woocommerce',key:'attributes',type:'json',value:JSON.stringify(attrs)});
+ if(metafields.length)input.metafields=metafields;
+ for(let i=0;i<input.variants.length;i++){
+  const v=variants[i],dest=input.variants[i];if(!v)continue;
+  const fields=meta(v),cost=fields.get('_wc_cog_cost')||fields.get('_alg_wc_cog_cost');
+  if(cash(cost))dest.inventoryItem.cost=money(cost,fx);
+  if(typeof v.virtual==='boolean')dest.inventoryItem.requiresShipping=!v.virtual;
+  if(['taxable','none'].includes(v.tax_status))dest.taxable=v.tax_status==='taxable';
+ }
+}
+
 export async function prepareWooImport(conn,{percentage=100,fx=1,location='',demo=false,fields={},onPage=()=>{},stop=()=>false}={},destination,fetcher=fetch){
   if(!Number.isInteger(percentage)||percentage<1||percentage>100)throw Error('Enter a whole percentage from 1 to 100');
   if(!Number.isFinite(fx)||fx<=0||fx>1000000)throw Error('Enter a valid currency multiplier');
@@ -120,6 +142,7 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
         const vars=p.type==='variable'?await wooPages(read,'products/'+p.id+'/variations',{cap:250,stop}):[];
         const {product,stock}=normalized(p,vars,fx,location);
         const input=toProduct(product,conn.url);
+        if(fields.metadata!==false)productMetadata(p,p.type==='variable'?vars:[p],input,fx);
         if(fields.images===false){delete input.files;for(const v of input.variants||[])delete v.file;}
         if(fields.description===false)delete input.descriptionHtml;
         if(fields.vendor===false)delete input.vendor;

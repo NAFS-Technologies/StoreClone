@@ -8,7 +8,9 @@ import {nextBatch,mappingSuggestions,transformPlan,collectionsOnly} from './cont
 import {readHistory,normalizeHistory,migrationId,migrationPath,readRoute,migrationSummary,persistMigration,upsertMigration,selectCatalog,resourceStatus,filterResources,changeSelection,pageRows} from './workspace.js';
 import {Migrations,SourceCatalogs,Settings,SourceForm,OptionsForm,MigrationDetail,Catalog,ResourceDetail,Review,Activity,Unavailable} from './pages.jsx';
 
-const defaultFields={images:true,description:true,vendor:true,tags:true,collections:true};
+import {AdditionalMigration} from './AdditionalMigration.jsx';
+
+const defaultFields={images:true,description:true,vendor:true,tags:true,collections:true,metadata:true};
 const runtime=()=>globalThis.shopify;
 function toast(message,error=false){runtime()?.toast?.show(message,{isError:error})}
 function loading(on){runtime()?.loading?.(on)}
@@ -173,6 +175,7 @@ function StoreClone(){
   else if(!identity)page=<s-page heading="Migrations"><s-section><s-spinner accessibilityLabel="Loading migrations"/></s-section></s-page>;
   else if(route.page==='index')page=<Migrations {...context}/>;
   else if(route.page==='catalogs')page=<SourceCatalogs {...context}/>;
+  else if(route.page==='additional')page=<AdditionalMigration identity={identity} disabled={!!pending||!!stateError||!!busy}/>;
   else if(route.page==='settings')page=<Settings identity={identity} prefs={prefs} save={savePrefs} {...safety} busy={busy} error={error}/>;
   else if(route.page==='new')page=<SourceForm {...{go,platform,source,secret,setKey,setSecret,error}} consumerKey={key} choosePlatform={choosePlatform} setSource={sourceChanged} next={nextSource} restoring={restoring} {...presetProps}/>;
   else if(route.page==='options'&&(!source||platform==='woocommerce'&&(!key||!secret)&&busy!=='scan'))page=<SourceForm {...{go,platform,source,secret,setKey,setSecret,error}} consumerKey={key} choosePlatform={choosePlatform} setSource={sourceChanged} next={nextSource} restoring={restoring} {...presetProps}/>;
@@ -185,5 +188,5 @@ function StoreClone(){
     else page=<MigrationDetail {...context}/>;
   }else if(route.id&&viewRecord)page=<MigrationDetail {...context} activePlan={null} record={viewRecord}/>;
   else page=<Unavailable go={go}/>;
-  return <><s-app-nav><s-link href="/migrations">Migrations</s-link><s-link href="/catalogs">Source catalogs</s-link><s-link href="/settings">Settings</s-link></s-app-nav>{page}</>;
+  return <><s-app-nav><s-link href="/migrations">Migrations</s-link><s-link href="/catalogs">Source catalogs</s-link><s-link href="/additional">Additional data</s-link><s-link href="/settings">Settings</s-link></s-app-nav>{page}</>;
 }
