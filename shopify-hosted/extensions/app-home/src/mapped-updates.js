@@ -11,7 +11,7 @@ export function scalarPatch(p){
  const seo=sourceSeo(p);
  return {title:p.name,descriptionHtml:descriptionHtml(p.description||p.short_description),vendor:text(list(p.brands)[0]?.name),productType:text(list(p.categories)[0]?.name),...(seo?{seo}:{})};
 }
-const PRODUCT='query CutoverProduct($id:ID!){product(id:$id){id handle status updatedAt title descriptionHtml vendor productType options{id name} seo{title description} metafield(namespace:"$app",key:"storeclone_source_identity"){value} variants(first:250){nodes{id sku price compareAtPrice selectedOptions{name value} inventoryItem{id tracked unitCost{amount}}} pageInfo{hasNextPage}}}}';
+const PRODUCT='query CutoverProduct($id:ID!){product(id:$id){id handle status updatedAt title descriptionHtml vendor productType options{id name} media(first:1){nodes{id}} seo{title description} metafield(namespace:"$app",key:"storeclone_source_identity"){value} variants(first:250){nodes{id sku price compareAtPrice selectedOptions{name value} inventoryItem{id tracked unitCost{amount}}} pageInfo{hasNextPage}}}}';
 const LEVEL='query CutoverStock($id:ID!,$location:ID!){inventoryItem(id:$id){id tracked inventoryLevel(locationId:$location){quantities(names:["available"]){name quantity}}}}';
 function verifyIdentity(p,origin,sourceId){
  let marker;try{marker=JSON.parse(p?.metafield?.value)}catch{}
@@ -38,6 +38,7 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
   if(!same(old,next)){scalar[k]=next;before[k]=old}
  }
  const patches=[],quantities=[],used=new Set(),variantBefore=[],additions=[],sourceSkus=new Set(),combos=new Set();
+ const images=[];if(fields.fillImages&&dest.status==='DRAFT'&&dest.media?.nodes?.length===0){for(const i of list(source.images)){try{const url=publicHttps(i.src);if(url.origin===new URL(origin).origin&&!url.search&&!url.hash&&/\.(?:jpe?g|png|webp|gif)$/i.test(url.pathname)&&!images.some(x=>x.originalSource===url.href))images.push({originalSource:url.href,mediaContentType:'IMAGE',alt:text(i.alt).slice(0,255)})}catch{}}if(images.length>250)throw Error('Too many source images.');}
  for(const v of raw){
   if(v.downloadable||source.type==='variable'&&v.status&&v.status!=='publish')throw Error('Disabled or downloadable variant.');
   const sku=text(v.sku);if(sku&&sourceSkus.has(sku))throw Error('Duplicate source SKU.');if(sku)sourceSkus.add(sku);
@@ -79,12 +80,13 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
   }
  }
  if(used.size!==dest.variants.nodes.length||dest.variants.nodes.length+additions.length>250)throw Error('Existing variants differ or the variant limit is exceeded.');
- return {id:dest.id,origin,sourceId:source.id,handle:dest.handle,updatedAt:dest.updatedAt,scalar,before,patches,variantBefore,quantities,additions,variantIds:dest.variants.nodes.map(v=>v.id),changeCount:Object.keys(scalar).length+patches.length+quantities.length+additions.length};
+ return {id:dest.id,origin,sourceId:source.id,handle:dest.handle,updatedAt:dest.updatedAt,scalar,before,patches,variantBefore,quantities,additions,images,variantIds:dest.variants.nodes.map(v=>v.id),changeCount:Object.keys(scalar).length+patches.length+quantities.length+additions.length+images.length};
 }
 export async function mappedProductAction(payload,query){
  const {product:p}=await query(PRODUCT,{id:payload.id});verifyIdentity(p,payload.origin,payload.sourceId);
  if(p.updatedAt!==payload.updatedAt||p.handle!==payload.handle||p.variants.pageInfo.hasNextPage||!same(p.variants.nodes.map(v=>v.id),payload.variantIds))throw Error('Destination changed since preview. Rescan.');
  for(const q of payload.quantities)if(await inventoryQuantity(query,q.inventoryItemId,q.locationId)!==q.changeFromQuantity)throw Error('Destination stock changed since preview. Rescan.');
+ if(payload.images?.length&&(p.status!=='DRAFT'||p.media?.nodes?.length!==0))throw Error('Gallery changed since preview.');
  if(payload.additions?.length&&p.status!=='DRAFT')throw Error('New variants can only be added to a draft.');
  if(!payload.changeCount)return null;
  return async()=>{
@@ -96,6 +98,7 @@ export async function mappedProductAction(payload,query){
    const {productVariantsBulkUpdate:r}=await query('mutation CutoverPrices($id:ID!,$variants:[ProductVariantsBulkInput!]!){productVariantsBulkUpdate(productId:$id,variants:$variants,allowPartialUpdates:false){productVariants{id} userErrors{field}}}',{id:payload.id,variants:payload.patches});
    if(r?.userErrors?.length||r?.productVariants?.length!==payload.patches.length)throw Error('Variant update not verified.');
   }
+  if(payload.images?.length){const {productUpdate:r}=await query('mutation FillMappedGallery($product:ProductUpdateInput!,$media:[CreateMediaInput!]!){productUpdate(product:$product,media:$media){product{id} userErrors{field}}}',{product:{id:payload.id},media:payload.images});if(r?.userErrors?.length||r?.product?.id!==payload.id)throw Error('Media submission requires reconciliation.');}
   if(payload.additions?.length){
    const {productVariantsBulkCreate:r}=await query('mutation AddMappedVariants($id:ID!,$variants:[ProductVariantsBulkInput!]!){productVariantsBulkCreate(productId:$id,variants:$variants){productVariants{id sku} userErrors{field}}}',{id:payload.id,variants:payload.additions});
    if(r?.userErrors?.length||r?.productVariants?.length!==payload.additions.length||payload.additions.some(v=>!r.productVariants.some(a=>a.sku===v.inventoryItem.sku)))throw Error('New variants require reconciliation.');
@@ -111,6 +114,7 @@ export async function mappedProductAction(payload,query){
   for(const v of payload.patches){
    const a=actual.variants.nodes.find(x=>x.id===v.id);if(!a||'price' in v&&!sameMoney(v.price,a.price)||'compareAtPrice' in v&&!sameMoney(v.compareAtPrice,a.compareAtPrice)||v.inventoryItem&&!sameMoney(v.inventoryItem.cost,a.inventoryItem?.unitCost?.amount))throw Error('Variant reconciliation failed.');
   }
+  if(payload.images?.length&&!actual.media?.nodes?.length)throw Error('Gallery submission not observed.');
   if(payload.additions?.some(v=>actual.variants.nodes.filter(a=>a.sku===v.inventoryItem.sku&&sameMoney(a.price,v.price)).length!==1))throw Error('New variant reconciliation failed.');
   for(const q of payload.quantities)if(await inventoryQuantity(query,q.inventoryItemId,q.locationId)!==q.quantity)throw Error('Inventory reconciliation failed.');
   return actual;
