@@ -30,7 +30,7 @@
         <s-paragraph>Move a catalog from another Shopify store into <s-text type="strong" id="home-shop"></s-text>. Choose exactly which products, collections, inventory and storefront content to import.</s-paragraph>
         <s-box borderWidth="small" borderRadius="base" padding="base">
           <s-stack direction="inline" gap="base" alignItems="center">
-            <s-icon type="import" size="large"></s-icon>
+            <s-icon type="product" size="large"></s-icon>
             <s-stack gap="small-200"><s-text type="strong">Import from a store URL</s-text><s-text color="subdued">Discover public catalog data and optional storefront images.</s-text></s-stack>
             <s-button data-route="/imports">Start import</s-button>
           </s-stack>
@@ -105,7 +105,7 @@
       <s-table id="product-table" paginate>
         <s-box slot="filters" padding="base">
           <s-stack gap="small">
-            <s-search-field id="search" label="Search products" labelAccessibilityVisibility="exclusive" placeholder="Search by title, handle, brand or product type"></s-search-field>
+            <s-search-field id="search" label="Search products" placeholder="Search by title, handle, brand or product type"></s-search-field>
             <div class="form-grid two"><s-select id="vendor-filter" label="Brand / vendor"><s-option value="">All brands</s-option></s-select><s-select id="type-filter" label="Product type"><s-option value="">All types</s-option></s-select></div>
             <s-stack direction="inline" alignItems="center" justifyContent="space-between">
               <s-text id="selection-count" type="strong"></s-text>

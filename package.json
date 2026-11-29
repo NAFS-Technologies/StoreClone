@@ -10,7 +10,8 @@
     "start": "node src/server.mjs",
     "test": "node --test",
     "check": "node --check src/server.mjs && node --check public/app.js && node --test",
-    "preflight:shopify": "node scripts/shopify-preflight.mjs"
+    "preflight:shopify": "node scripts/shopify-preflight.mjs",
+    "test:ui": "node scripts/test-ui.mjs"
   },
   "dependencies": {
     "cheerio": "1.1.2",
@@ -19,6 +20,7 @@
   },
   "devDependencies": {
     "acorn": "8.15.0",
-    "graphql": "16.14.2"
+    "graphql": "16.14.2",
+    "playwright": "1.58.2"
   }
 }

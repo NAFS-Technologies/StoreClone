@@ -20,3 +20,7 @@ jobs:
       - run: |
           for file in src/*.mjs public/*.js test/*.mjs; do node --check "$file"; done
           npm test
+      - name: Install Chromium for merchant UI tests
+        run: npx playwright install --with-deps chromium
+      - name: Test merchant workflow in Chromium
+        run: npm run test:ui

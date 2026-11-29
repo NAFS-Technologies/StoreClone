@@ -59,12 +59,13 @@ function toast(message,error=false){
 function errorMessage(e){return e instanceof Error?e.message:String(e)}
 function show(id){
   for(const p of panels)$(p).hidden=p!==id;
+  $(id).querySelector('[data-page-error]')?.remove();
   document.getElementById('app').setAttribute('aria-busy',String(id==='loading-panel'));
   window.scrollTo({top:0,behavior:'instant'});
 }
 function contextUrl(path){
   const u=new URL(path,location.origin);
-  for(const [k,v] of new URLSearchParams(location.search))if(!u.searchParams.has(k)&&['shop','host','embedded','locale','session','id_token'].includes(k))u.searchParams.set(k,v);
+  for(const [k,v] of new URLSearchParams(location.search))if(!u.searchParams.has(k)&&['shop','host','embedded','locale'].includes(k))u.searchParams.set(k,v);
   return u.pathname+u.search;
 }
 function attachNav(){
@@ -82,7 +83,7 @@ function attachNav(){
   // App Bridge may issue a same-origin navigation directly instead of a DOM click.
   if(window.navigation?.addEventListener)window.navigation.addEventListener('navigate',e=>{
     const u=new URL(e.destination.url);
-    if(e.canIntercept&&e.navigationType!=='traverse'&&u.origin===location.origin&&Object.hasOwn(routes,u.pathname)&&!e.hashChange){
+    if(e.canIntercept&&!e.destination.sameDocument&&e.navigationType!=='traverse'&&u.origin===location.origin&&Object.hasOwn(routes,u.pathname)&&!e.hashChange){
       e.intercept({handler:()=>route(u.pathname)});
     }
   });
@@ -92,7 +93,7 @@ function handleError(e){
   if(!$('source-panel').hidden)banner('source-notice',message,'critical');
   else if(!$('config-panel').hidden)banner('config-notice',message,'critical');
   else if(!$('result-panel').hidden)banner('result-error',message,'critical');
-  else toast(message,true);
+  else {toast(message,true);const panel=panels.find(p=>!$(p).hidden);if(panel){const old=$(panel).querySelector('[data-page-error]');if(old)old.remove();const b=element('s-banner',message,{tone:'critical',dismissible:true,'data-page-error':true,slot:'supplemental-start'});$(panel).append(b)}}
 }
 async function perform(b,fn){
   if(b.disabled||b.loading)return;
@@ -188,7 +189,7 @@ function sourceMode(){
 function openModal(id){$(id).showOverlay()}
 function closeModal(id){$(id).hideOverlay()}
 function confirm(title,message,label,handler,critical=false){
-  confirmAction=handler;$('confirm-dialog').setAttribute('heading',title);text('confirm-text',message);text('execute',label);
+  if(jobBusy)return;confirmAction=handler;$('confirm-dialog').setAttribute('heading',title);text('confirm-text',message);text('execute',label);
   $('execute').setAttribute('tone',critical?'critical':'auto');openModal('confirm-dialog');
 }
 async function scanSource(){
@@ -320,7 +321,7 @@ async function startSelection(job){
   await renderScan(1);
 }
 function updateRuleAvailability(){
-  const authorized=!!scan?.sourceShop||!!scan?.currency;
+  const authorized=!!scan?.sourceShop;
   $('f-inventory').disabled=!authorized||!checked('f-variants');
   $('f-cost').disabled=!authorized||!checked('f-variants');
   $('f-metafields').disabled=!scan?.metadataScanned;
@@ -480,10 +481,10 @@ function renderNotes(){
 function confirmImport(){
   if(!preview)return;
   const id=preview.id;
-  confirm('Confirm import','Apply '+amount(preview.totalOperations)+' reviewed operations to '+me.shop+'? New products will be drafts. Selected existing fields may change. Rollback is limited to supported existing-product fields.','Start import',async()=>{const r=await request('import',{previewId:id,confirm:true});await poll(r.id)});
+  confirm('Confirm import','Apply '+amount(preview.totalOperations)+' reviewed operations to '+me.shop+'? New products will be drafts. Selected existing fields may change. Rollback is limited to supported existing-product fields.','Start import',async()=>{const r=await request('import',{previewId:id,confirm:true});void poll(r.id).catch(handleError)});
 }
 function renderResult(job){
-  report=job;resultPage=1;rollbackIds.clear();$('result-search').value='';$('result-filter').value='';show('result-panel');
+  report=job;resultPage=1;rollbackIds.clear();text('rollback','Rollback selected changes');$('result-search').value='';$('result-filter').value='';show('result-panel');
   text('result-heading',kindLabels[job.kind]||'Import results');setBadge('result-status',job.status);
   const records=job.result?.records||[];
   stats('result-counts',[['Verified',records.filter(r=>r.status==='verified').length],['Submitted',records.filter(r=>r.status==='submitted').length],['Needs review',records.filter(r=>r.status==='review_required').length],['Skipped',records.filter(r=>r.status==='skipped').length]]);
@@ -574,7 +575,7 @@ function initActions(){
   action('add-mapping',async()=>mappingRow());$('save-mapping').addEventListener('click',()=>{try{saveMapping()}catch(e){banner('mapping-error',errorMessage(e),'critical')}});
   for(const id of ['review-confirm','review-confirm-bottom'])action(id,async()=>confirmImport());
   action('execute',async()=>{if(!confirmAction||jobBusy)return;const fn=confirmAction;confirmAction=null;closeModal('confirm-dialog');jobBusy=true;try{await fn()}finally{jobBusy=false}});
-  $('confirm-dialog').addEventListener('afterhide',()=>{confirmAction=null});
+  $('confirm-dialog').addEventListener('hide',()=>{confirmAction=null});
   action('cancel',async()=>{if(!activeJob)return;const id=activeJob;confirm('Stop job safely','The current record may finish. The remaining operations will stop at a safe checkpoint.','Stop job',async()=>{const r=await request('cancel',{id});toast(r.cancelled?'Stop requested':'Job is no longer stoppable')},true)});
   action('refresh-history',()=>renderHistory(true));action('restart',()=>go('/imports'));
   action('scan-warning-open',async()=>showNotes((scan?.warnings||[]).map(message=>({message})),'Source scan notes'));
@@ -582,8 +583,8 @@ function initActions(){
   action('notes-prev',async()=>{notesPage--;renderNotes()});action('notes-next',async()=>{notesPage++;renderNotes()});
   action('download',async()=>{if(report)download('storeclone-'+report.id+'.json',report)});
   action('content-pack',async()=>{if(!report)return;const records=report.result?.records||[];download('storeclone-content-'+report.id+'.json',{version:1,destination:me.shop,instructions:'Use the StoreClone slider app block in an unpublished theme. Select the imported files and verify destination links before publishing.',assets:records.filter(r=>r.kind==='asset'&&r.fileUrl).map(r=>({fileId:r.id,url:r.fileUrl,...r.assetMetadata})),menus:records.filter(r=>r.kind==='menu')})});
-  action('rollback',async()=>{const ids=[...rollbackIds];if(!ids.length)throw Error('Select supported records to roll back.');const importId=report.id;confirm('Rollback selected changes','Restore previous supported values for '+amount(ids.length)+' products? Changes made after import will be protected.','Rollback changes',async()=>{const r=await request('rollback',{importId,recordIds:ids,confirm:true});await poll(r.id)},true)});
-  action('resume-import',async()=>{const id=report.id;confirm('Continue interrupted import','Continue remaining operations. Uncertain records will be excluded and marked for review.','Continue import',async()=>{const r=await request('resume',{id,confirm:true});await poll(r.id)})});
+  action('rollback',async()=>{const ids=[...rollbackIds];if(!ids.length)throw Error('Select supported records to roll back.');const importId=report.id;confirm('Rollback selected changes','Restore previous supported values for '+amount(ids.length)+' products? Changes made after import will be protected.','Rollback changes',async()=>{const r=await request('rollback',{importId,recordIds:ids,confirm:true});void poll(r.id).catch(handleError)},true)});
+  action('resume-import',async()=>{const id=report.id;confirm('Continue interrupted import','Continue remaining operations. Uncertain records will be excluded and marked for review.','Continue import',async()=>{const r=await request('resume',{id,confirm:true});void poll(r.id).catch(handleError)})});
   action('create-schedule',async()=>{const name=value('schedule-name').trim(),intervalMinutes=Number(value('schedule-interval')),id=preview?.id;if(!name||!Number.isInteger(intervalMinutes)||intervalMinutes<60||intervalMinutes>10080)throw Error('Enter a schedule name and interval between 60 and 10,080 minutes.');confirm('Schedule recurring previews','StoreClone will scan the authorized source and prepare recurring previews. Each import still requires explicit confirmation.','Enable schedule',async()=>{await request('schedules/create',{previewId:id,name,intervalMinutes,confirm:true});toast('Schedule enabled');await go('/schedules')})});
   action('switch-store',async()=>{const s=value('destination-select');if(s===me.shop)return;if(!me.destinations?.includes(s))throw Error('Destination is not authorized.');window.open('https://'+s+'/admin/apps/'+encodeURIComponent(me.appKey),'_blank','noopener,noreferrer')});
   action('connect-open',async()=>{banner('connect-error');$('link-code').value='';openModal('connect-modal')});
