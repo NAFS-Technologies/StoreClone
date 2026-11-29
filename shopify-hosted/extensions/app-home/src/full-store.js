@@ -39,7 +39,7 @@ export async function previewFullStore(conn,input,{query=adminQuery,fetcher=fetc
  let catalog=null;
  if(selected.has('products')||selected.has('collections')){
   progress('Scanning products and collections');
-  catalog=await prepareWooImport(conn,{percentage:100,fx:config.fx,location:config.stock,demo:config.demo,fields:{...config.fields,collections:selected.has('collections')},stop,onPage:(name,n,t)=>progress(name+' '+n+(t!=null?' / '+t:''))},()=>target,fetcher);
+  catalog=await prepareWooImport(conn,{percentage:100,fx:config.fx,location:config.stock,demo:config.demo,auditExisting:true,fields:{...config.fields,collections:selected.has('collections')},stop,onPage:(name,n,t)=>progress(name+' '+n+(t!=null?' / '+t:''))},()=>target,fetcher);
   if(selected.has('products'))counts.push({entity:'products',total:catalog.sourceProductCount,eligible:catalog.products.filter(r=>r.input&&!r.issue).length,exceptions:catalog.products.filter(r=>r.issue).length,existing:catalog.products.filter(r=>r.existingId).length});
   if(selected.has('collections'))counts.push({entity:'collections',total:catalog.collections.length,eligible:catalog.collections.filter(r=>r.input&&!r.issue).length,exceptions:catalog.collections.filter(r=>r.issue).length,existing:catalog.collections.filter(r=>r.existingId).length});
   warnings.push(...catalog.warnings);
@@ -219,7 +219,7 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
     summary.state=ok?(summary.review||summary.auditMissing?'review':'complete'):'interrupted';
     if(!ok){report.state=stop()?'paused':'interrupted';await publish();break;}
    }else{
-    const options={...(summary.entity==='product_updates'?{location:config.stock,updateFields:{title:true,descriptionHtml:config.fields.description,vendor:config.fields.vendor,productType:true,seo:config.fields.metadata,prices:true,cost:config.fields.metadata}}:{}),...(summary.entity==='reviews'?{reviewerIdentity:config.reviewerIdentity}:{}),...(['orders','orders_audit'].includes(summary.entity)?{terminalOrders:config.terminalOrders}:{}),...(['orders','orders_audit','product_updates'].includes(summary.entity)&&config.window.modified_after?{modifiedAfter:config.window.modified_after,modifiedBefore:config.window.modified_before}:{})};
+    const options={...(summary.entity==='product_updates'?{location:config.stock,updateFields:{title:true,descriptionHtml:config.fields.description,vendor:config.fields.vendor,productType:true,seo:config.fields.metadata,prices:true,cost:config.fields.metadata}}:{}),...(summary.entity==='orders'?{auditExisting:true}:{}),...(summary.entity==='reviews'?{reviewerIdentity:config.reviewerIdentity}:{}),...(['orders','orders_audit'].includes(summary.entity)?{terminalOrders:config.terminalOrders}:{}),...(['orders','orders_audit','product_updates'].includes(summary.entity)&&config.window.modified_after?{modifiedAfter:config.window.modified_after,modifiedBefore:config.window.modified_before}:{})};
     const page=ledger?Math.max(1,summary.nextPage||1):1;
     if(ledger&&summary.total!=null&&!special.has(summary.entity)&&page>Math.max(1,Math.ceil(summary.total/100))){summary.state=summary.review?'review':'complete';await publish();continue;}
     const first=await scanAdditional(conn,{entity:summary.entity,page,blogHandle:config.blogHandle,authorized:true,demo:config.demo,options,...(!special.has(summary.entity)&&summary.total!=null?{expectedTotal:summary.total}:{})},query,fetcher);
