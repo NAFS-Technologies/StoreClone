@@ -260,6 +260,7 @@ async function renderScan(page=productPage){
     const next=await request('jobs/'+scanId+'?'+params);
     if(requestId!==productRequest||next.id!==scanId)return;
     if(next.status!=='complete')throw Error('Source scan is not available.');
+    const maxPage=Math.max(1,Math.ceil((next.totalFiltered||0)/50));if(page>maxPage)return renderScan(maxPage);
     scan={...scan,...next};productPage=next.page||page;renderProducts();
   }finally{if(requestId===productRequest)$('product-table').loading=false}
 }

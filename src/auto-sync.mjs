@@ -22,9 +22,9 @@ export function autoSyncDecision(plan,saved){
     if(op.kind!=='product'||!['skip','update'].includes(op.action)||!Object.hasOwn(targets,op.sourceId)||targets[op.sourceId]!==op.targetId||seen.has(op.sourceId)||Object.keys(op.input||{}).length||op.appendImages?.length||op.metafields?.length||op.variantMetadata?.some(v=>v.fields?.length))return {state:'blocked',reason:'A match or allowed write changed since the reviewed schedule'};
     seen.add(op.sourceId);
     for(const v of op.variantUpdates||[]){
-      if(Object.keys(v).some(k=>!['id','price','compareAtPrice','inventoryItem'].includes(k))||Object.keys(v.inventoryItem||{}).some(k=>k!=='cost'))return {state:'blocked',reason:'Unexpected variant mutation'};
+      if(Object.keys(v).some(k=>!['id','price','compareAtPrice','inventoryItem'].includes(k))||Object.keys(v.inventoryItem||{}).some(k=>k!=='cost')||['price','compareAtPrice'].some(k=>Object.hasOwn(v,k)&&!saved.variantFields?.includes(k))||Object.hasOwn(v.inventoryItem||{},'cost')&&!saved.fields?.includes('cost'))return {state:'blocked',reason:'Unexpected variant mutation'};
     }
-    if((op.quantityUpdates||[]).some(q=>!Number.isInteger(q.quantity)||!Number.isInteger(q.changeFromQuantity)))return {state:'blocked',reason:'Stock requires a compare-and-swap snapshot'};
+    if(op.quantityUpdates?.length&&!saved.fields?.includes('inventory')||(op.quantityUpdates||[]).some(q=>!Number.isInteger(q.quantity)||!Number.isInteger(q.changeFromQuantity)))return {state:'blocked',reason:'Stock requires a compare-and-swap snapshot'};
   }
   return ops.some(o=>o.action==='update')?{state:'ready'}:{state:'no_changes',reason:'All reviewed products already match'};
 }

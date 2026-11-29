@@ -150,12 +150,13 @@ function summarize(job,url){
     const r=job.result,query=(url.searchParams.get('q')||'').toLowerCase(),page=Math.max(1,Number(url.searchParams.get('page'))||1);
     const vendor=url.searchParams.get('vendor')||'',productType=url.searchParams.get('type')||'';
     const products=r.products.filter(p=>(!vendor||p.vendor===vendor)&&(!productType||p.productType===productType)&&[p.title,p.handle,p.vendor,p.productType].some(v=>String(v||'').toLowerCase().includes(query)));
-    const unique=values=>[...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCompare(b));
-    const categories=[...new Map(r.products.map(p=>[p.category||p.productType,{id:p.category||p.productType,name:p.categoryName||p.productType}]).filter(([id])=>id)).values()].sort((a,b)=>String(a.name).localeCompare(String(b.name)));
+    
     // Expose only safe CDN thumbnails, not arbitrary third-party tracking URLs.
     const thumbnail=p=>{try{const u=new URL(p.images[0]?.url);return u.protocol==='https:'&&(u.hostname==='cdn.shopify.com'||u.hostname==='cdn.shopifycdn.net'||u.hostname.endsWith('.myshopify.com')&&u.pathname.startsWith('/cdn/shop/'))?u.href:null}catch{return null}};
     const pageProducts=products.slice((page-1)*50,page*50).map(p=>({id:p.id,title:p.title,handle:p.handle,vendor:p.vendor,productType:p.productType,variants:p.variants.length,images:p.images.length,thumbnail:thumbnail(p),incomplete:p.incomplete,incompleteReason:p.incompleteReason,inventoryUnsupported:p.inventoryUnsupported}));
     if(url.searchParams.get('compact')==='1')return {...common,products:pageProducts,totalFiltered:products.length,page};
+    const unique=values=>[...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+    const categories=[...new Map(r.products.map(p=>[p.category||p.productType,{id:p.category||p.productType,name:p.categoryName||p.productType}]).filter(([id])=>id)).values()].sort((a,b)=>String(a.name).localeCompare(String(b.name)));
     return {...common,source:r.source,sourceLabel:r.sourceLabel||r.source,publicOrigin:r.publicOrigin||r.source,platform:r.platform||'shopify',currency:r.currency,groups:catalogGroups(r),sourceShop:job.data.sourceShop||null,metadataScanned:job.data.metafields===true||r.platform==='woocommerce',eligibleProducts:r.products.filter(p=>!p.incomplete).length,brands:unique(r.products.map(p=>p.vendor)),productTypes:unique(r.products.map(p=>p.productType)),categories,warnings:r.warnings,counts:{products:r.products.length,variants:r.products.reduce((a,p)=>a+p.variants.length,0),images:r.products.reduce((a,p)=>a+p.images.length,0),collections:r.collections.length,brands:new Set(r.products.map(p=>p.vendor).filter(Boolean)).size,types:new Set(r.products.map(p=>p.productType).filter(Boolean)).size,assets:r.assets.length,menus:(r.menus||[]).length},products:pageProducts,totalFiltered:products.length,page,collections:r.collections.map(c=>({id:c.id,title:c.title,handle:c.handle,members:c.members.length})),assets:r.assets,menus:(r.menus||[]).map(m=>({id:m.id,title:m.title,handle:m.handle,items:m.items})),locations:[...new Map(r.products.flatMap(p=>p.variants.flatMap(v=>(v.inventory||[]).map(l=>[l.location,{id:l.location,name:l.name}])))).values()]};
   }
   if(['preview','scheduled_preview'].includes(job.kind)&&job.status==='complete'){
@@ -352,6 +353,7 @@ const server=createServer(async(req,res)=>{
     if(url.pathname==='/api/resume'){
       if(data.confirm!==true)throw Error('Confirm continuation without retrying uncertain records');
       assertQuota(db,shop);const job=store.get(shop,data.id);
+      if(job?.data.automatic)throw Error('Interrupted automatic sync requires a fresh scheduled preview');
       if(job?.data.sourceShop&&!linked(shop,job.data.sourceShop))throw Error('Source authorization revoked');
       if(job?.kind==='woo_history_import'){const preview=store.get(shop,job.data.previewId);if(preview?.data.entities.some(k=>['customers','orders','reviews','refund_archive'].includes(k))&&env.ENABLE_WOO_HISTORY!=='true')throw Error('Protected data migration is disabled')}
       if(!job||!store.resume(shop,job.id))throw Error('Only stopped or interrupted imports can be continued');
@@ -368,13 +370,13 @@ const server=createServer(async(req,res)=>{
       const enabled=data.enabled===true;
       const row=db.prepare('SELECT source,rules FROM schedules WHERE id=? AND shop=?').get(data.id,shop);
       if(!row||enabled&&!linked(shop,row.source))throw Error('Schedule unavailable or source authorization revoked');
-      if(enabled&&JSON.parse(row.rules).automatic&&(!data.confirmAutomatic||env.ENABLE_AUTOMATIC_SYNC!=='true'))throw Error('Confirm automatic synchronization before enabling this schedule');
+      if(enabled&&JSON.parse(row.rules).automatic&&(data.confirmAutomatic!==true||env.ENABLE_AUTOMATIC_SYNC!=='true'))throw Error('Confirm automatic synchronization before enabling this schedule');
       db.prepare('UPDATE schedules SET enabled=?,next_at=? WHERE id=? AND shop=?').run(enabled?1:0,Date.now()+60000,data.id,shop);return send(res,200,{ok:true});
     }
     if(url.pathname==='/api/schedules/run'){
       assertQuota(db,shop);const row=db.prepare('SELECT source,rules FROM schedules WHERE id=? AND shop=? AND enabled=1').get(data.id,shop);
       if(!row||!linked(shop,row.source))throw Error('Enable an authorized schedule first');
-      if(JSON.parse(row.rules).automatic&&(!data.confirmAutomatic||env.ENABLE_AUTOMATIC_SYNC!=='true'))throw Error('Confirm automatic synchronization before running');
+      if(JSON.parse(row.rules).automatic&&(data.confirmAutomatic!==true||env.ENABLE_AUTOMATIC_SYNC!=='true'))throw Error('Confirm automatic synchronization before running');
       db.prepare('UPDATE schedules SET next_at=? WHERE id=? AND shop=?').run(Date.now(),data.id,shop);scheduleNext(db,store);return send(res,200,{ok:true});
     }
     if(url.pathname==='/api/cancel'){const cancelled=store.cancel(shop,data.id);if(cancelled)db.prepare('DELETE FROM woo_scan_credentials WHERE job_id=? AND job_id IN (SELECT id FROM jobs WHERE shop=?)').run(data.id,shop);return send(res,200,{cancelled});}
