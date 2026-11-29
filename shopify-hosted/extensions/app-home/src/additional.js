@@ -120,18 +120,19 @@ async function historicalLines(plan,lines,query){
 const LOCK='history_pending_v1';
 export async function readHistoryLock(query=adminQuery){
  const {currentAppInstallation:a}=await query('query HistoryLock{currentAppInstallation{id metafield(namespace:"storeclone",key:"history_pending_v1"){value compareDigest}}}');
- const m=a.metafield;let pending=null;
- if(m){const v=JSON.parse(m.value);if(v.pending!==null&&(!/^[a-f0-9]{64}$/.test(v.pending?.token||'')||!Object.hasOwn(modules,v.pending?.entity)))throw Error('Migration lock is invalid.');pending=v.pending;}
- return {ownerId:a.id,compareDigest:m?.compareDigest??null,pending};
+ const m=a.metafield;let pending=null,recent=[];
+ if(!/^gid:\/\/shopify\/AppInstallation\/\d+$/.test(a?.id||'')||m&&typeof m.compareDigest!=='string')throw Error('Shopify checkpoint unavailable.');
+ if(m){const v=JSON.parse(m.value);if(v.pending!==null&&(!/^[a-f0-9]{64}$/.test(v.pending?.token||'')||!Object.hasOwn(modules,v.pending?.entity)))throw Error('Migration lock is invalid.');pending=v.pending;recent=v.recent||[];if(!Array.isArray(recent)||recent.length>500||recent.some(t=>! /^[a-f0-9]{64}$/.test(t)))throw Error('Migration history checkpoint is invalid.');}
+ return {ownerId:a.id,compareDigest:m?.compareDigest??null,pending,recent};
 }
-async function writeLock(query,lock,pending){
- const {metafieldsSet:r}=await query('mutation HistoryCheckpoint($fields:[MetafieldsSetInput!]!){metafieldsSet(metafields:$fields){metafields{compareDigest} userErrors{code}}}',{fields:[{ownerId:lock.ownerId,namespace:'storeclone',key:LOCK,type:'json',value:JSON.stringify({pending}),compareDigest:lock.compareDigest}]});
+async function writeLock(query,lock,pending,recent=lock.recent){
+ const {metafieldsSet:r}=await query('mutation HistoryCheckpoint($fields:[MetafieldsSetInput!]!){metafieldsSet(metafields:$fields){metafields{compareDigest} userErrors{code}}}',{fields:[{ownerId:lock.ownerId,namespace:'storeclone',key:LOCK,type:'json',value:JSON.stringify({pending,recent}),compareDigest:lock.compareDigest}]});
  if(r?.userErrors?.length||!r?.metafields?.[0]?.compareDigest)throw Error('Another migration session changed the checkpoint. Reopen the app.');
- return {...lock,compareDigest:r.metafields[0].compareDigest,pending};
+ return {...lock,compareDigest:r.metafields[0].compareDigest,pending,recent};
 }
 export async function clearHistoryLock(query=adminQuery,confirmed=false){
  if(!confirmed)throw Error('Inspect the prior write in Shopify before clearing the checkpoint.');
- const lock=await readHistoryLock(query);if(lock.pending)await writeLock(query,lock,null);
+ const lock=await readHistoryLock(query);if(lock.pending){if(Date.now()-(lock.pending.started||0)<15*60*1000)throw Error('A write may still be active. Reconcile it after closing all other sessions and after 15 minutes.');await writeLock(query,lock,null);}
 }
 async function action(plan,row,query){
  const {entity}=plan,p=row.payload;
@@ -184,22 +185,27 @@ export async function executeAdditional(plan,{query=adminQuery,confirmed=false,s
  const results=[];
  for(const row of plan.records){
   if(stop())break;
-  let status='review',attempted=false;
-  if(row.skip)status='skipped';
+  let status='review';
+  if(row.skip||lock.recent.includes(row.token))status='skipped';
   else if(!row.issue){
+   // Claim first, then look for duplicates under the lock. No concurrent
+   // import may perform a duplicate lookup before obtaining its claim.
+   try{lock=await writeLock(query,lock,{entity:plan.entity,token:row.token,started:Date.now()})}
+   catch{throw Error('Migration checkpoint changed. Reconnect before continuing.')}
+   let write;
+   try{write=await action(plan,row,query)}catch{
+    // Pre-write exception: release the claim, retain only a generic exception.
+    lock=await writeLock(query,lock,null);
+    results.push({position:row.position,status:'review'});progress(results);continue;
+   }
    try{
-    const write=await action(plan,row,query);
-    if(!write)status='skipped';
-    else{
-     lock=await writeLock(query,lock,{entity:plan.entity,token:row.token});attempted=true;
-     await write();lock=await writeLock(query,lock,null);status='created';
-    }
+    if(write)await write();
+    lock=await writeLock(query,lock,null,[...lock.recent.filter(t=>t!==row.token),row.token].slice(-500));
+    status=write?'created':'skipped';
    }catch{
-    // Raw Shopify messages can contain email/address fields. Never render or persist them.
-    results.push({position:row.position,status:'review'});progress(results);
-    // Stop on any ambiguous write or concurrent checkpoint change, rather than replay it.
-    if(attempted||!lock.pending)break;
-    break;
+    // The write or its checkpoint may be uncertain. Keep the claim, stop and
+    // never automatically retry. Raw API messages can contain personal data.
+    results.push({position:row.position,status:'review'});progress(results);break;
    }
   }
   results.push({position:row.position,status});progress(results);
