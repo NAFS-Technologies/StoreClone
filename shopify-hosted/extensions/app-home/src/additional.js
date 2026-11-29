@@ -1,4 +1,4 @@
-import {fingerprint,readRunLedger} from './run-ledger.js';
+import {fingerprint} from './run-ledger.js';
 import {wooRead,wooPages} from './woo.js';
 import {reviewExtras,orderArchive,cutoverWindow,assertWindow,categoryMenu,publicMedia} from './fidelity.js';
 import {sourceConfiguration} from './configuration.js';
@@ -8,7 +8,7 @@ import {descriptionHtml,publicHttps} from './catalog.js';
 import {normalizeCustomer,normalizeOrder,normalizeCoupon,cents,reviewExport,refundExport,exportCsv} from './history-normalize.js';
 
 export const modules={customers:'Customers and addresses',orders:'Historical orders',reviews:'Product reviews (CSV)',refund_archive:'Refund archive (CSV)',coupons:'Discount coupons',pages:'WordPress pages',posts:'WordPress posts',redirects:'Product URL redirects',product_updates:'Update explicitly mapped products',customer_merge:'Fill missing customer details',orders_audit:'Order financial reconciliation (CSV)',category_menu:'Category hierarchy menu',media:'WordPress media files',configuration:'Shipping and tax configuration (CSV)'};
-const access={customers:['write_customers'],orders:['write_customers','write_orders','read_all_orders'],coupons:['write_discounts'],pages:['write_content'],posts:['write_content'],redirects:['write_online_store_navigation','read_products'],reviews:['read_products'],refund_archive:[],product_updates:['write_products'],customer_merge:['write_customers'],orders_audit:['read_orders','read_all_orders'],category_menu:['write_online_store_navigation','read_products'],media:['read_files','write_files'],configuration:[],draft_archive:['write_products']};
+const access={customers:['write_customers'],orders:['write_customers','write_orders','read_all_orders'],coupons:['write_discounts'],pages:['write_content'],posts:['write_content'],redirects:['write_online_store_navigation','read_products'],reviews:['read_products'],refund_archive:[],product_updates:['write_products'],customer_merge:['write_customers'],orders_audit:['read_orders','read_all_orders'],category_menu:['write_online_store_navigation','read_products'],media:['read_files','write_files'],configuration:[]};
 export const exportOnly=k=>['reviews','refund_archive','orders_audit','configuration'].includes(k);
 const quote=s=>'"'+String(s).replace(/\\/g,'\\\\').replace(/"/g,'\\"')+'"';
 const digest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))),x=>x.toString(16).padStart(2,'0')).join('');
@@ -208,28 +208,8 @@ export async function clearHistoryLock(query=adminQuery,confirmed=false){
  const lock=await readHistoryLock(query);if(lock.pending){if(Date.now()-(lock.pending.started||0)<15*60*1000)throw Error('A write may still be active. Reconcile it after closing all other sessions and after 15 minutes.');await writeLock(query,lock,null);}
 }
 // Preview only current run's own still-draft products; never delete records.
-const runMarker=(p,id,origin)=>{try{return p?.run?.value===id&&JSON.parse(p.source?.value)?.[0]===origin}catch{return false}};
-export async function scanRunDrafts(query=adminQuery){
- const {value:run}=await readRunLedger(query);
- if(!run||run.lease||!['complete','review'].includes(run.report.state))throw Error('Close or finish the full migration first.');
- const shop=await verifyAccess(query,'draft_archive'),records=[];let after=null,pages=0;
- do{
-  const {products}=await query('query RunDraftPreview($after:String){products(first:250,after:$after,query:"status:draft"){nodes{id handle status updatedAt run:metafield(namespace:"$app",key:"storeclone_run_id"){value} source:metafield(namespace:"$app",key:"storeclone_source_identity"){value}} pageInfo{hasNextPage endCursor}}}',{after});
-  for(const p of products.nodes){if(runMarker(p,run.id,run.report.origin)&&p.status==='DRAFT')records.push({position:records.length+1,token:await fingerprint([run.id,p.id,'archive']),handle:p.handle,payload:{id:p.id,runId:run.id,origin:run.report.origin,updatedAt:p.updatedAt}});if(records.length===100)break}
-  const next=products.pageInfo.hasNextPage?products.pageInfo.endCursor:null;if(next&&next===after||++pages>1000)throw Error('Draft scan pagination limit.');after=next;
- }while(after&&records.length<100);
- return {entity:'draft_archive',shop,records};
-}
-async function archiveRunDraft(p,query){
- const {value:run}=await readRunLedger(query);if(!run||run.lease||run.id!==p.runId||!['complete','review'].includes(run.report.state))throw Error('Migration changed after rollback preview.');
- const {product}=await query('query RunDraftCheck($id:ID!){product(id:$id){id status updatedAt run:metafield(namespace:"$app",key:"storeclone_run_id"){value} source:metafield(namespace:"$app",key:"storeclone_source_identity"){value}}}',{id:p.id});
- if(product?.status==='ARCHIVED'&&runMarker(product,p.runId,p.origin))return null;
- if(!runMarker(product,p.runId,p.origin)||product.status!=='DRAFT'||product.updatedAt!==p.updatedAt)throw Error('Draft changed since rollback preview.');
- return async()=>{const {productUpdate:r}=await query('mutation RunDraftArchive($product:ProductUpdateInput!){productUpdate(product:$product){product{id status} userErrors{field}}}',{product:{id:p.id,status:'ARCHIVED'}});if(r?.userErrors?.length||r?.product?.id!==p.id||r.product.status!=='ARCHIVED')throw Error('Archive outcome uncertain.');return r.product};
-}
 async function action(plan,row,query){
  const {entity}=plan,p=row.payload;
- if(entity==='draft_archive')return archiveRunDraft(p,query);
  if(entity==='product_updates')return mappedProductAction(p,query);
  if(entity==='customer_merge')return customerMergeAction(p,query);
  if(entity==='category_menu'){
@@ -312,7 +292,7 @@ export async function executeAdditional(plan,{query=adminQuery,confirmed=false,s
  for(const row of plan.records.slice(results.length)){
   if(stop())break;
   let status='review';
-  if(row.skip||(!['product_updates','customer_merge','collection_merge','draft_archive'].includes(plan.entity)&&!plan.options?.modifiedAfter&&!plan.options?.auditExisting&&lock.recent.includes(row.token)))status='skipped';
+  if(row.skip||(!['product_updates','customer_merge','collection_merge'].includes(plan.entity)&&!plan.options?.modifiedAfter&&!plan.options?.auditExisting&&lock.recent.includes(row.token)))status='skipped';
   else if(!row.issue){
    // Atomically claim before duplicate lookup or mutation.
    try{lock=await writeLock(query,lock,{entity:plan.entity,token:row.token,started:Date.now()})}
