@@ -73,7 +73,7 @@ export function SourceForm({go,platform,source,consumerKey,secret,setKey,setSecr
   </s-page>
 }
 function FieldChoices({fields,setFields,disabled=false}){
-  const labels={images:'Images',description:'Descriptions',vendor:'Vendor',tags:'Tags',collections:'Collections'};
+  const labels={images:'Images',description:'Descriptions',vendor:'Vendor',tags:'Tags',collections:'Collections',metadata:'WooCommerce SEO, cost and custom attributes'};
   return <s-stack gap="small">{Object.entries(labels).map(([k,label])=><s-checkbox key={k} label={label} checked={fields[k]!==false} disabled={disabled} onChange={e=>setFields({...fields,[k]:checkedValue(e)})}/>)}</s-stack>
 }
 export function OptionsForm({go,platform,source,percentage,setPercentage,fx,setFx,stock,setStock,locations,locationError,demo,setDemo,fields,setFields,busy,error,scanProgress,scan,stop,restoring,markup,setMarkup,vendor,setVendor,type,setType,suggestions,setSuggestions,saveNamedPreset}){
