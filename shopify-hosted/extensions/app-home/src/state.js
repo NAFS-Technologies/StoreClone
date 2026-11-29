@@ -109,7 +109,7 @@ function changed(s,active){
  if(blocked.size>500)throw Error('Unresolved migration records reached the safety limit. Resolve them before further writes.');
  return {...s,active,blocked:[...blocked.values()],history:[report(active),...s.history.filter(h=>h.id!==active.id)].slice(0,20)};
 }
-export async function beginSession(query,plan,settings,{resume=false,now=Date.now()}={}){
+export async function beginSession(query,plan,settings,{resume=false,now=Date.now(),id}={}){
  let snapshot=await readState(query);
  let active=snapshot.value.active;
  if(resume){
@@ -127,7 +127,7 @@ export async function beginSession(query,plan,settings,{resume=false,now=Date.no
    if(unfinished(active))throw Error('An unfinished migration already exists. Resume or resolve it before starting a new one.');
    const rows=await journalRows(plan),blocked=new Set((snapshot.value.blocked||[]).map(r=>JSON.stringify(r))),inputs=new Set([...plan.products.map(x=>['product',x]),...plan.collections.map(x=>['collection',x])].filter(([,x])=>x.input).map(([k,x])=>keyOf(k,x.handle)));
    if(rows.some(r=>blocked.has(JSON.stringify([plan.origin,r.kind,r.sourceId]))&&inputs.has(keyOf(r.kind,r.handle))))throw Error('Selection contains a previous uncertain write. Exclude that record and inspect it in Shopify Admin; it will not be replayed.');
-   active={id:String(now)+'-'+Math.random().toString(36).slice(2),origin:plan.origin,destination:plan.target.domain,currency:plan.target.currency,settings:safeSettings(settings),rows,updated:now};
+   active={id:typeof id==='string'&&/^[a-z0-9-]{1,80}$/.test(id)?id:String(now)+'-'+Math.random().toString(36).slice(2),origin:plan.origin,destination:plan.target.domain,currency:plan.target.currency,settings:safeSettings(settings),rows,updated:now};
  }
  // Reserve capacity before writes, including worst-case result IDs, timestamps and new blocked identities.
  const projected={...active,rows:active.rows.map(r=>({...r,state:'review',id:'gid://shopify/'+(r.kind==='product'?'Product':'Collection')+'/99999999999999999999',updatedAt:'9999-12-31T23:59:59.999Z'}))};

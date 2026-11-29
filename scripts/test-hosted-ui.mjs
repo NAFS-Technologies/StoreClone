@@ -1,112 +1,91 @@
-// Standalone hosted App Home component/logic smoke test using mocked Shopify and
-// WooCommerce responses. Real Remote DOM/Shopify Admin still requires a dev store.
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
-import {fileURLToPath} from 'node:url';
+import {resolve} from 'node:path';
 import {chromium} from 'playwright';
-const require=createRequire(new URL('../shopify-hosted/package.json',import.meta.url));
+const require=createRequire(resolve('shopify-hosted/package.json'));
 const {build}=require('esbuild');
-const bundle=(await build({entryPoints:[fileURLToPath(new URL('../shopify-hosted/extensions/app-home/src/AppHome.jsx',import.meta.url))],bundle:true,write:false,format:'esm',platform:'browser',jsx:'automatic',jsxImportSource:'preact',target:'es2022'})).outputFiles[0].text;
-const source='https://source.example.com',dest='target.myshopify.com',key='ck_'+'a'.repeat(40),secret='cs_'+'b'.repeat(40);
-let saved=null,digest=null,revision=0,productWrites=0,imageWrites=0;
-const products=[];
-const items=['Cleanser','Toner'].map((name,i)=>({id:i+1,type:'simple',slug:name.toLowerCase(),name,description:'<p>Clean</p>',price:'100',regular_price:'120',sku:'SKU-'+i,images:[{id:9,src:source+'/shared.png',alt:'Shared'}]}));
-const json=(res,x,headers={})=>{res.writeHead(200,{'Content-Type':'application/json',...headers});res.end(JSON.stringify(x))};
-const server=createServer(async(req,res)=>{
- try{
-  const u=new URL(req.url,'http://localhost');
-  if(u.pathname==='/bundle.js'){res.writeHead(200,{'Content-Type':'text/javascript'});return res.end(bundle)}
-  if(u.pathname==='/fixture/admin'){
-   let body='';for await(const chunk of req)body+=chunk;const {query:q,variables:v}=JSON.parse(body);let data;
-   if(q.startsWith('query HostedIdentity')||q.startsWith('query Destination'))data={shop:{name:'Target',myshopifyDomain:dest,currencyCode:'BDT'}};
-   else if(q.startsWith('query StockLocations'))data={locations:{nodes:[],pageInfo:{hasNextPage:false}}};
-   else if(q.startsWith('query StoreCloneState'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:saved?{value:JSON.stringify(saved),compareDigest:digest}:null}};
-   else if(q.startsWith('mutation StoreCloneSave')){
-    const field=v.fields[0];assert.equal(field.ownerId,'gid://shopify/AppInstallation/1');assert.equal(field.compareDigest,digest);assert.ok(!field.value.includes(key));assert.ok(!field.value.includes(secret));saved=JSON.parse(field.value);digest='r'+(++revision);data={metafieldsSet:{metafields:[{compareDigest:digest}],userErrors:[]}};
-   }else if(q.startsWith('query ProductHandles'))data={products:{nodes:products,pageInfo:{hasNextPage:false}}};
-   else if(q.startsWith('query CollectionHandles'))data={collections:{nodes:[],pageInfo:{hasNextPage:false}}};
-   else if(q.startsWith('query ExistingProduct'))data={productByIdentifier:products.find(p=>p.handle===v.handle)||null};
-   else if(q.startsWith('mutation StoreCloneSharedImage')){imageWrites++;data={fileCreate:{files:[{id:'gid://shopify/MediaImage/9',fileStatus:'READY'}],userErrors:[]}}}
-   else if(q.startsWith('mutation CreateDraft')){
-    const input=v.input;assert.equal(input.status,'DRAFT');assert.equal(input.variants[0].price,'110.00');assert.deepEqual(input.files,[{id:'gid://shopify/MediaImage/9'}]);assert.equal(saved.active.rows.find(r=>r.handle===input.handle).state,'started');
-    productWrites++;const p={id:'gid://shopify/Product/'+productWrites,handle:input.handle,updatedAt:'2026-11-29T00:00:00Z',vendor:input.vendor,metafield:{value:input.metafields[0].value}};products.push(p);data={productSet:{product:p,userErrors:[]}};
-   }else throw Error('Unexpected query: '+q.slice(0,60));
-   return json(res,{data});
-  }
-  if(u.pathname==='/fixture/woo'){
-   assert.equal(req.headers.authorization,'Basic '+Buffer.from(key+':'+secret).toString('base64'));
-   const path=u.searchParams.get('path');if(path.endsWith('/woocommerce_currency'))return json(res,{value:'BDT'});
-   const rows=path.endsWith('/categories')?[]:items;return json(res,rows,{'X-WP-Total':String(rows.length),'X-WP-TotalPages':String(Math.ceil(rows.length/100))});
-  }
-  res.writeHead(200,{'Content-Type':'text/html'});res.end('<!doctype html><body><script type="module">import init from "/bundle.js";await init();</script></body>');
- }catch(e){console.error('Mock API assertion:',e.message);res.writeHead(500,{'Content-Type':'application/json'});res.end(JSON.stringify({error:String(e.message)}))}
+const compiled=await build({entryPoints:['shopify-hosted/extensions/app-home/src/AppHome.jsx'],bundle:true,write:false,format:'esm',platform:'browser',target:'es2020',jsx:'automatic',jsxImportSource:'preact',footer:{js:''}});
+const source=compiled.outputFiles[0].text;
+const server=createServer((req,res)=>{
+ if(req.url==='/bundle.js'){res.writeHead(200,{'Content-Type':'text/javascript'});return res.end(source)}
+ res.writeHead(200,{'Content-Type':'text/html'});
+ res.end('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><script type="module">import start from "/bundle.js"; start();</script></body></html>');
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const origin='http://127.0.0.1:'+server.address().port,browser=await chromium.launch({headless:true});
+const base='http://127.0.0.1:'+server.address().port,browser=await chromium.launch({headless:true});
 try{
- async function open(){
-  const page=await browser.newPage();
-  await page.addInitScript(({source})=>{
-   for(const name of ['s-select','s-text-field','s-number-field','s-checkbox','s-button']){
+ const page=await browser.newPage();
+ const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.addInitScript(()=>{
+   // This tests the compiled Preact flow with mocked Shopify host services, not
+   // the visual appearance of the real extension-native Admin renderer.
+   const store=new Map(),writes=[];let saved=null,digest=null,rev=0;
+   window.__writes=writes;
+   window.shopify={storage:{get:async k=>store.get(k),set:async(k,v)=>store.set(k,v)},loading(){},toast:{show(){}},resourcePicker:async()=>undefined};
+   // Custom-element hosts expose the same public value/checked props. No native UI
+   // rendering is claimed here; page and table events are exercised on their hosts.
+   for(const name of ['s-page','s-section','s-stack','s-box','s-heading','s-text','s-paragraph','s-button','s-link','s-select','s-option','s-text-field','s-number-field','s-checkbox','s-banner','s-badge','s-table','s-table-header-row','s-table-header','s-table-body','s-table-row','s-table-cell','s-thumbnail','s-search-field','s-divider','s-app-nav','s-spinner','s-modal']){
+     if(customElements.get(name))continue;
      customElements.define(name,class extends HTMLElement{
        get value(){return this.getAttribute('value')||''}set value(v){this.setAttribute('value',String(v))}
        get checked(){return this.hasAttribute('checked')}set checked(v){this.toggleAttribute('checked',!!v)}
        get disabled(){return this.hasAttribute('disabled')}set disabled(v){this.toggleAttribute('disabled',!!v)}
      });
    }
-   const real=window.fetch.bind(window);
-   window.fetch=(url,opts)=>String(url).startsWith('shopify:admin/')?real('/fixture/admin',opts):String(url).startsWith(source+'/wp-json/')?real('/fixture/woo?path='+encodeURIComponent(new URL(url).pathname),opts):real(url,opts);
-  },{source});
-  const errors=[];page.on('pageerror',e=>{errors.push(e.message);console.error('Hosted UI error:',e.message)});
-  await page.goto(origin);await page.waitForFunction(()=>!!document.querySelector('s-section[heading="Migration workspace"]'));return {page,errors};
- }
- const {page,errors}=await open();
- const field=(tag,label)=>page.locator(tag+'[label="'+label+'"]');
- const set=async(tag,label,v,event='input')=>field(tag,label).evaluate((e,{v,event})=>{if(typeof v==='boolean')e.checked=v;else e.value=v;e.dispatchEvent(new Event(event,{bubbles:true}))},{v,event});
- const button=async name=>{console.log('Hosted UI action:',name);await page.waitForFunction(name=>[...document.querySelectorAll('s-button')].some(e=>e.textContent.trim()===name&&!e.disabled),name);await page.locator('s-button').filter({hasText:new RegExp('^'+name+'
- await set('s-select','Source platform','woocommerce','change');
- await set('s-text-field','WooCommerce installation URL',source);
- await set('s-text-field','Consumer key',key);await set('s-text-field','Consumer secret',secret);
- await set('s-number-field','Price adjustment (%)','10');
- await set('s-checkbox','Demo migration (up to 20 products, no collections)',true,'change');
- await set('s-text-field','Save configuration as a preset','Catalog demo');
- await page.waitForFunction(()=>[...document.querySelectorAll('s-button')].find(e=>e.textContent==='Save preset'&&!e.disabled));
- await button('Save preset');await page.waitForFunction(()=>document.body.textContent.includes('Catalog demo'));
- await button('Preview import');await page.waitForFunction(()=>!!document.querySelector('s-section[heading="Import preview"]'));
- await page.waitForFunction(()=>document.querySelector('s-text-field[label="Consumer secret"]').value==='');
- await set('s-checkbox','I have permission to reuse this catalog and its images.',true,'change');
- await set('s-checkbox','I verified BDT → BDT at multiplier 1.',true,'change');
- await button('Import catalog');await page.waitForFunction(()=>document.body.textContent.includes('2 created · 0 skipped'));
- assert.equal(productWrites,2);assert.equal(imageWrites,1);assert.equal(saved.active.rows.every(r=>r.state==='created'),true);assert.equal(saved.history[0].completed,true);
- assert.deepEqual(errors,[]);await page.close();
- // A completely new page reads installation-owned history and presets, not local storage.
- const second=await open();await second.page.waitForFunction(()=>document.body.textContent.includes('Catalog demo'));
- await second.page.locator('s-button').filter({hasText:/^Migration history$/}).evaluate(e=>e.click());
- await second.page.waitForFunction(()=>document.body.textContent.includes('2/2 processed'));
- assert.deepEqual(second.errors,[]);await second.page.close();
- console.log('PASS: hosted App Home preview, persistent preset, WooCommerce credential clearing, claimed draft import, shared media, cross-device history (mocked APIs).');
-}finally{await browser.close();await new Promise(r=>server.close(r))}
-)}).evaluate(e=>e.click())};
- await set('s-select','Source platform','woocommerce','change');
- await set('s-text-field','WooCommerce installation URL',source);
- await set('s-text-field','Consumer key',key);await set('s-text-field','Consumer secret',secret);
- await set('s-number-field','Price adjustment (%)','10');
- await set('s-checkbox','Demo migration (up to 20 products, no collections)',true,'change');
- await set('s-text-field','Save configuration as a preset','Catalog demo');
- await page.waitForFunction(()=>[...document.querySelectorAll('s-button')].find(e=>e.textContent==='Save preset'&&!e.disabled));
- await button('Save preset');await page.waitForFunction(()=>document.body.textContent.includes('Catalog demo'));
- await button('Preview import');await page.waitForFunction(()=>!!document.querySelector('s-section[heading="Import preview"]'));
- await page.waitForFunction(()=>document.querySelector('s-text-field[label="Consumer secret"]').value==='');
- await set('s-checkbox','I have permission to reuse this catalog and its images.',true,'change');
- await set('s-checkbox','I verified BDT → BDT at multiplier 1.',true,'change');
- await button('Import catalog');await page.waitForFunction(()=>document.body.textContent.includes('2 created · 0 skipped'));
- assert.equal(productWrites,2);assert.equal(imageWrites,1);assert.equal(saved.active.rows.every(r=>r.state==='created'),true);assert.equal(saved.history[0].completed,true);
- assert.deepEqual(errors,[]);await page.close();
- // A completely new page reads installation-owned history and presets, not local storage.
- const second=await open();await second.page.waitForFunction(()=>document.body.textContent.includes('Catalog demo'));
- await second.page.locator('s-button').filter({hasText:/^Migration history$/}).evaluate(e=>e.click());
- await second.page.waitForFunction(()=>document.body.textContent.includes('2/2 processed'));
- assert.deepEqual(second.errors,[]);await second.page.close();
- console.log('PASS: hosted App Home preview, persistent preset, WooCommerce credential clearing, claimed draft import, shared media, cross-device history (mocked APIs).');
+   const original=window.fetch.bind(window);
+   const shop={name:'Destination',myshopifyDomain:'destination.myshopify.com',currencyCode:'USD',primaryDomain:{url:'https://destination.myshopify.com'}};
+   const products=['dress','coat'].map((handle,i)=>({id:i+1,handle,title:handle==='dress'?'Linen dress':'Cotton coat',vendor:'Brand',product_type:'Clothing',body_html:'<p>Test</p>',options:[{name:'Title'}],variants:[{option1:'Default Title',sku:'SKU-'+i,price:'10.00'}],images:[]}));
+   window.fetch=async(input,opts)=>{
+     const url=String(input);
+     if(url.startsWith('shopify:admin/')){
+       const {query,variables}=JSON.parse(opts.body);let data;
+       if(query.startsWith('query HostedIdentity')||query.startsWith('query Destination'))data={shop};
+       else if(query.startsWith('query StoreCloneState'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:saved?{value:JSON.stringify(saved),compareDigest:digest}:null}};
+       else if(query.startsWith('mutation StoreCloneSave')){const f=variables.fields[0];if(f.compareDigest!==digest)throw Error('Checkpoint digest mismatch');saved=JSON.parse(f.value);window.__saved=saved;digest='r'+(++rev);data={metafieldsSet:{metafields:[{compareDigest:digest}],userErrors:[]}}}
+       else if(query.startsWith('query StockLocations'))data={locations:{nodes:[],pageInfo:{hasNextPage:false}}};
+       else if(query.startsWith('query ProductHandles'))data={products:{nodes:[],pageInfo:{hasNextPage:false}}};
+       else if(query.startsWith('query CollectionHandles'))data={collections:{nodes:[],pageInfo:{hasNextPage:false}}};
+       else if(query.startsWith('query ExistingProduct'))data={productByIdentifier:null};
+       else if(query.startsWith('query ExistingCollection'))data={collectionByIdentifier:null};
+       else if(query.startsWith('mutation CreateDraft')){if(saved.active.rows.find(r=>r.handle===variables.input.handle)?.state!=='started')throw Error('Missing pre-write claim');writes.push(variables);data={productSet:{product:{id:'gid://shopify/Product/'+(41+writes.length),handle:variables.input.handle,updatedAt:'2026-11-29T00:00:00Z'},userErrors:[]}}}
+       else throw Error('Unexpected Shopify operation '+query.slice(0,50));
+       return new Response(JSON.stringify({data}),{status:200,headers:{'Content-Type':'application/json'}});
+     }
+     if(url.startsWith('https://source.example.com/'))return new Response(JSON.stringify(new URL(url).pathname==='/collections.json'?{collections:[]}:{products}),{status:200,headers:{'Content-Type':'application/json'}});
+     return original(input,opts);
+   };
+ });
+ await page.goto(base);
+ const heading=async text=>page.waitForFunction(t=>document.querySelector('s-page')?.getAttribute('heading')===t,text,{timeout:15000});
+ const action=async text=>page.locator('s-page s-button').filter({hasText:text}).first().evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})));
+ const field=async(label,value)=>page.locator('[label="'+label+'"]').first().evaluate((el,v)=>{if(typeof v==='boolean')el.checked=v;else el.value=v;el.dispatchEvent(new Event(typeof v==='boolean'?'change':'input',{bubbles:true,composed:true}))},value);
+ const link=async text=>page.locator('s-page s-link').filter({hasText:text}).first().evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})));
+ await heading('Migrations');await page.waitForFunction(()=>document.body.textContent.includes('Start your first migration'));
+ await action('New migration');await heading('New migration');
+ await field('Shopify storefront or collection URL','https://source.example.com');await action('Continue');await heading('Migration options');
+ await action('Scan catalog');await heading('https://source.example.com');
+ assert.equal(await page.evaluate(()=>window.__writes.length),0);
+ const detailUrl=page.url();
+ await link('View products');await heading('Products');
+ await page.waitForFunction(()=>document.querySelectorAll('s-table-body s-table-row').length===2);
+ await link('Linen dress');await heading('Linen dress');
+ assert.match(await page.locator('s-page').textContent(),/Variants/);
+ await link('Products');await heading('Products');
+ await action('Exclude results');assert.match(await page.locator('s-page').textContent(),/0 of 2 included/);
+ await action('Include results');assert.match(await page.locator('s-page').textContent(),/2 of 2 included/);
+ await action('Review migration');await heading('Review migration');
+ assert.equal(await page.evaluate(()=>window.__writes.length),0);
+ await field('I have permission to reuse this catalog and its images.',true);
+ await field('I verified the source prices for USD; no conversion is applied.',true);
+ await page.locator('s-modal#confirm-import s-button[slot="primary-action"]').evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})));
+ await heading('Migration activity');
+ await page.waitForFunction(()=>document.body.textContent.includes('2 of 2 records processed'));
+ await page.waitForFunction(()=>window.__saved?.history?.[0]?.completed===true);
+ assert.equal(await page.evaluate(()=>window.__writes.length),2);assert.equal(await page.evaluate(()=>window.__saved.active.rows.every(r=>r.state==='created')),true);
+ assert.equal(await page.evaluate(()=>window.__writes.every(w=>w.input.status==='DRAFT')),true);
+ await link('Migration');await heading('https://source.example.com');
+ assert.equal(page.url(),detailUrl);
+ assert.deepEqual(errors,[]);
+ console.log('PASS: hosted compiled Preact route, resource index/detail, filtered selection, confirmation and activity journey (mocked Shopify host).');
 }finally{await browser.close();await new Promise(r=>server.close(r))}
