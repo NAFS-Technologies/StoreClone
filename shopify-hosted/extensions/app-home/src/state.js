@@ -15,7 +15,7 @@ export function safeSettings(value={}){
  const platform=value.platform==='woocommerce'?'woocommerce':'shopify';
  const pct=Number(value.percentage),fx=Number(value.fx??1),markup=Number(value.markup??0);
  if(!Number.isInteger(pct)||pct<1||pct>100||!Number.isFinite(fx)||fx<=0||fx>1e6||!Number.isFinite(markup)||markup< -99||markup>1000)throw Error('Invalid percentage, currency multiplier or price adjustment.');
- const settings={platform,source:url.href,percentage:pct,fx,markup,demo:value.demo===true,stock:gid(value.stock,'Location')?value.stock:'',fields:Object.fromEntries(fieldsList.map(k=>[k,value.fields?.[k]!==false])),vendor:clip(value.vendor),type:clip(value.type),suggestions:value.suggestions===true};
+ const settings={platform,source:url.href,percentage:pct,fx,markup,demo:value.demo===true,stock:gid(value.stock,'Location')?value.stock:'',fields:Object.fromEntries(fieldsList.map(k=>[k,value.fields?.[k]!==false])),vendor:clip(value.vendor),type:clip(value.type),suggestions:value.suggestions===true,collectionOnly:value.collectionOnly===true};
  if(secretPattern.test(JSON.stringify(settings)))throw Error('Do not include API credentials in migration settings.');
  return settings;
 }
@@ -50,30 +50,44 @@ export async function savePreset(query,name,settings){
 export async function removePreset(query,name){
  const s=await readState(query);return writeState(query,s,{...s.value,presets:s.value.presets.filter(p=>p.name!==name)});
 }
-export function journalRows(plan){
+async function memberFingerprint(row){
+ if(row.kind!=='collection'||!row.input)return undefined;
+ const ids=JSON.stringify([...new Set(row.handles||[])].sort());
+ // Standard worker Web Crypto avoids persisting large membership payloads.
+ if(!globalThis.crypto?.subtle){if(ids.length>16000)throw Error('This runtime cannot fingerprint large memberships. Use a smaller collection selection.');return 'exact:'+ids;}
+ const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(ids));return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
+}
+export async function journalRows(plan){
  const rows=[...plan.products.map(r=>({...r,kind:'product'})),...plan.collections.map(r=>({...r,kind:'collection'}))];
  if(rows.length>MAX_BATCH)throw Error('Select at most '+MAX_BATCH+' records per checkpointed batch. Split larger catalogs into product-only batches, then migrate collections.');
  const keys=new Set();
- return rows.map(r=>{
+ return Promise.all(rows.map(async r=>{
    const k=keyOf(r.kind,r.handle);
    if(keys.has(k)||typeof r.handle!=='string'||r.handle.length>255||secretPattern.test(k))throw Error('Ambiguous or unsafe record handle. Exclude it before importing.');
    keys.add(k);
-   return {kind:r.kind,handle:r.handle,sourceId:clip(r.sourceId??r.handle,255),state:'pending'};
- });
+   const members=await memberFingerprint(r);
+   return {kind:r.kind,handle:r.handle,sourceId:clip(r.sourceId??r.handle,255),state:'pending',...(members?{members}:{})};
+ }));
 }
 export const unfinished=a=>!!a&&a.rows.some(r=>['pending','started','retryable','archive_started'].includes(r.state));
-export function recoveryPlan(plan,journal){
+export async function recoveryPlan(plan,journal){
  if(plan.target.domain!==journal.destination||plan.target.currency!==journal.currency||plan.origin!==journal.origin||(plan.platform||'shopify')!==journal.settings.platform)throw Error('Saved migration source, destination or currency differs. Reconnect to the original stores.');
  function select(kind,rows){
    const byHandle=new Map(rows.map(r=>[r.handle,r]));
    return journal.rows.filter(r=>r.kind===kind).map(r=>{
      const fresh=byHandle.get(r.handle);
-     if(!fresh||clip(fresh.sourceId??fresh.handle,255)!==r.sourceId)return {handle:r.handle,title:r.handle,sourceId:r.sourceId,issue:'Source record is missing or changed identity; no write performed'};
+     if(!fresh||clip(fresh.sourceId??fresh.handle,255)!==r.sourceId)return {handle:r.handle,title:r.handle,sourceId:r.sourceId,issue:'Source record is missing or changed identity; no write performed',needsReview:true};
      return fresh;
    });
  }
- const products=select('product',plan.products),included=new Set(products.filter(r=>!r.issue).map(r=>r.handle));
- const collections=select('collection',plan.collections).map(c=>c.input?{...c,handles:c.handles.filter(h=>included.has(h))}:c);
+ const products=select('product',plan.products),included=new Set([...products.filter(r=>!r.issue).map(r=>r.handle),...(plan.dependencies||[]).map(r=>r.handle)]);
+ const prior=new Map(journal.rows.filter(r=>r.kind==='collection').map(r=>[r.handle,r]));
+ const collections=await Promise.all(select('collection',plan.collections).map(async c=>{
+   if(!c.input)return c;const next={...c,handles:c.handles.filter(h=>included.has(h))};
+   const expected=prior.get(c.handle)?.members;
+   if(expected&&await memberFingerprint({...next,kind:'collection'})!==expected)return {...next,input:undefined,issue:'Collection membership changed since the saved preview; close this record and review a fresh migration.',needsReview:true};
+   return next;
+ }));
  return {...plan,products,collections};
 }
 function resultRow(r){
@@ -100,8 +114,8 @@ export async function beginSession(query,plan,settings,{resume=false,now=Date.no
  let active=snapshot.value.active;
  if(resume){
    if(!active)throw Error('Saved migration no longer exists.');
-   recoveryPlan(plan,active);
-   const fresh=journalRows(plan);
+   await recoveryPlan(plan,active);
+   const fresh=await journalRows(plan);
    if(fresh.length!==active.rows.length||fresh.some((r,i)=>keyOf(r.kind,r.handle)!==keyOf(active.rows[i].kind,active.rows[i].handle)))throw Error('Resume requires the exact saved selection.');
    // A recently claimed batch may still be executing in another Admin tab.
    if(active.rows.some(r=>r.state==='started'||r.state==='archive_started')){
@@ -111,7 +125,7 @@ export async function beginSession(query,plan,settings,{resume=false,now=Date.no
    active={...active,updated:now};
  }else{
    if(unfinished(active))throw Error('An unfinished migration already exists. Resume or resolve it before starting a new one.');
-   const rows=journalRows(plan),blocked=new Set((snapshot.value.blocked||[]).map(r=>JSON.stringify(r))),inputs=new Set([...plan.products.map(x=>['product',x]),...plan.collections.map(x=>['collection',x])].filter(([,x])=>x.input).map(([k,x])=>keyOf(k,x.handle)));
+   const rows=await journalRows(plan),blocked=new Set((snapshot.value.blocked||[]).map(r=>JSON.stringify(r))),inputs=new Set([...plan.products.map(x=>['product',x]),...plan.collections.map(x=>['collection',x])].filter(([,x])=>x.input).map(([k,x])=>keyOf(k,x.handle)));
    if(rows.some(r=>blocked.has(JSON.stringify([plan.origin,r.kind,r.sourceId]))&&inputs.has(keyOf(r.kind,r.handle))))throw Error('Selection contains a previous uncertain write. Exclude that record and inspect it in Shopify Admin; it will not be replayed.');
    active={id:String(now)+'-'+Math.random().toString(36).slice(2),origin:plan.origin,destination:plan.target.domain,currency:plan.target.currency,settings:safeSettings(settings),rows,updated:now};
  }
@@ -155,8 +169,10 @@ export async function archiveDraft(query,handle){
  if(unfinished(a))throw Error('Finish or close the migration before archiving drafts.');
  const row=a?.rows.find(r=>r.kind==='product'&&r.handle===handle);
  if(!row||row.state!=='created'||!gid(row.id,'Product')||!row.updatedAt)throw Error('Only an unchanged draft created by this migration can be archived.');
- const {product}=await query('query StoreCloneArchiveCheck($id:ID!){product(id:$id){id handle status updatedAt}}',{id:row.id});
- if(product?.id!==row.id||product.handle!==row.handle||product.status!=='DRAFT'||product.updatedAt!==row.updatedAt)throw Error('The draft changed or is unavailable. Review it in Shopify; no rollback applied.');
+ const {product}=await query('query StoreCloneArchiveCheck($id:ID!){product(id:$id){id handle status updatedAt metafield(namespace:"$app:storeclone",key:"source_identity"){value}}}',{id:row.id});
+ const owner=JSON.stringify([a.origin,row.sourceId]);
+ const matchesOwner=p=>{try{return JSON.stringify(JSON.parse(p.metafield.value))===owner}catch{return false}};
+ if(product?.id!==row.id||product.handle!==row.handle||product.status!=='DRAFT'||product.updatedAt!==row.updatedAt||!matchesOwner(product))throw Error('The draft changed or is unavailable. Review it in Shopify; no rollback applied.');
  const update=async state=>{
    a={...a,updated:Date.now(),rows:a.rows.map(r=>r===row||r.kind==='product'&&r.handle===handle?{...r,state}:r)};
    s=await writeState(query,s,changed(s.value,a));
@@ -164,8 +180,8 @@ export async function archiveDraft(query,handle){
  await update('archive_started');
  try{
    // Recheck immediately before writing; Shopify productUpdate has no atomic timestamp guard.
-   const {product:p}=await query('query StoreCloneArchiveCheck($id:ID!){product(id:$id){id handle status updatedAt}}',{id:row.id});
-   if(p?.id!==row.id||p.handle!==row.handle||p.status!=='DRAFT'||p.updatedAt!==row.updatedAt)throw Error('The draft changed before archive.');
+   const {product:p}=await query('query StoreCloneArchiveCheck($id:ID!){product(id:$id){id handle status updatedAt metafield(namespace:"$app:storeclone",key:"source_identity"){value}}}',{id:row.id});
+   if(p?.id!==row.id||p.handle!==row.handle||p.status!=='DRAFT'||p.updatedAt!==row.updatedAt||!matchesOwner(p))throw Error('The draft changed before archive.');
    const {productUpdate:r}=await query('mutation StoreCloneArchive($product:ProductUpdateInput!){productUpdate(product:$product){product{id status} userErrors{field message}}}',{product:{id:row.id,status:'ARCHIVED'}});
    if(r?.userErrors?.length||r?.product?.id!==row.id||r.product.status!=='ARCHIVED')throw Error('Archive not verified.');
  }catch{await update('review');throw Error('Archive not confirmed; inspect the product in Shopify Admin. No automatic retry.')}

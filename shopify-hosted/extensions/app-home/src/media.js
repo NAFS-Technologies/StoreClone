@@ -21,8 +21,8 @@ export function sharedImages(plan,query){
    return cache.get(k);
  }
  return async input=>{
-   const files=await Promise.all((input.files||[]).map(file));
-   const variants=await Promise.all((input.variants||[]).map(async v=>v.file?{...v,file:await file(v.file)}:v));
+   const files=[];for(const f of input.files||[])files.push(await file(f));
+   const variants=[];for(const v of input.variants||[])variants.push(v.file?{...v,file:await file(v.file)}:v);
    return {...input,...(input.files?{files}:{}),...(input.variants?{variants}:{})};
  };
 }

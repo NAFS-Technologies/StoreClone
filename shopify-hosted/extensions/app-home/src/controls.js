@@ -2,8 +2,9 @@ export function matches(row,query){
  const q=String(query||'').trim().toLowerCase();
  return !q||[row.title,row.handle,row.input?.vendor,row.input?.productType,row.issue,...(row.input?.variants||[]).map(v=>v.inventoryItem?.sku)].some(v=>String(v||'').toLowerCase().includes(q));
 }
-export function nextBatch(plan,limit=400){
- const eligible=plan.products.filter(p=>p.input&&!p.issue&&!p.existingId).slice(0,limit);
+export function nextBatch(plan,limit=250,blocked=[]){
+ const denied=new Set(blocked.filter(r=>r[0]===plan.origin&&r[1]==='product').map(r=>r[2]));
+ const eligible=plan.products.filter(p=>p.input&&!p.issue&&!p.existingId&&!denied.has(String(p.sourceId??p.handle))).slice(0,limit);
  const keep=new Set(eligible.map(p=>p.handle));return new Set(plan.products.filter(p=>!keep.has(p.handle)).map(p=>p.handle));
 }
 export function mappingSuggestions(plan){
@@ -40,4 +41,10 @@ export function transformPlan(plan,{markup=0,vendor='',type='',fields={},suggest
  });
  const collections=fields.collections===false?[]:plan.collections.map(r=>r.input&&fields.images===false?{...r,input:{...r.input,image:undefined}}:r);
  return {...plan,products,collections};
+}
+
+export function collectionsOnly(plan){
+ const deps=new Map(plan.products.filter(p=>p.existingId&&!p.issue).map(p=>[p.handle,{handle:p.handle,destinationHandle:p.destinationHandle,existingId:p.existingId,sourceId:p.sourceId??p.handle}]));
+ const collections=plan.collections.map(c=>!c.input?c:c.handles.some(h=>!deps.has(h))?{...c,input:undefined,issue:'Some members are not yet present at destination; import products first'}:c);
+ return {...plan,products:[],collections,dependencies:[...deps.values()]};
 }

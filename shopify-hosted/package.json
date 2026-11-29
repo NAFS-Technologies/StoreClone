@@ -5,7 +5,8 @@
   "scripts": {
     "build": "shopify app build",
     "dev": "shopify app dev",
-    "deploy": "shopify app deploy"
+    "deploy": "shopify app deploy",
+    "check:bundle": "node scripts/check-bundle.mjs"
   },
   "dependencies": {
     "@shopify/cli": "5.1.0",
