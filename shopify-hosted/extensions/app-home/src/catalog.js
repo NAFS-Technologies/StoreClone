@@ -223,7 +223,7 @@ export async function prepareImport(source, percentage, destination, fetchPage =
   const selected = new Map();
   const productHandles = new Set(allProducts.map(product => product.handle));
   const products = selectProducts(allProducts, percentage).map(product => {
-    const row = {handle: product.handle, title: product.title};
+    const row = {handle: product.handle, title: product.title,sourceId:String(product.id??product.handle)};
     try {
       if (!target.products.has(row.handle)) row.handle = destinationHandle(product, 'product', productHandles);
       const existingId = target.products.get(row.handle);
@@ -247,7 +247,7 @@ export async function prepareImport(source, percentage, destination, fetchPage =
   // Fetch a bounded batch so large catalogs leave room for Shopify storefront rate limits.
   for (let offset = 0; offset < candidates.length; offset += 4) {
     const batch = await Promise.all(candidates.slice(offset, offset + 4).map(async collection => {
-      const row = {handle: collection.handle, title: collection.title};
+      const row = {handle: collection.handle, title: collection.title,sourceId:String(collection.id??collection.handle)};
       try {
         if (!target.collections.has(row.handle)) row.handle = destinationHandle(collection, 'collection', collectionHandles);
         const existingId = target.collections.get(row.handle);
@@ -268,5 +268,5 @@ export async function prepareImport(source, percentage, destination, fetchPage =
     }));
     collections.push(...batch.filter(Boolean));
   }
-  return {origin, target, products, collections, warnings, sourceProductCount: allProducts.length};
+  return {platform:'shopify',origin, target, products, collections, warnings, sourceProductCount: allProducts.length};
 }

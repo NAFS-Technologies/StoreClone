@@ -1,9 +1,10 @@
+import {sharedImages} from './media.js';
 const DESTINATION = `query Destination {
   shop { name myshopifyDomain primaryDomain { url } currencyCode }
 }`;
 const PRODUCTS = `query ProductHandles($after: String) {
   products(first: 250, after: $after) {
-    nodes { id handle }
+    nodes { id handle vendor productType }
     pageInfo { hasNextPage endCursor }
   }
 }`;
@@ -21,7 +22,7 @@ const COLLECTION = `query ExistingCollection($handle: String!) {
 }`;
 const CREATE_PRODUCT = `mutation CreateDraft($input: ProductSetInput!) {
   productSet(input: $input, synchronous: true) {
-    product { id handle }
+    product { id handle updatedAt }
     userErrors { field message }
   }
 }`;
@@ -52,16 +53,17 @@ export async function adminQuery(query, variables) {
 }
 
 async function destinationHandles(query, operation, key) {
-  const handles = new Map();
+  const handles = new Map();const vendors=new Set(),types=new Set();let pages=0;
   let after = null;
   do {
     const {[key]: connection} = await query(operation, {after});
-    for (const record of connection.nodes) handles.set(record.handle, record.id);
+    if(++pages>2000)throw Error('Destination catalog exceeds scan limit.');
+    for (const record of connection.nodes){handles.set(record.handle,record.id);if(record.vendor)vendors.add(record.vendor);if(record.productType)types.add(record.productType);}
     const next = connection.pageInfo.hasNextPage ? connection.pageInfo.endCursor : null;
     if (connection.pageInfo.hasNextPage && (!next || next === after)) throw new Error(`Shopify pagination stalled for ${key}.`);
     after = next;
   } while (after);
-  return handles;
+  return {handles,vendors:[...vendors],types:[...types]};
 }
 
 export async function readDestination(query = adminQuery, {inventory=false}={}) {
@@ -71,7 +73,7 @@ export async function readDestination(query = adminQuery, {inventory=false}={}) 
     destinationHandles(query, COLLECTIONS, 'collections'),
   ]);
   const locations=inventory?await destinationLocations(query):[];
-  return {name: shop.name, domain: shop.myshopifyDomain, primaryUrl: shop.primaryDomain?.url, currency: shop.currencyCode, products, collections,locations};
+  return {name: shop.name, domain: shop.myshopifyDomain, primaryUrl: shop.primaryDomain?.url, currency: shop.currencyCode, products:products.handles,collections:collections.handles,vendors:products.vendors,types:products.types,locations};
 }
 
 function checked(payload, key) {
@@ -80,7 +82,7 @@ function checked(payload, key) {
   return payload[key];
 }
 
-export async function importCatalog(plan, progress, query = adminQuery, {stop=()=>false,prior=[],checkpoint=()=>{}}={}) {
+export async function importCatalog(plan, progress, query = adminQuery, {stop=()=>false,prior=[],checkpoint=()=>{},claim=()=>{},persistent=false,deduplicate=false}={}) {
   const {shop} = await query(DESTINATION);
   if (shop.myshopifyDomain !== plan.target.domain || shop.currencyCode !== plan.target.currency) {
     throw new Error('The destination store or currency changed. Generate a new preview.');
@@ -90,6 +92,8 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
   const priorByKey=new Map(prior.map(r=>[r.kind+':'+r.handle,r]));
   for(const r of prior)if(r.kind==='product'&&r.id&&['created','verified','skipped'].includes(r.status))productIds.set(r.handle,r.id);
   const total = plan.products.length + plan.collections.length;
+  const reuse=deduplicate?sharedImages(plan,query):async input=>input;
+  const marker=row=>persistent?[{namespace:'$app:storeclone',key:'source_identity',type:'json',value:JSON.stringify([plan.origin,row.sourceId??row.handle])}]:[];
 
   async function run(rows, kind, create) {
     const lookup = kind === 'product' ? PRODUCT : COLLECTION;
@@ -97,33 +101,37 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
     const pending=rows.filter(row=>!priorByKey.has(kind+':'+row.handle));
     for (let offset = 0; offset < pending.length; offset += 4) {
       if(stop())return false;
-      const batch = await Promise.all(pending.slice(offset, offset + 4).map(async row => {
+      const chunk=pending.slice(offset,offset+4);
+      await claim(chunk.map(row=>({kind,handle:row.handle})));
+      const batch = await Promise.all(chunk.map(async row => {
         const item = {kind, title: row.title, handle: row.handle};
         if (row.issue) return {...item, status: 'skipped', detail: row.issue};
+        let attempted=false;
         try {
-          if (row.existingId && kind === 'collection') return {...item, status: 'skipped', detail: 'Handle already exists.'};
           const {[key]: existing} = await query(lookup, {handle: row.handle});
           if (row.existingId && existing?.id === row.existingId) {
-            productIds.set(row.handle, existing.id);
+            if(kind==='product')productIds.set(row.handle, existing.id);
             return {...item, status: 'skipped', id:existing.id, detail: 'Handle already exists.'};
           }
-          if (existing || row.existingId) throw new Error('The destination changed after the preview.');
+          if (existing || row.existingId) return {...item,status:'review',detail:'The destination changed after the preview. No write performed.'};
+          attempted=true;
           const created = await create(row);
           if (created.handle !== row.handle) throw new Error(`Shopify created handle ${created.handle}. Inspect the catalog before retrying.`);
-          return {...item, status: 'created', id: created.id};
+          return {...item, status: 'created', id: created.id,...(created.updatedAt?{updatedAt:created.updatedAt}:{})};
         } catch (error) {
-          return {...item, status: 'review', detail: error.message};
+          return {...item, status: !attempted&&persistent?'retryable':'review', detail: attempted?'Write not confirmed; inspect Shopify before retrying.':error.message};
         }
       }));
       results.push(...batch);
       progress(results.length, total);
-      await checkpoint([...results]);
+      await checkpoint([...results],batch);
     }
     return true;
   }
 
   const productsFinished=await run(plan.products, 'product', async row => {
-    const {productSet} = await query(CREATE_PRODUCT, {input: row.input});
+    const input=await reuse(row.input);
+    const {productSet} = await query(CREATE_PRODUCT, {input: {...input,...(persistent?{metafields:[...(input.metafields||[]),...marker(row)]}:{})}});
     const product = checked(productSet, 'product');
     if (product.handle === row.handle) productIds.set(row.handle, product.id);
     return product;
@@ -132,6 +140,7 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
   await run(plan.collections, 'collection', async row => {
     const sources = [];
     const members = row.handles.map(handle => productIds.get(handle));
+    if(persistent)for(let i=0;i<members.length;i++){const id=members[i];if(!id)continue;const r=await query(PRODUCT,{handle:row.handles[i]});if(r.productByIdentifier?.id!==id)throw Error('Collection member changed; generate a new preview.');}
     if (members.some(id => !id)) throw new Error('Some previewed members were unavailable. Resolve the product results and preview again.');
     for (let offset = 0; offset < members.length; offset += 250) {
       sources.push({source: {
@@ -140,7 +149,7 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
         inclusion: {matchType: 'ANY', selections: members.slice(offset, offset + 250).map(productId => ({productId}))},
       }});
     }
-    const {collectionCreate} = await query(CREATE_COLLECTION, {collection: {...row.input, ...(sources.length ? {sources} : {})}});
+    const {collectionCreate} = await query(CREATE_COLLECTION, {collection: {...row.input, ...(persistent?{metafields:marker(row)}:{}), ...(sources.length ? {sources} : {})}});
     return checked(collectionCreate, 'collection');
   });
   return results;
