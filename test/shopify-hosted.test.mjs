@@ -94,14 +94,17 @@ test('localized storefront handles keep their collection links and generate repe
   assert.deepEqual(retry.collections[0].handles, plan.collections[0].handles);
 });
 
-test('a storefront rate limit retries the affected collection before completing the preview', async () => {
-  let collectionRequests = 0;
-  const plan = await prepareImport(source, 50, destination, async url => {
-    if (new URL(url).pathname === '/collections/holiday/products.json' && ++collectionRequests === 1) {
-      return new Response(null, {status: 429});
-    }
-    return fetchPage(url);
-  });
-  assert.equal(collectionRequests, 2);
-  assert.deepEqual(plan.collections[0].handles, ['shirt', 'boot']);
+test('a storefront rate limit retries both explicit and browser-blocked responses', async () => {
+  await Promise.all([false, true].map(async hiddenResponse => {
+    let collectionRequests = 0;
+    const plan = await prepareImport(source, 50, destination, async url => {
+      if (new URL(url).pathname === '/collections/holiday/products.json' && ++collectionRequests === 1) {
+        if (hiddenResponse) throw new TypeError('Failed to fetch');
+        return new Response(null, {status: 429});
+      }
+      return fetchPage(url);
+    });
+    assert.equal(collectionRequests, 2);
+    assert.deepEqual(plan.collections[0].handles, ['shirt', 'boot']);
+  }));
 });

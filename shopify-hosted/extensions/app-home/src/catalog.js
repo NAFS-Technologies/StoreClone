@@ -27,8 +27,9 @@ function publicHttps(value, base) {
 function storefrontRequests(fetchPage) {
   let queue = Promise.resolve();
   let nextStart = 0;
-  let spacing = 0;
+  let spacing = 275;
   let rateLimitError;
+  let sourceResponded = false;
   return async url => {
     for (let attempt = 0; ; attempt++) {
       const turn = queue.then(async () => {
@@ -41,16 +42,25 @@ function storefrontRequests(fetchPage) {
       await turn;
       if (rateLimitError) throw rateLimitError;
 
-      const response = await fetchPage(url, {credentials: 'omit', signal: AbortSignal.timeout(30000)});
-      if (response.status !== 429) return response;
-      void response.body?.cancel().catch(() => {});
-      const retryAfter = response.headers?.get('retry-after');
+      let response;
+      try {
+        response = await fetchPage(url, {credentials: 'omit', signal: AbortSignal.timeout(30000)});
+      } catch (error) {
+        // Browsers can hide a rate-limit response when it lacks CORS headers.
+        if (!sourceResponded || !(error instanceof TypeError) || attempt === 3) throw error;
+      }
+      if (response && response.status !== 429) {
+        sourceResponded ||= response.ok;
+        return response;
+      }
+      void response?.body?.cancel().catch(() => {});
+      const retryAfter = response?.headers?.get('retry-after');
       const requestedDelay = /^\d+$/.test(retryAfter ?? '') ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
       if (requestedDelay > 60000) {
         rateLimitError = new Error('The source is rate limiting catalog requests. Try again later or preview a single collection.');
         throw rateLimitError;
       }
-      spacing = Math.min(Math.max(spacing, 250 * 2 ** attempt), 1000);
+      spacing = Math.min(Math.max(spacing, 275 * 2 ** attempt), 1000);
       nextStart = Math.max(nextStart, Date.now() + Math.max(requestedDelay || 0, 1000 * 2 ** attempt));
       if (attempt === 3) return response;
     }
