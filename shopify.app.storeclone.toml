@@ -1,0 +1,24 @@
+client_id = "0d7d906ec90dc18d025e2241574cb758"
+name = "StoreClone"
+application_url = "https://storeclone.stores.nafs.tech"
+embedded = true
+
+[access_scopes]
+scopes = "read_products,write_products,read_inventory,write_inventory,read_locations,read_files,write_files"
+
+[auth]
+redirect_urls = ["https://storeclone.stores.nafs.tech/"]
+
+[webhooks]
+api_version = "2026-10"
+
+[[webhooks.subscriptions]]
+topics = ["app/uninstalled"]
+uri = "/webhooks"
+
+[[webhooks.subscriptions]]
+compliance_topics = ["customers/data_request", "customers/redact", "shop/redact"]
+uri = "/webhooks"
+
+[build]
+automatically_update_urls_on_dev = false
