@@ -7,8 +7,8 @@ const MEDIA='query FullProductMediaAudit($id:ID!){product(id:$id){media(first:25
 const STOCK='query FullProductStockAudit($id:ID!,$location:ID!){inventoryItem(id:$id){tracked inventoryLevel(locationId:$location){quantities(names:["available"]){name quantity}}}}';
 const COLLECTION='query FullCollectionAudit($id:ID!,$after:String){collection(id:$id){id title descriptionHtml seo{title description} image{url} products(first:250,after:$after){nodes{id} pageInfo{hasNextPage endCursor}}}}';
 export async function auditProduct(row,id,query){
- if(!row.input)return {identityOnly:true};
- const expected=row.input,all=[],issues=[];let cursor=null,actual;
+ if(!row.input&&!row.expectedInput)return {identityOnly:true};
+ const expected=row.input||row.expectedInput,all=[],issues=[];let cursor=null,actual;
  do{
   const {product}=await query(PRODUCT,{id,after:cursor});
   if(!product||product.id!==id)throw Error('Mapped product disappeared.');
@@ -27,8 +27,8 @@ export async function auditProduct(row,id,query){
  for(const v of expected.variants||[]){
   const a=byOptions.get(options(v.optionValues,'optionName','name'));
   if(!a){issues.push('variant options missing');continue}
-  if(!money(v.price,a.price)||Object.hasOwn(v,'compareAtPrice')&&!money(v.compareAtPrice,a.compareAtPrice))issues.push('variant price differs');
-  if(v.barcode&&v.barcode!==a.barcode)issues.push('barcode differs');
+  if(!money(v.price,a.price)||!money(v.compareAtPrice,a.compareAtPrice))issues.push('variant price differs');
+  if(Object.hasOwn(v,'barcode')&&v.barcode!==a.barcode)issues.push('barcode differs');
   const item=v.inventoryItem||{};
   if(item.sku&&item.sku!==a.sku)issues.push('SKU differs');
   if(Object.hasOwn(item,'tracked')&&item.tracked!==a.inventoryItem?.tracked)issues.push('stock tracking differs');
@@ -47,7 +47,8 @@ export async function auditProduct(row,id,query){
  return {issues:[...new Set(issues)]};
 }
 export async function auditCollection(row,id,memberIds,query){
- if(!row.input)return {identityOnly:true};
+ if(!row.input&&!row.expectedInput)return {identityOnly:true};
+ const expected=row.input||row.expectedInput;
  const issues=[],members=[];let cursor=null,actual;
  do{
   const {collection}=await query(COLLECTION,{id,after:cursor});
@@ -57,9 +58,9 @@ export async function auditCollection(row,id,memberIds,query){
   if(next===cursor&&next||members.length>2500)throw Error('Collection audit pagination exceeds limit.');
   cursor=next;
  }while(cursor);
- for(const k of ['title','descriptionHtml'])if(row.input[k]!==actual[k])issues.push(k+' differs');
- if(row.input.seo&&Object.entries(row.input.seo).some(([k,v])=>v!==actual.seo?.[k]))issues.push('collection SEO differs');
- if(row.input.image&&!actual.image?.url)issues.push('collection image not ready');
+ for(const k of ['title','descriptionHtml'])if(expected[k]!==actual[k])issues.push(k+' differs');
+ if(expected.seo&&Object.entries(expected.seo).some(([k,v])=>v!==actual.seo?.[k]))issues.push('collection SEO differs');
+ if(expected.image&&!actual.image?.url)issues.push('collection image not ready');
  if(memberIds.some(x=>!x)||!equal(sorted(memberIds),sorted(members)))issues.push('collection membership differs');
  return {issues};
 }
