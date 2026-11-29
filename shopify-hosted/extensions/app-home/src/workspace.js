@@ -56,7 +56,7 @@ export async function persistMigration(storage,record){
   }catch{return false}
 }
 export function normalizeHistory(rows,activeId){
-  return rows.filter(r=>r&&typeof r.source==='string').map((r,i)=>({...r,id:r.id||'legacy-'+String(r.updated||0)+'-'+i,state:r.state==='running'&&r.id!==activeId?'interrupted':r.state||(r.completed?'complete':'interrupted')}));
+  return rows.filter(r=>r&&typeof r.source==='string').map((r,i)=>({...r,id:r.id||'legacy-'+String(r.updated||0)+'-'+i,state:['running','paused'].includes(r.state)&&r.id!==activeId?'interrupted':r.state||(r.completed?'complete':'interrupted')}));
 }
 export function selectCatalog(plan,excludedProducts,excludedCollections,fields={}){
   const selected=selectionPlan(plan,excludedProducts,fields.collections!==false);

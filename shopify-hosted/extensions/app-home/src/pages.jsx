@@ -22,7 +22,7 @@ function Table({rows,columns,renderRow,filters,empty='No matching records.'}){
     <s-table paginate={rows.length>25} hasPreviousPage={p.hasPrevious} hasNextPage={p.hasNext} onNextpage={()=>setPage(p.index+1)} onPreviouspage={()=>setPage(p.index-1)}>
       {filters&&<s-box slot="filters" padding="base">{filters}</s-box>}
       <s-table-header-row>{columns.map((c,i)=><s-table-header key={i} {...(c.slot?{listSlot:c.slot}:{})} {...(c.numeric?{format:'numeric'}:{})}>{c.label}</s-table-header>)}</s-table-header-row>
-      <s-table-body>{p.rows.map((row,i)=><s-table-row key={row.id||row.handle||row.url||i}>{renderRow(row).map((cell,j)=><s-table-cell key={j}>{cell}</s-table-cell>)}</s-table-row>)}</s-table-body>
+      <s-table-body>{p.rows.map((row,i)=><s-table-row key={(row.kind||'row')+':'+(row.id||row.handle||row.url||i)+':'+i}>{renderRow(row).map((cell,j)=><s-table-cell key={j}>{cell}</s-table-cell>)}</s-table-row>)}</s-table-body>
     </s-table>
     {!rows.length&&<s-box padding="large"><s-paragraph>{empty}</s-paragraph></s-box>}
     {!!rows.length&&<s-box padding="small"><s-text color="subdued">Showing {p.index*25+1}–{Math.min(rows.length,(p.index+1)*25)} of {fmt(rows.length)}</s-text></s-box>}
@@ -45,7 +45,7 @@ export function Migrations({history,beginNew,headerWarning}){
   const [query,setQuery]=useState(''),[status,setStatus]=useState('all');
   const rows=history.filter(r=>(status==='all'||r.state===status)&&[r.source,r.platform,r.id].some(x=>String(x||'').toLowerCase().includes(query.toLowerCase())));
   return <s-page heading="Migrations" inlineSize="large">
-    <s-button slot="primary-action" variant="primary" onClick={()=>beginNew()}>New migration</s-button>{headerWarning}
+    {history.length>0&&<s-button slot="primary-action" variant="primary" onClick={()=>beginNew()}>New migration</s-button>}{headerWarning}
     {history.length?<Table rows={rows} columns={[{label:'Migration',slot:'primary'},{label:'Status',slot:'inline'},{label:'Products',numeric:true,slot:'labeled'},{label:'Processed',numeric:true,slot:'labeled'},{label:'Last updated',slot:'secondary'}]} renderRow={r=>[<s-stack gap="small-200"><s-link href={migrationPath(r.id)}>{r.source}</s-link><s-text color="subdued">{platformName(r.platform)}</s-text></s-stack>,<Status value={activityState(r)}/>,fmt(r.counts?.products),fmt(r.processed)+' / '+fmt(r.total),when(r.updated)]} filters={<Filters {...{query,setQuery,status,setStatus}} label="Search migrations" options={Object.entries(statusLabels).filter(([v])=>['draft','running','paused','complete','review','interrupted'].includes(v))}/>}/>:<Empty heading="Start your first migration" action={<s-button variant="primary" onClick={()=>beginNew()}>New migration</s-button>}>Import products and collections from a Shopify storefront or an authorized WooCommerce store. New products are created as drafts.</Empty>}
   </s-page>
 }
@@ -53,8 +53,8 @@ export function SourceCatalogs({history,activeId,activePlan,beginNew}){
   const [q,setQ]=useState('');
   const sources=[...new Map([...history].reverse().map(r=>[r.platform+':'+r.source,r])).values()].reverse().filter(r=>r.source.toLowerCase().includes(q.toLowerCase()));
   return <s-page heading="Source catalogs" inlineSize="large">
-    <s-button slot="primary-action" variant="primary" onClick={()=>beginNew()}>Scan source</s-button>
-    {history.length?<Table rows={sources} columns={[{label:'Source',slot:'primary'},{label:'Platform',slot:'inline'},{label:'Products',numeric:true,slot:'labeled'},{label:'Last scanned',slot:'secondary'},{label:'Action',slot:'labeled'}]} filters={<Filters query={q} setQuery={setQ} label="Search source catalogs"/>} renderRow={r=>[<s-link href={migrationPath(r.id)}>{r.source}</s-link>,platformName(r.platform),fmt(r.sourceProductCount),when(r.updated),activePlan&&r.id===activeId?<s-link href={linkTo(activeId,'products')}>View catalog</s-link>:<s-button onClick={()=>beginNew(r)}>Scan again</s-button>]}/>:<Empty heading="No source catalogs" action={<s-button onClick={()=>beginNew()} variant="primary">Scan a source</s-button>}>Catalogs appear here after a successful scan. Catalog contents are retained only during the active extension session.</Empty>}
+    {history.length>0&&<s-button slot="primary-action" variant="primary" onClick={()=>beginNew()}>Scan source</s-button>}
+    {history.length?<Table rows={sources} columns={[{label:'Source',slot:'primary'},{label:'Platform',slot:'inline'},{label:'Products',numeric:true,slot:'labeled'},{label:'Last updated',slot:'secondary'},{label:'Action',slot:'labeled'}]} filters={<Filters query={q} setQuery={setQ} label="Search source catalogs"/>} renderRow={r=>[<s-link href={migrationPath(r.id)}>{r.source}</s-link>,platformName(r.platform),fmt(r.sourceProductCount),when(r.updated),activePlan&&r.id===activeId?<s-link href={linkTo(activeId,'products')}>View catalog</s-link>:<s-button onClick={()=>beginNew(r)}>Scan again</s-button>]}/>:<Empty heading="No source catalogs" action={<s-button onClick={()=>beginNew()} variant="primary">Scan a source</s-button>}>Catalogs appear here after a successful scan. Catalog contents are retained only during the active extension session.</Empty>}
   </s-page>
 }
 export function SourceForm({go,platform,source,consumerKey,secret,setKey,setSecret,error,choosePlatform,setSource,next}){

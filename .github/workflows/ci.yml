@@ -30,4 +30,6 @@ jobs:
       - name: Install Chromium for merchant UI tests
         run: npx playwright install --with-deps chromium
       - name: Test merchant workflow in Chromium
-        run: npm run test:ui
+        run: |
+          npm run test:ui
+          node scripts/test-hosted-ui.mjs
