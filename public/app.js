@@ -11,7 +11,7 @@ const variantNames={price:'Price',compareAtPrice:'Compare-at price',sku:'SKU',ba
 const mappingNames={vendorMap:'Brands / vendors',typeMap:'Product types',categoryMap:'Shopify categories',collectionMap:'Collections',locationMap:'Inventory locations'};
 const mappingHelp={vendorMap:'Map a source brand to a different vendor. Unmapped brands keep their source value.',typeMap:'Map a source product type to the destination product type.',categoryMap:'Choose the source category or fallback product type, then enter a destination Shopify TaxonomyCategory GID.',collectionMap:'Map a source collection handle to a destination handle. Leave the destination empty to skip that collection.',locationMap:'Map each source inventory location to a destination location. Inventory writes require explicit mapping.'};
 let me=null,presets=[],jobs=[],scan=null,scanId=null,preview=null,report=null,selectedAll=true,selected=new Set(),excluded=new Set(),productPage=1,productRequest=0,resourceState={},maps={},historyPage=1,resultPage=1,rollbackIds=new Set(),runToken=0,activeJob=null,notes=[],notesPage=1,mappingKey=null,confirmAction=null,started=false,scanBusy=false,previewBusy=false,jobBusy=false;
-let draftRevision=0,draftBaseline=null,draftDirty=false,restoring=false,recordRules={},catalogTab='products',groupPage=1,mediaPage=1,mediaMode='grid',currentResource=null,conflictPage=1,editingOverride=null;
+let draftRevision=0,draftBaseline=null,draftDirty=false,restoring=false,recordRules={},assetRules={},catalogTab='products',groupPage=1,mediaPage=1,mediaMode='grid',currentResource=null,conflictPage=1,editingOverride=null;
 const resourceDefinitions=[{key:'collections',title:'Collections',description:'Create collections or merge memberships into matching collections.',label:x=>x.title,detail:x=>x.members+' products',defaultSelected:true},{key:'assets',title:'Storefront images',description:'Import selected responsive banner and homepage images into Shopify Files. Apply them in a theme separately.',label:x=>x.alt||x.heading||'Storefront image',detail:x=>[x.group,x.device,x.heading,x.cta].filter(Boolean).join(' · '),defaultSelected:false},{key:'menus',title:'Navigation menus',description:'Create new menus using mapped destination links. Existing menus remain unchanged.',label:x=>x.title,detail:x=>(x.items?.length||0)+' top-level links',defaultSelected:false}];
 function element(tag,content,attrs={}){
   const e=document.createElement(tag);
@@ -280,7 +280,7 @@ async function showResource(def,x){
   if(def.key==='collections')return openResource('collection',x.id);
   const children=[strong(def.label(x)),paragraph(def.detail(x)||'')];
   if(def.key==='assets'){
-    children.push(thumb(x.url,def.label(x)),sub(x.url),paragraph('Source link: '+(x.link||'Not specified')));
+    const m={...x,...(assetRules[x.id]||{})};children.push(thumb(x.url,def.label(x)),sub(x.url),paragraph('Source link: '+(m.link||'Not specified')),button('Edit banner metadata',async()=>{closeModal('detail-modal');editAsset(m)}));
   }else if(def.key==='menus'){
     const flatten=(items,depth=0)=>(items||[]).flatMap(i=>['· '.repeat(depth)+i.title+' — '+(i.url||'Resource link'),...flatten(i.items,depth+1)]);
     children.push(...flatten(x.items).slice(0,100).map(paragraph));
@@ -292,7 +292,6 @@ function setupResources(data){
   for(const def of resourceDefinitions){
     const items=data[def.key]||[];
     resourceState[def.key]={items,selected:new Set(def.defaultSelected?items.map(x=>x.id):[]),page:1,query:''};
-    if(!items.length)continue;
     const section=element('s-section',null,{id:'resource-section-'+def.key,heading:def.title,padding:'none'});
     const t=element('s-table',null,{id:'resource-table-'+def.key,paginate:true});
     const search=element('s-search-field',null,{label:'Search '+def.title.toLowerCase(),placeholder:'Search '+def.title.toLowerCase()});
@@ -310,14 +309,14 @@ function setupResources(data){
   }
 }
 function resetRules(){
-  recordRules={};maps=Object.fromEntries(Object.keys(mappingNames).map(k=>[k,{}]));
+  recordRules={};assetRules={};maps=Object.fromEntries(Object.keys(mappingNames).map(k=>[k,{}]));
   for(const key of Object.keys(fieldNames))$('f-'+key).checked=!['inventory','cost','metafields'].includes(key);
   for(const key of Object.keys(variantNames))$('vf-'+key).checked=key!=='shipping';
   $('mode').value='skip';$('image-mode').value='preserve';$('price').value='0';$('fx').value='1';$('sku').value='';$('automated-collections').checked=false;$('title-field').checked=false;$('rights').checked=false;$('currency').checked=false;$('presets').value='';$('preset-name').value='';
   updateRuleAvailability();
 }
 async function startSelection(job,{restore=true,tab='products',writeRoute=true}={}){
-  restoring=true;draftDirty=false;draftRevision=0;draftBaseline=null;recordRules={};
+  restoring=true;draftDirty=false;draftRevision=0;draftBaseline=null;recordRules={};assetRules={};
   scanId=job.id;scan=job;selectedAll=true;selected.clear();excluded.clear();productPage=1;groupPage=1;mediaPage=1;mediaMode='grid';catalogTab='products';
   $('search').value='';$('vendor-filter').value='';$('type-filter').value='';
   show('selection-panel');filterOptions(job);setupResources(job);resetRules();
@@ -408,7 +407,7 @@ function rules(){
   if(!Number.isFinite(fxRate)||fxRate<=0||fxRate>1000000)throw Error('Enter a valid positive currency multiplier.');
   const variantFields=Object.keys(variantNames).filter(k=>checked('vf-'+k)&&!$('vf-'+k).disabled);
   const individual=Object.fromEntries(Object.entries(recordRules).map(([id,r])=>[id,{...r,...(r.fields?{fields:r.fields.filter(f=>fields.includes(f))}:{}),...(r.variantFields?{variantFields:r.variantFields.filter(f=>variantFields.includes(f))}:{})}]));
-  return {fields,mode:value('mode'),pricePct,fxRate,recordRules:individual,variantFields,automatedCollections:checked('automated-collections'),skuPrefix:value('sku'),title:checked('title-field'),rights:checked('rights'),currencyConfirmed:checked('currency'),products:selectedAll?'all':[...selected],excludedProducts:[...excluded],collections:selectedResources('collections'),assets:selectedResources('assets'),menus:selectedResources('menus'),imageMode:value('image-mode'),...maps};
+  return {fields,mode:value('mode'),pricePct,fxRate,recordRules:individual,assetRules,variantFields,automatedCollections:checked('automated-collections'),skuPrefix:value('sku'),title:checked('title-field'),rights:checked('rights'),currencyConfirmed:checked('currency'),products:selectedAll?'all':[...selected],excludedProducts:[...excluded],collections:selectedResources('collections'),assets:selectedResources('assets'),menus:selectedResources('menus'),imageMode:value('image-mode'),...maps};
 }
 async function buildPreview(){
   if(previewBusy)return;banner('config-notice');
@@ -498,7 +497,7 @@ function renderResult(job){
   const records=job.result?.records||[];
   stats('result-counts',[['Verified',records.filter(r=>r.status==='verified').length],['Submitted',records.filter(r=>r.status==='submitted').length],['Needs review',records.filter(r=>r.status==='review_required').length],['Skipped',records.filter(r=>r.status==='skipped').length]]);
   text('result-summary',amount(records.length)+' reported records. Submitted files or automated collections may still be processing in Shopify. Verified indicates supported destination checks passed.');
-  visible('resume-import',!!job.resumable);visible('content-pack',records.some(r=>r.kind==='asset'&&r.fileUrl));visible('rollback',job.kind==='import'&&records.some(r=>r.rollback));
+  visible('resume-import',!!job.resumable);visible('content-pack',records.some(r=>r.kind==='asset'&&r.fileUrl));visible('theme-editor',records.some(r=>r.kind==='asset'&&r.fileUrl));visible('rollback',job.kind==='import'&&records.some(r=>r.rollback));
   banner('result-error',job.result?.error||'','warning');renderResultRows();
 }
 function renderResultRows(){
@@ -641,7 +640,7 @@ function applyDraftRules(r){
     for(const k of Object.keys(fieldNames))$('f-'+k).checked=r.fields?.includes(k)||false;
     for(const k of Object.keys(variantNames))$('vf-'+k).checked=(r.variantFields||['price','compareAtPrice','sku','barcode']).includes(k);
     $('mode').value=r.mode||'skip';$('price').value=String(r.pricePct??0);$('fx').value=String(r.fxRate??1);$('sku').value=r.skuPrefix||'';$('title-field').checked=!!r.title;$('automated-collections').checked=!!r.automatedCollections;$('image-mode').value=r.imageMode||'preserve';$('rights').checked=false;$('currency').checked=false;
-    maps=Object.fromEntries(Object.keys(mappingNames).map(key=>[key,r[key]||{}]));recordRules=structuredClone(r.recordRules||{});
+    maps=Object.fromEntries(Object.keys(mappingNames).map(key=>[key,r[key]||{}]));recordRules=structuredClone(r.recordRules||{});assetRules=structuredClone(r.assetRules||{});
     updateRuleAvailability();renderMappings();
   }finally{restoring=old}
 }
@@ -717,21 +716,29 @@ function mediaImage(url,alt){
   return safe?element('img',null,{src:safe,alt:alt||'',loading:'lazy',class:'media-image'}):element('s-box',stack([element('s-icon',null,{type:'image',size:'large'}),sub('Preview unavailable')],{alignItems:'center',gap:'base'}),{padding:'large',background:'subdued'});
 }
 function renderMediaGrid(){
-  const state=resourceState.assets,items=state?.items||[];
+  const state=resourceState.assets,all=state?.items||[],q=value('media-search').toLowerCase(),items=all.map((asset,i)=>({...asset,...(assetRules[asset.id]||{}),order:assetRules[asset.id]?.order??i+1})).filter(a=>[a.alt,a.group,a.heading,a.device,a.cta].some(v=>String(v||'').toLowerCase().includes(q))).sort((a,b)=>a.order-b.order);
   mediaPage=Math.min(Math.max(1,mediaPage),Math.max(1,Math.ceil(items.length/24)));
-  text('media-grid-count',amount(state?.selected.size)+' of '+amount(items.length)+' selected');
+  text('media-grid-count',amount(state?.selected.size)+' of '+amount(all.length)+' selected');
   text('media-page','Page '+mediaPage+' of '+Math.max(1,Math.ceil(items.length/24)));
   $('media-prev').disabled=mediaPage===1;$('media-next').disabled=mediaPage*24>=items.length;
   const root=$('media-grid');
   root.replaceChildren(...(items.length?items.slice((mediaPage-1)*24,mediaPage*24).map(x=>{
     const c=checkbox(x.alt||x.heading||'Storefront image',state.selected.has(x.id));
-    c.addEventListener('change',()=>{if(c.checked)state.selected.add(x.id);else state.selected.delete(x.id);text('media-grid-count',amount(state.selected.size)+' of '+amount(items.length)+' selected');markDraftDirty()});
+    c.addEventListener('change',()=>{if(c.checked)state.selected.add(x.id);else state.selected.delete(x.id);text('media-grid-count',amount(state.selected.size)+' of '+amount(all.length)+' selected');markDraftDirty()});
     const box=element('s-box',null,{borderWidth:'small',borderRadius:'base',padding:'small'});
-    box.append(stack([mediaImage(x.url,x.alt),c,sub([x.group,x.device].filter(Boolean).join(' · ')||'Homepage image'),button('View details',()=>showResource(resourceDefinitions.find(d=>d.key==='assets'),x))]));return box
+    box.append(stack([mediaImage(x.url,x.alt),c,sub([x.group,x.device].filter(Boolean).join(' · ')||'Homepage image'),button('Edit banner',()=>editAsset(x),{variant:'secondary'})]));return box
   }):[paragraph('No storefront images discovered. Scan the source with storefront content enabled.')]));
 }
-function readableHtml(html){
-  const doc=new DOMParser().parseFromString(String(html||''),'text/html');for(const e of doc.querySelectorAll('script,style,noscript,iframe,object'))e.remove();return (doc.body.textContent||'').trim();
+let editingAssetId=null;
+function editAsset(a){
+  editingAssetId=a.id;const m={...a,...(assetRules[a.id]||{})};$('asset-modal').setAttribute('heading','Edit banner · '+(m.alt||m.heading||'Image'));
+  for(const key of ['group','heading','cta','link','device','order'])$('asset-'+key).value=String(m[key]??(key==='device'?'desktop':key==='order'?1:''));
+  banner('asset-error');openModal('asset-modal');
+}
+function saveAsset(){
+  const order=Number(value('asset-order'));if(!Number.isInteger(order)||order<1||order>10000)throw Error('Enter a slide order from 1 to 10000.');
+  const link=value('asset-link').trim();if(link){const source=new URL(scan.publicOrigin||scan.source),target=new URL(link,source);if(target.protocol!=='https:'||target.origin!==source.origin||target.username||target.password)throw Error('Use a source-store link or relative path. Unsupported links will not be mapped.');}
+  assetRules={...assetRules,[editingAssetId]:{group:value('asset-group').slice(0,100),heading:value('asset-heading').slice(0,200),cta:value('asset-cta').slice(0,100),link,device:value('asset-device'),order}};markDraftDirty();closeModal('asset-modal');refreshResources();
 }
 function resourceSection(heading,children){const section=element('s-section',null,{heading});section.append(...children);return section}
 function refreshResourceButton(){
@@ -747,7 +754,7 @@ async function renderResourceDetail(kind,id,page=1,writeRoute=true){
   const sections=[];
   const fields=kind==='product'?[['Handle',d.handle],['Vendor',d.vendor],['Product type',d.productType],['Category',d.category],['Status',d.status||'Public / unknown'],['Tags',d.tags],['Collections',d.collections?.map(c=>c.title)]]:[['Handle',d.handle],['Collection type',d.automated?'Automated':'Manual'],['Products',d.memberCount]];
   sections.push(resourceSection('Overview',[detailTable(fields,['Field','Source value'])]));
-  if(d.descriptionHtml)sections.push(resourceSection('Description',[element('div',readableHtml(d.descriptionHtml),{class:'resource-description'})]));
+  if(d.description)sections.push(resourceSection('Description',[element('div',d.description,{class:'resource-description'})]));
   const images=kind==='product'?d.images:d.image?[{url:d.image,alt:d.title}]:[];
   if(images?.length){const gallery=element('div',null,{class:'resource-detail-gallery'});gallery.append(...images.map(x=>mediaImage(x.url,x.alt)));sections.push(resourceSection('Media',[gallery]))}
   if(kind==='product'){
@@ -793,7 +800,6 @@ function editOverride(o){
 async function repreview(overrides){
   const original=preview;if(!original?.scanId||!original.rules)throw Error('This preview cannot be edited; create a new source scan.');
   const config={...original.rules,recordRules:overrides};
-  if(scanId===original.scanId){recordRules=structuredClone(overrides);markDraftDirty()}
   const r=await request('preview',{scanId:original.scanId,rules:config});await poll(r.id);
 }
 async function saveOverride(){
@@ -835,6 +841,11 @@ function initWorkspaceActions(){
   $('config-panel').addEventListener('input',e=>{if(!['rights','currency'].includes(e.composedPath()[0]?.id))markDraftDirty()});
   $('group-search').addEventListener('input',()=>{groupPage=1;renderGroups()});
   pagination('group-table',async()=>{groupPage--;renderGroups()},async()=>{groupPage++;renderGroups()});
+  $('media-search').addEventListener('input',()=>{mediaPage=1;renderMediaGrid()});
+  action('media-select-all',async()=>{const s=resourceState.assets;s.selected=new Set(s.items.map(x=>x.id));markDraftDirty();renderMediaGrid()});
+  action('media-clear',async()=>{resourceState.assets.selected.clear();markDraftDirty();renderMediaGrid()});
+  $('save-asset').addEventListener('click',()=>{try{saveAsset()}catch(e){banner('asset-error',errorMessage(e),'critical')}});
+  action('theme-editor',async()=>confirm('Open Shopify theme editor','Use the theme editor to add or manage the StoreClone slider block. Select an unpublished theme where possible, and review before saving. StoreClone will not publish a theme.','Open theme editor',async()=>{const q=new URLSearchParams({template:'index',addAppBlockId:me.appKey+'/imported-slider',target:'newAppsSection'});window.open('https://'+me.shop+'/admin/themes/current/editor?'+q,'_blank','noopener,noreferrer')}));
   action('media-list-view',async()=>{mediaMode='list';showCatalogTab('assets')});
   action('media-prev',async()=>{mediaPage--;renderMediaGrid()});action('media-next',async()=>{mediaPage++;renderMediaGrid()});
   $('resource-back').addEventListener('click',e=>{e.preventDefault();show('selection-panel');showCatalogTab(catalogTab)});

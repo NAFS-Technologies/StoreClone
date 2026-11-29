@@ -1,4 +1,6 @@
 import {normalizeRules} from './planner.mjs';
+import {load} from 'cheerio';
+function plainDescription(html){const $=load(String(html||'').slice(0,60000));$('script,style,noscript,iframe,object').remove();return $('body').text().trim().slice(0,30000)}
 const MAX=50000;
 export function installWorkspace(db){
   db.exec("CREATE TABLE IF NOT EXISTS import_drafts(scan_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,shop TEXT NOT NULL,rules TEXT NOT NULL,revision INTEGER NOT NULL,updated INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS import_drafts_shop ON import_drafts(shop,updated);");
@@ -51,12 +53,12 @@ export function catalogDetail(scan,kind,id,page=1){
   page=Math.max(1,Math.min(10000,Number(page)||1));
   if(kind==='product'){
     const p=scan.products.find(p=>p.id===id);if(!p)throw Error('Product not found in source catalog');
-    return {kind,id:p.id,title:p.title,handle:p.handle,descriptionHtml:String(p.descriptionHtml||'').slice(0,30000),vendor:p.vendor,productType:p.productType,category:p.categoryName||p.category,status:p.status,seo:p.seo,tags:p.tags||[],options:p.options||[],images:(p.images||[]).slice(0,100).map(i=>({url:cdn(i.url),alt:i.alt||''})),collections:scan.collections.filter(c=>(c.members||[]).includes(id)).map(c=>({id:c.id,title:c.title})),metafields:(p.metafields||[]).slice(0,100).map(m=>({namespace:m.namespace,key:m.key,type:m.type,value:String(m.value||'').slice(0,3000)})),variants:(p.variants||[]).slice((page-1)*25,page*25).map(v=>({id:v.id,sku:v.sku,barcode:v.barcode,price:v.price,compareAtPrice:v.compareAtPrice,options:v.optionValues,available:v.available,tracked:v.tracked,cost:v.cost,inventory:v.inventory})),variantCount:p.variants?.length||0,page,currency:scan.currency,incomplete:!!p.incomplete};
+    return {kind,id:p.id,title:p.title,handle:p.handle,description:plainDescription(p.descriptionHtml),vendor:p.vendor,productType:p.productType,category:p.categoryName||p.category,status:p.status,seo:p.seo,tags:p.tags||[],options:p.options||[],images:(p.images||[]).slice(0,100).map(i=>({url:cdn(i.url),alt:i.alt||''})),collections:scan.collections.filter(c=>(c.members||[]).includes(id)).map(c=>({id:c.id,title:c.title})),metafields:(p.metafields||[]).slice(0,100).map(m=>({namespace:m.namespace,key:m.key,type:m.type,value:String(m.value||'').slice(0,3000)})),variants:(p.variants||[]).slice((page-1)*25,page*25).map(v=>({id:v.id,sku:v.sku,barcode:v.barcode,price:v.price,compareAtPrice:v.compareAtPrice,options:v.optionValues,available:v.available,tracked:v.tracked,cost:v.cost,inventory:v.inventory})),variantCount:p.variants?.length||0,page,currency:scan.currency,incomplete:!!p.incomplete};
   }
   if(kind==='collection'){
     const c=scan.collections.find(c=>c.id===id);if(!c)throw Error('Collection not found');
     const ids=new Set(c.members||[]),members=scan.products.filter(p=>ids.has(p.id));
-    return {kind,id:c.id,title:c.title,handle:c.handle,descriptionHtml:String(c.descriptionHtml||'').slice(0,30000),image:cdn(c.image?.url),automated:!!c.ruleSet,seo:c.seo,members:members.slice((page-1)*25,page*25).map(p=>({id:p.id,title:p.title,handle:p.handle})),memberCount:ids.size,page};
+    return {kind,id:c.id,title:c.title,handle:c.handle,description:plainDescription(c.descriptionHtml),image:cdn(c.image?.url),automated:!!c.ruleSet,seo:c.seo,members:members.slice((page-1)*25,page*25).map(p=>({id:p.id,title:p.title,handle:p.handle})),memberCount:ids.size,page};
   }
   throw Error('Unknown catalog record');
 }
