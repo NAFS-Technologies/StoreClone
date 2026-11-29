@@ -1,13 +1,14 @@
 import {wooRead,wooPages} from './woo.js';
 import {reviewExtras,orderArchive,cutoverWindow,assertWindow,categoryMenu,publicMedia} from './fidelity.js';
+import {sourceConfiguration} from './configuration.js';
 import {previewMappedProduct,mappedProductAction,previewCustomerMerge,customerMergeAction} from './mapped-updates.js';
 import {adminQuery,readDestination} from './admin.js';
 import {descriptionHtml,publicHttps} from './catalog.js';
 import {normalizeCustomer,normalizeOrder,normalizeCoupon,cents,reviewExport,refundExport,exportCsv} from './history-normalize.js';
 
-export const modules={customers:'Customers and addresses',orders:'Historical orders',reviews:'Product reviews (CSV)',refund_archive:'Refund archive (CSV)',coupons:'Discount coupons',pages:'WordPress pages',posts:'WordPress posts',redirects:'Product URL redirects',product_updates:'Update explicitly mapped products',customer_merge:'Fill missing customer details',orders_audit:'Order financial reconciliation (CSV)',category_menu:'Category hierarchy menu',media:'WordPress media files'};
-const access={customers:['write_customers'],orders:['write_customers','write_orders','read_all_orders'],coupons:['write_discounts'],pages:['write_content'],posts:['write_content'],redirects:['write_online_store_navigation','read_products'],reviews:['read_products'],refund_archive:[],product_updates:['write_products'],customer_merge:['write_customers'],orders_audit:['read_orders','read_all_orders'],category_menu:['write_online_store_navigation','read_products'],media:['read_files','write_files']};
-export const exportOnly=k=>['reviews','refund_archive','orders_audit'].includes(k);
+export const modules={customers:'Customers and addresses',orders:'Historical orders',reviews:'Product reviews (CSV)',refund_archive:'Refund archive (CSV)',coupons:'Discount coupons',pages:'WordPress pages',posts:'WordPress posts',redirects:'Product URL redirects',product_updates:'Update explicitly mapped products',customer_merge:'Fill missing customer details',orders_audit:'Order financial reconciliation (CSV)',category_menu:'Category hierarchy menu',media:'WordPress media files',configuration:'Shipping and tax configuration (CSV)'};
+const access={customers:['write_customers'],orders:['write_customers','write_orders','read_all_orders'],coupons:['write_discounts'],pages:['write_content'],posts:['write_content'],redirects:['write_online_store_navigation','read_products'],reviews:['read_products'],refund_archive:[],product_updates:['write_products'],customer_merge:['write_customers'],orders_audit:['read_orders','read_all_orders'],category_menu:['write_online_store_navigation','read_products'],media:['read_files','write_files'],configuration:[]};
+export const exportOnly=k=>['reviews','refund_archive','orders_audit','configuration'].includes(k);
 const quote=s=>'"'+String(s).replace(/\\/g,'\\\\').replace(/"/g,'\\"')+'"';
 const digest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))),x=>x.toString(16).padStart(2,'0')).join('');
 const list=x=>Array.isArray(x)?x:[];
@@ -69,6 +70,11 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  const params=cutoverWindow(options.modifiedAfter,options.modifiedBefore);
  if(params.modified_after&&!['orders','orders_audit','product_updates'].includes(entity))throw Error('UTC change windows are supported for orders and mapped products.');
  const read=wooRead(conn,fetcher);
+ if(entity==='configuration'){
+  if(page!==1)throw Error('Configuration is a single source snapshot.');
+  const config=await sourceConfiguration(conn,fetcher);
+  return {entity,shop,origin:conn.url,page:1,total:config.length,pages:1,demo,options,records:config.map((payload,i)=>({position:i+1,token:String(i),payload}))};
+ }
  if(entity==='category_menu'){
   if(page!==1)throw Error('Category menu uses a single complete hierarchy.');
   const categories=await wooPages(read,'products/categories',{cap:250});
@@ -280,7 +286,7 @@ export function additionalCsv(plan,confirmed=false){
 export async function executeAdditionalSeries(first,conn,{confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false,progress=()=>{},checkpoint=()=>{},blogHandle=''}={}){
  if(!confirmed||first.demo||exportOnly(first.entity)||first.origin!==conn.url)throw Error('A confirmed non-demo native migration preview is required.');
  let plan=first;
- const summary={entity:first.entity,origin:first.origin,destination:first.shop.myshopifyDomain,total:first.total,pages:first.pages,startPage:first.page,nextPage:first.page,processed:0,created:0,skipped:0,review:0,exceptions:[],omittedExceptions:0,state:'running'};
+ const summary={entity:first.entity,origin:first.origin,destination:first.shop.myshopifyDomain,total:first.total,pages:first.pages,options:first.options||{},startPage:first.page,nextPage:first.page,processed:0,created:0,skipped:0,review:0,exceptions:[],omittedExceptions:0,state:'running'};
  const snapshot=()=>({...summary,exceptions:[...summary.exceptions]});
  function report(page,rows){
   for(const row of rows){
