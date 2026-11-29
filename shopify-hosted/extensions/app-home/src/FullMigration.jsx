@@ -16,6 +16,7 @@ function ModuleTable({rows}){
 export function FullMigration({identity,locations=[],disabled=false}){
  const [step,setStep]=useState('connect'),[source,setSource]=useState(''),[key,setKey]=useState(''),[secret,setSecret]=useState('');
  const [authorized,setAuthorized]=useState(false),[confirmed,setConfirmed]=useState(false),[selected,setSelected]=useState(initialModules.filter(k=>k!=='posts'));
+ const [bulk,setBulk]=useState(false);
  const [stock,setStock]=useState(''),[fx,setFx]=useState('1'),[blogHandle,setBlogHandle]=useState(''),[demo,setDemo]=useState(false),[terminalOrders,setTerminalOrders]=useState(false),[reviewerIdentity,setReviewerIdentity]=useState(false);
  const [modifiedAfter,setModifiedAfter]=useState(''),[modifiedBefore,setModifiedBefore]=useState(''),[resume,setResume]=useState(false),[ledger,setLedger]=useState(null),[closeConfirmed,setCloseConfirmed]=useState(false),[showReport,setShowReport]=useState(false);
  const [fields,setFields]=useState({images:true,description:true,vendor:true,tags:true,metadata:true,collections:true});
@@ -40,7 +41,7 @@ export function FullMigration({identity,locations=[],disabled=false}){
   if(running.current||disabled||!connRef.current||!selected.length)return;
   running.current=true;stop.current=false;setBusy('scan');setError('');setPreview(null);setConfirmed(false);
   try{
-   const p=await previewFullStore(connRef.current,{selected,stock,fx,blogHandle,demo,terminalOrders,reviewerIdentity,fields,modifiedAfter,modifiedBefore},{authorized:true,stop:()=>stop.current,progress:s=>{if(alive.current)setStatus(s)}});
+   const p=await previewFullStore(connRef.current,{selected,stock,fx,blogHandle,demo,terminalOrders,reviewerIdentity,fields,modifiedAfter,modifiedBefore,bulk},{authorized:true,stop:()=>stop.current,progress:s=>{if(alive.current)setStatus(s)}});
    if(!alive.current)return;
    if(p.target.domain!==identity.myshopifyDomain)throw Error('Destination changed. Reopen StoreClone.');
    setPreview(p);setStep('review');
@@ -101,6 +102,7 @@ export function FullMigration({identity,locations=[],disabled=false}){
     {selected.includes('posts')&&<s-text-field label="Existing destination blog handle (required for posts)" value={blogHandle} disabled={locked} onInput={e=>setBlogHandle(value(e))}/>}
     {selected.some(k=>['orders','orders_audit'].includes(k))&&<s-checkbox label="Enable experimental historical cancellations and refund transactions (development-store validated only)" checked={terminalOrders} disabled={locked} onChange={e=>setTerminalOrders(checked(e))}/>}
     {selected.includes('reviews')&&<s-checkbox label="Include reviewer name and email only with documented permission" checked={reviewerIdentity} disabled={locked} onChange={e=>setReviewerIdentity(checked(e))}/>}
+    <s-checkbox label="Use Shopify Bulk API for destination catalog scan (read only; falls back to pagination)" checked={bulk} disabled={locked} onChange={e=>setBulk(checked(e))}/>
     <s-checkbox label="Demo migration (up to 20 products and 5 other records per module)" checked={demo} disabled={locked} onChange={e=>setDemo(checked(e))}/>
     <s-button variant="primary" loading={busy==='scan'} disabled={locked||!selected.length} onClick={scan}>Scan selected data</s-button>
     {busy==='scan'?<s-button onClick={pause}>Stop scan</s-button>:<s-button variant="secondary" onClick={reset}>Disconnect source</s-button>}
