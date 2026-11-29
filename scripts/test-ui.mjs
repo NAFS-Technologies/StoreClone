@@ -40,7 +40,7 @@ const origin='http://127.0.0.1:'+server.address().port;
 const browser=await chromium.launch({headless:true});
 try{
   const page=await browser.newPage({viewport:{width:1280,height:900}});
-  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  const errors=[];page.on('pageerror',e=>{errors.push(e.message);console.error('Browser page error:',e.message)});page.setDefaultTimeout(15000);
   // Only App Bridge is mocked. The actual Polaris 2 library is loaded from Shopify's CDN.
   await page.route('https://cdn.shopify.com/shopifycloud/app-bridge.js',route=>route.fulfill({status:200,contentType:'text/javascript',body:"window.shopify={idToken:async()=> 'fixture-token',toast:{show(){}},config:{shop:'destination.myshopify.com'}};customElements.define('s-app-nav',class extends HTMLElement{});"}));
   await page.goto(origin+'/?shop='+dest,{waitUntil:'domcontentloaded'});
@@ -50,17 +50,17 @@ try{
   await waitPanel('home-panel');
   assert.ok(await page.evaluate(()=>!!customElements.get('s-table')));
   await page.waitForFunction(()=>document.getElementById('home-activity').textContent.includes('No imports yet'));
-  await page.locator('#home-panel s-button[data-route="/imports"]').first().click();
+  await page.locator('#home-panel s-button[data-route="/imports"]:visible').first().click();
   await waitPanel('source-panel');assert.equal(new URL(page.url()).pathname,'/imports');
   await set('source-mode','connected');await set('source-shop',source);await set('scan-metafields',true);await set('media',true);
-  await click('scan-submit');await waitPanel('selection-panel');
+  await click('scan-submit-bottom');await waitPanel('selection-panel');
   await page.waitForFunction(()=>document.querySelectorAll('#products s-table-row').length===1);
   assert.match(await page.locator('#selection-count').textContent(),/1 products selected/);
   await click('clear');assert.match(await page.locator('#selection-count').textContent(),/0 products selected/);
   await click('select-page');assert.match(await page.locator('#selection-count').textContent(),/1 products selected/);
   await set('search','missing','input');await page.waitForFunction(()=>!document.getElementById('product-empty').hidden);
   await set('search','','input');await page.waitForFunction(()=>document.querySelectorAll('#products s-table-row').length===1);
-  await click('selection-next');await waitPanel('config-panel');
+  await click('selection-next-bottom');await waitPanel('config-panel');
   await set('mode','merge');
   await page.locator('#mapping-list s-button').first().click();
   await page.waitForFunction(()=>document.querySelector('#mapping-rows .map-source')!==null);
@@ -68,10 +68,10 @@ try{
   await page.locator('#mapping-rows .map-destination').evaluate(e=>{e.value='Mapped brand'});
   await click('save-mapping');
   assert.match(await page.locator('#mapping-list').textContent(),/1 mapped/);
-  await click('build-preview');await page.waitForFunction(()=>document.getElementById('config-notice').textContent.includes('permission'));
+  await click('build-preview-bottom');await page.waitForFunction(()=>document.getElementById('config-notice').textContent.includes('permission'));
   assert.equal(posts.filter(p=>p.path==='/api/preview').length,0);
   await set('rights',true);await set('currency',true);
-  await click('build-preview');await waitPanel('preview-panel');assert.ok(draft);assert.equal(draft.rules.rights,false);assert.equal(draft.rules.currencyConfirmed,false);
+  await click('build-preview-bottom');await waitPanel('preview-panel');assert.ok(draft);assert.equal(draft.rules.rights,false);assert.equal(draft.rules.currencyConfirmed,false);
   const request=posts.find(p=>p.path==='/api/preview').data;
   assert.deepEqual(request.rules.vendorMap,{Supplier:'Mapped brand'});
   assert.deepEqual(request.rules.products,['p1']);
@@ -80,12 +80,12 @@ try{
   await page.locator('#operations s-button').first().click();
   assert.match(await page.locator('#detail-content').textContent(),/Mapped brand/);
   await page.locator('#detail-modal s-button[command="--hide"]').click();
-  await click('review-confirm');await click('dismiss');await page.waitForTimeout(300);
+  await click('review-confirm-bottom');await click('dismiss');await page.waitForTimeout(300);
   assert.equal(posts.filter(x=>x.path==='/api/import').length,0);
-  await click('review-confirm');await click('execute');await waitPanel('result-panel');
+  await click('review-confirm-bottom');await click('execute');await waitPanel('result-panel');
   assert.equal(posts.find(x=>x.path==='/api/import').data.confirm,true);
   assert.match(await page.locator('#results').textContent(),/Verified/);assert.equal(new URL(page.url()).pathname,'/operations');
-  await page.locator('#result-panel s-link[data-route="/history"]').click();await waitPanel('history-panel');
+  await page.locator('#result-history').click();await waitPanel('history-panel');
   await page.waitForFunction(()=>document.querySelectorAll('#history-rows s-table-row').length===1);
   // Native responsive table layout, route loading, and no overflow at a compact viewport.
   await page.setViewportSize({width:390,height:844});
