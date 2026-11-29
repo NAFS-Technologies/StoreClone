@@ -30,7 +30,7 @@ export function saveDraft(db,shop,scan,raw,revision,now=Date.now()){
 }
 export function listCatalogs(db,shop,linked){
   const rows=db.prepare("SELECT j.id,j.updated,j.data,d.revision,d.updated AS draft_updated FROM jobs j LEFT JOIN import_drafts d ON d.scan_id=j.id AND d.shop=j.shop WHERE j.shop=? AND j.kind='scan' AND j.status='complete' ORDER BY COALESCE(d.updated,j.updated) DESC LIMIT 100").all(shop);
-  return rows.flatMap(row=>{const data=JSON.parse(row.data);if(data.sourceShop&&!linked(shop,data.sourceShop))return [];return [{id:row.id,source:data.sourceShop||data.url,updated:row.updated,revision:row.revision||0,draftUpdated:row.draft_updated}]});
+  return rows.flatMap(row=>{const data=JSON.parse(row.data);if(data.sourceShop&&!linked(shop,data.sourceShop))return [];return [{id:row.id,source:data.sourceLabel||data.sourceShop||data.url,platform:data.platform||'shopify',updated:row.updated,revision:row.revision||0,draftUpdated:row.draft_updated}]});
 }
 function cdn(url){
   try{const u=new URL(url);return u.protocol==='https:'&&(u.hostname==='cdn.shopify.com'||u.hostname==='cdn.shopifycdn.net'||u.hostname.endsWith('.myshopify.com')&&u.pathname.startsWith('/cdn/shop/'))?u.href:null}catch{return null}

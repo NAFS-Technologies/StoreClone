@@ -20,6 +20,8 @@ const server=createServer(async(req,res)=>{
     if(path==='/api/drafts')return json(res,{draft});
     if(path==='/api/drafts/save'){draft={rules:{...data.rules,rights:false,currencyConfirmed:false},revision:(draft?.revision||0)+1,updated:Date.now()};return json(res,{draft})}
     if(path==='/api/catalogs')return json(res,{catalogs:[{id:'scan1',source,updated:Date.now(),revision:draft?.revision||0}]});
+    if(path==='/api/dashboard')return json(res,{totals:{verifiedProducts:0,needsReview:0},imports:{},active:[],attention:[],schedules:0,connections:1,activity:[]});
+    if(path==='/api/catalog/check')return json(res,{selectedProducts:1,blocking:0,warnings:1,checks:[{label:'Products without discovered images',severity:'warning',count:1,examples:['Silk dress']}]});
     if(path==='/api/jobs')return json(res,{jobs:posts.some(x=>x.path==='/api/import')?[{id:'import1',kind:'import',status:'complete',updated:Date.now()}]:[]});
     if(path==='/api/schedules')return json(res,{schedules:[]});
     if(path==='/api/scan')return json(res,{id:'scan1'});
@@ -48,7 +50,7 @@ try{
   const host=id=>page.locator('css:light=#'+id);
   const click=async id=>{console.log('UI action: '+id);await host(id).click({timeout:10000})};
   const set=async(id,v,event='change')=>host(id).evaluate((e,{v,event})=>{if(typeof v==='boolean')e.checked=v;else e.value=v;e.dispatchEvent(new Event(event,{bubbles:true,composed:true}))},{v,event});
-  await waitPanel('home-panel');
+  await waitPanel('home-panel');await page.waitForFunction(()=>document.getElementById('dashboard-metrics').textContent.includes('Verified product operations'));
   assert.ok(await page.evaluate(()=>!!customElements.get('s-table')));
   await page.waitForFunction(()=>document.getElementById('home-activity').textContent.includes('No imports yet'));
   await page.locator('#home-panel s-button[data-route="/imports"]:visible').first().click();
@@ -62,7 +64,7 @@ try{
   await set('search','missing','input');await page.waitForFunction(()=>!document.getElementById('product-empty').hidden);
   await set('search','','input');await page.waitForFunction(()=>document.querySelectorAll('#products s-table-row').length===1);
   await click('selection-next-bottom');await waitPanel('config-panel');
-  await set('mode','merge');
+  await set('mode','merge');await click('run-readiness');await page.waitForFunction(()=>document.getElementById('readiness-summary').textContent.includes('warning groups'));
   await page.locator('#mapping-list s-button').first().click();
   await page.waitForFunction(()=>document.querySelector('#mapping-rows .map-source')!==null);
   await page.locator('#mapping-rows .map-source').evaluate(e=>{e.value='Supplier'});
