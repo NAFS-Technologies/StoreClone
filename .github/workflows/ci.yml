@@ -21,6 +21,7 @@ jobs:
       - name: Syntax and unit/integration tests
         run: |
           for file in src/*.mjs public/*.js test/*.mjs scripts/*.mjs; do node --check "$file"; done
+          npm run preflight:hosted -- --syntax-only
           npm test
       - name: Install Chromium for merchant UI tests
         run: npx playwright install --with-deps chromium

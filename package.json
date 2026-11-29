@@ -11,6 +11,7 @@
     "test": "node --test test/*.test.mjs",
     "check": "node --check src/server.mjs && node --check public/app.js && npm test",
     "preflight:shopify": "node scripts/shopify-preflight.mjs",
+    "preflight:hosted": "node scripts/hosted-preflight.mjs",
     "test:ui": "node scripts/test-ui.mjs"
   },
   "dependencies": {
