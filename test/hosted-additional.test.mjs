@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
-import {scanAdditional,executeAdditional,additionalCsv,clearHistoryLock} from '../shopify-hosted/extensions/app-home/src/additional.js';
+import {scanAdditional,executeAdditional,executeAdditionalSeries,additionalCsv,clearHistoryLock} from '../shopify-hosted/extensions/app-home/src/additional.js';
 import {normalizeCustomer,normalizeOrder,reviewExport,refundExport,exportCsv} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
 
 const conn=connection('https://source.example.com','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
@@ -80,4 +80,35 @@ test('source page count mismatch is rejected before writes',async()=>{
  const m=mock();
  await assert.rejects(scanAdditional(conn,{entity:'customers',authorized:true,expectedTotal:2},m.query,source([customer])),/count changed/);
  assert.equal(m.writes,0);
+});
+
+
+function twoPages({overlap=false,changed=false}={}){
+ const a=Array.from({length:100},(_,i)=>({...customer,id:i+1,email:'customer'+i+'@example.com'}));
+ const b=[{...customer,id:overlap?100:101,email:'next@example.com'}];
+ return async(url,opts)=>{
+  assert.equal(opts.redirect,'error');
+  const page=Number(new URL(url).searchParams.get('page'));
+  return {ok:true,status:200,json:async()=>page===1?a:b,headers:{get:k=>k==='x-wp-total'?String(page===2&&changed?102:101):'2'}};
+ };
+}
+test('full foreground migration advances pages with one authorization, no persisted credentials or source payload',async()=>{
+ const m=mock(),fetcher=twoPages(),first=await scanAdditional(conn,{entity:'customers',authorized:true},m.query,fetcher);
+ // The operator selected one record in the first page. Subsequent pages use the approved rules.
+ const plan={...first,records:first.records.slice(0,1)},checkpoints=[];
+ const summary=await executeAdditionalSeries(plan,conn,{confirmed:true,query:m.query,fetcher,checkpoint:r=>checkpoints.push(r)});
+ assert.equal(summary.state,'complete');assert.equal(summary.created,2);assert.equal(summary.nextPage,3);assert.equal(m.writes,2);
+ assert.ok(checkpoints.some(c=>c.nextPage===2));
+ assert.ok(!JSON.stringify(checkpoints).includes(conn.secret));assert.ok(!JSON.stringify(checkpoints).includes('@example.com'));
+});
+test('full migration stops on count drift, overlap and explicit pause, without replaying previous pages',async()=>{
+ for(const settings of [{changed:true},{overlap:true}]){
+  const m=mock(),fetcher=twoPages(settings),first=await scanAdditional(conn,{entity:'customers',authorized:true},m.query,fetcher);
+  const summary=await executeAdditionalSeries({...first,records:first.records.slice(0,1)},conn,{confirmed:true,query:m.query,fetcher});
+  assert.equal(summary.state,'interrupted');assert.equal(summary.nextPage,2);assert.equal(m.writes,1);
+ }
+ const m=mock(),fetcher=twoPages(),first=await scanAdditional(conn,{entity:'customers',authorized:true},m.query,fetcher);
+ const summary=await executeAdditionalSeries(first,conn,{confirmed:true,query:m.query,fetcher,stop:()=>true});
+ assert.equal(summary.state,'paused');assert.equal(summary.nextPage,1);assert.equal(m.writes,0);
+ await assert.rejects(executeAdditionalSeries(first,conn,{query:m.query,fetcher}),/confirmed/);
 });
