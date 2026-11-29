@@ -60,13 +60,14 @@ async function resolveBlog(query,handle){
  if(found.length!==1||blogs.pageInfo.hasNextPage)throw Error('Choose a unique existing Shopify blog.');
  return found[0].id;
 }
-export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=false,authorized=false,expectedTotal},query=adminQuery,fetcher=fetch){
+export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=false,authorized=false,expectedTotal,previousLastId,mappedProducts},query=adminQuery,fetcher=fetch){
  if(!authorized)throw Error('Confirm authorization to read source data.');
  if(!Number.isSafeInteger(page)||page<1||page>2000)throw Error('Select a source page from 1 to 2,000.');
  const shop=await verifyAccess(query,entity);
  const response=await sourcePage(conn,entity,page,fetcher),counts=pageCheck(response,page);
  if(expectedTotal!=null&&expectedTotal!==counts.total)throw Error('Source record count changed. Restart with a frozen source.');
- const mapping=['orders','reviews','redirects'].includes(entity)?(await readDestination(query)).productMappings:null;
+ if(previousLastId!=null&&response.body.length&&response.body[0].id<=previousLastId)throw Error('Source records overlapped across pages. Restart with a frozen source.');
+ const mapping=['orders','reviews','redirects'].includes(entity)?(mappedProducts??(await readDestination(query)).productMappings):null;
  const sourceCurrency=entity==='coupons'?(await wooRead(conn,fetcher)('settings/general/woocommerce_currency')).body.value:null;
  const blogId=entity==='posts'?await resolveBlog(query,blogHandle):null;
  const records=[];
@@ -88,7 +89,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
   }catch(e){record.issue=e.message}
   records.push(record);
  }
- return {entity,shop,origin:conn.url,page,...counts,records,mapping,demo};
+ return {entity,shop,origin:conn.url,page,...counts,records,mapping,demo,lastSourceId:response.body.at(-1)?.id??null};
 }
 async function exactCustomer(query,mail){
  if(!mail)return null;
@@ -215,4 +216,54 @@ export async function executeAdditional(plan,{query=adminQuery,confirmed=false,s
 export function additionalCsv(plan,confirmed=false){
  if(!confirmed||!exportOnly(plan.entity))throw Error('Explicit export confirmation is required.');
  return exportCsv(plan.records.filter(r=>r.payload&&!r.issue).map(r=>r.payload));
+}
+
+
+// Foreground-only series: one immutable first-page preview, explicit permission
+// to process all subsequent pages, and bounded memory/report state. The source
+// must be frozen; count and cross-page monotonic ID checks fail closed.
+export async function executeAdditionalSeries(first,conn,{confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false,progress=()=>{},checkpoint=()=>{},blogHandle=''}={}){
+ if(!confirmed||first.demo||exportOnly(first.entity)||first.origin!==conn.url)throw Error('A confirmed non-demo native migration preview is required.');
+ let plan=first;
+ const summary={entity:first.entity,origin:first.origin,destination:first.shop.myshopifyDomain,total:first.total,pages:first.pages,startPage:first.page,nextPage:first.page,processed:0,created:0,skipped:0,review:0,exceptions:[],omittedExceptions:0,state:'running'};
+ const snapshot=()=>({...summary,exceptions:[...summary.exceptions]});
+ function report(page,rows){
+  for(const row of rows){
+   summary.processed++;
+   if(row.status==='created')summary.created++;
+   else if(row.status==='skipped')summary.skipped++;
+   else{
+    summary.review++;
+    if(summary.exceptions.length<1000)summary.exceptions.push({page,position:row.position});
+    else summary.omittedExceptions++;
+   }
+  }
+ }
+ const finish=async state=>{summary.state=state;await checkpoint(snapshot());return snapshot()};
+ try{
+  for(let page=first.page;page<=Math.max(1,first.pages);page++){
+   summary.nextPage=page;
+   if(stop())return await finish('paused');
+   if(page!==first.page){
+    plan=await scanAdditional(conn,{entity:first.entity,page,blogHandle,authorized:true,expectedTotal:first.total,previousLastId:plan.lastSourceId,mappedProducts:first.mapping},query,fetcher);
+    if(plan.shop.myshopifyDomain!==first.shop.myshopifyDomain||plan.shop.currencyCode!==first.shop.currencyCode)throw Error('Destination changed during migration.');
+   }
+   // Persist the current source page before sending writes. On reload the
+   // merchant must preview it again; a started mutation still has its CAS lock.
+   await checkpoint(snapshot());
+   const results=await executeAdditional(plan,{query,confirmed:true,stop,progress:r=>progress({...snapshot(),page,pageProcessed:r.length,pageTotal:plan.records.length})});
+   report(page,results);
+   const lock=await readHistoryLock(query);
+   if(lock.pending||results.length<plan.records.length)return await finish(lock.pending?'review':'paused');
+   summary.nextPage=page+1;
+   await checkpoint(snapshot());
+   progress({...snapshot(),page,pageProcessed:results.length,pageTotal:plan.records.length});
+   if(stop())return await finish(summary.nextPage>first.pages?(summary.review?'review':'complete'):'paused');
+  }
+  return await finish(summary.review?'review':'complete');
+ }catch{
+  // Never retry a source or destination failure unattended. Resume from this
+  // source page after a fresh authorization/preview and lock reconciliation.
+  return await finish('interrupted');
+ }
 }
