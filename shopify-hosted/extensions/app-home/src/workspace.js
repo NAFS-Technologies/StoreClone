@@ -65,13 +65,14 @@ export function selectCatalog(plan,excludedProducts,excludedCollections,fields={
     if(!row.input)return row;
     const input={...row.input};
     for(const [field,key] of [['description','descriptionHtml'],['vendor','vendor'],['tags','tags'],['images','files']])if(fields[field]===false)delete input[key];
-    if(fields.metadata===false){delete input.seo;delete input.metafields;if(input.variants)input.variants=input.variants.map(({taxable,inventoryItem,...v})=>{const {cost,requiresShipping,...inventory}=inventoryItem||{};return {...v,inventoryItem:inventory}});}
+    if(fields.metadata===false){delete input.seo;delete input.metafields;if(input.variants)input.variants=input.variants.map(({taxable,inventoryItem,metafields,...v})=>{const {cost,requiresShipping,measurement,...inventory}=inventoryItem||{};return {...v,inventoryItem:inventory}});}
     if(fields.images===false&&input.variants)input.variants=input.variants.map(({file,...variant})=>variant);
     return {...row,input};
   });
   const collections=selected.collections.filter(c=>!excludedCollections.has(c.handle)).map(c=>{
     if(!c.input)return c;const input={...c.input};
     if(fields.description===false)delete input.descriptionHtml;
+    if(fields.metadata===false)delete input.seo;
     if(fields.images===false)delete input.image;
     return {...c,input};
   });
