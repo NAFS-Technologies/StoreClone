@@ -16,7 +16,7 @@ function ModuleTable({rows}){
 export function FullMigration({identity,locations=[],disabled=false}){
  const [step,setStep]=useState('connect'),[source,setSource]=useState(''),[key,setKey]=useState(''),[secret,setSecret]=useState('');
  const [authorized,setAuthorized]=useState(false),[confirmed,setConfirmed]=useState(false),[selected,setSelected]=useState(initialModules.filter(k=>k!=='posts'));
- const [bulk,setBulk]=useState(false);
+ const [bulk,setBulk]=useState(false),[addVariants,setAddVariants]=useState(false),[fillImages,setFillImages]=useState(false),[mergeCollections,setMergeCollections]=useState(false);
  const [stock,setStock]=useState(''),[fx,setFx]=useState('1'),[blogHandle,setBlogHandle]=useState(''),[demo,setDemo]=useState(false),[terminalOrders,setTerminalOrders]=useState(false),[reviewerIdentity,setReviewerIdentity]=useState(false);
  const [modifiedAfter,setModifiedAfter]=useState(''),[modifiedBefore,setModifiedBefore]=useState(''),[resume,setResume]=useState(false),[ledger,setLedger]=useState(null),[closeConfirmed,setCloseConfirmed]=useState(false),[showReport,setShowReport]=useState(false);
  const [fields,setFields]=useState({images:true,description:true,vendor:true,tags:true,metadata:true,collections:true});
@@ -41,7 +41,7 @@ export function FullMigration({identity,locations=[],disabled=false}){
   if(running.current||disabled||!connRef.current||!selected.length)return;
   running.current=true;stop.current=false;setBusy('scan');setError('');setPreview(null);setConfirmed(false);
   try{
-   const p=await previewFullStore(connRef.current,{selected,stock,fx,blogHandle,demo,terminalOrders,reviewerIdentity,fields,modifiedAfter,modifiedBefore,bulk},{authorized:true,stop:()=>stop.current,progress:s=>{if(alive.current)setStatus(s)}});
+   const p=await previewFullStore(connRef.current,{selected,stock,fx,blogHandle,demo,terminalOrders,reviewerIdentity,fields,modifiedAfter,modifiedBefore,bulk,addVariants,fillImages,mergeCollections},{authorized:true,stop:()=>stop.current,progress:s=>{if(alive.current)setStatus(s)}});
    if(!alive.current)return;
    if(p.target.domain!==identity.myshopifyDomain)throw Error('Destination changed. Reopen StoreClone.');
    setPreview(p);setStep('review');
@@ -91,8 +91,10 @@ export function FullMigration({identity,locations=[],disabled=false}){
     <s-checkbox label="Select all initial migration modules" checked={initialModules.every(k=>selected.includes(k))} disabled={locked} onChange={e=>setSelected(old=>checked(e)?[...new Set([...old,...initialModules])]:old.filter(k=>!initialModules.includes(k)))}/>
     {initialModules.map(entity=><s-checkbox key={entity} label={storeModules[entity]} checked={selected.includes(entity)} disabled={locked} onChange={e=>toggle(entity,checked(e))}/>)}
     <s-divider/>
-    <s-heading>Optional existing-record changes</s-heading><s-paragraph>Explicitly mapped product fields, exact SKU prices and cost can be updated. Customer merge fills missing names or phone; existing addresses and marketing permissions are preserved. Freeze destination edits and stock changes before using these controls.</s-paragraph>
+    <s-heading>Optional existing-record changes</s-heading><s-paragraph>Explicitly mapped product fields, exact SKU prices and cost can be updated. Customer merge fills missing names, phone and addresses; existing data and marketing permissions are preserved. Freeze destination edits and stock changes before using these controls.</s-paragraph>
     {['product_updates','customer_merge'].map(entity=><s-checkbox key={entity} label={storeModules[entity]} checked={selected.includes(entity)} disabled={locked} onChange={e=>toggle(entity,checked(e))}/>)}
+   {selected.includes('product_updates')&&<><s-checkbox label="Add missing SKU variants to mapped drafts" checked={addVariants} disabled={locked} onChange={e=>setAddVariants(checked(e))}/><s-checkbox label="Fill empty mapped draft galleries" checked={fillImages} disabled={locked} onChange={e=>setFillImages(checked(e))}/></>}
+    {selected.includes('collections')&&<s-checkbox label="Add missing members to mapped collections" checked={mergeCollections} disabled={locked} onChange={e=>setMergeCollections(checked(e))}/>}
    </s-stack></s-section>
    <s-section heading="Mappings and import settings"><s-stack gap="base">
     <s-number-field label="Currency multiplier for new catalog prices" min={0.000001} value={fx} disabled={locked} onInput={e=>setFx(value(e))}/>
