@@ -1,7 +1,7 @@
 const DAY=86400000;
 export function dashboard(db,shop,now=Date.now()){
   const from=now-30*DAY;
-  const records=db.prepare("SELECT json_extract(s.record,'$.status') AS status,json_extract(s.record,'$.kind') AS kind,json_extract(s.record,'$.action') AS action,COUNT(*) AS n FROM job_steps s JOIN jobs j ON j.id=s.job_id WHERE j.shop=? AND j.kind='import' AND j.updated>=? AND s.state='done' AND s.record IS NOT NULL GROUP BY status,kind,action").all(shop,from);
+  const records=db.prepare("SELECT json_extract(s.record,'$.status') AS status,json_extract(s.record,'$.kind') AS kind,json_extract(s.record,'$.action') AS action,COUNT(*) AS n FROM job_steps s JOIN jobs j ON j.id=s.job_id WHERE j.shop=? AND j.kind='import' AND j.updated>=? AND s.state='done' AND s.record IS NOT NULL GROUP BY json_extract(s.record,'$.status'),json_extract(s.record,'$.kind'),json_extract(s.record,'$.action')").all(shop,from);
   const totals={verifiedProducts:0,submitted:0,needsReview:0,skipped:0};
   for(const r of records){
     if(r.status==='verified'&&r.kind==='product'&&r.action!=='skip')totals.verifiedProducts+=r.n;
