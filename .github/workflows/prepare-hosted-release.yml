@@ -1,0 +1,51 @@
+name: Prepare Shopify-hosted app release
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: Existing Shopify custom app registration
+        required: true
+        type: choice
+        options:
+          - lavishta
+          - gear-and-go
+permissions:
+  contents: read
+concurrency:
+  group: hosted-release-${{ inputs.app }}
+  cancel-in-progress: false
+jobs:
+  prepare:
+    # Never run credentials against arbitrary branches or pull requests.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: shopify-hosted-${{ inputs.app }}
+    defaults:
+      run:
+        working-directory: shopify-hosted
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm audit --omit=dev --audit-level=moderate
+      - run: npm audit --audit-level=high
+      - run: npm run check:bundle
+      - name: Authenticate, build and stage an unreleased version
+        env:
+          SHOPIFY_SERVICE_ACCOUNT_TOKEN: ${{ secrets.SHOPIFY_SERVICE_ACCOUNT_TOKEN }}
+          APP_CONFIG: ${{ inputs.app }}
+          COMMIT_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
+        run: |
+          test -n "$SHOPIFY_SERVICE_ACCOUNT_TOKEN" || { echo "::error::Configure an app-scoped Shopify service account token in this GitHub environment."; exit 1; }
+          flags=()
+          case "$APP_CONFIG" in
+            lavishta) ;;
+            gear-and-go) flags+=(--config gear-and-go) ;;
+            *) echo "Unsupported app configuration"; exit 1 ;;
+          esac
+          npm run build -- --no-input "${flags[@]}"
+          npm run deploy -- --no-input --allow-updates --no-release --source-control-url "$COMMIT_URL" "${flags[@]}"
+          echo "Prepared an unreleased version. Inspect Shopify Dev Dashboard and complete the smoke tests before releasing."
