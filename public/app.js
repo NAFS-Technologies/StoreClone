@@ -45,7 +45,7 @@ function options(id,rows,value=''){
   e.replaceChildren(...rows.map(([label,value])=>option(label,value)));
   e.value=String(value??'');
 }
-function value(id){return String($(id).value??'')}
+function value(id){const v=String($(id).value??'');if(['vendor-filter','type-filter'].includes(id)&&v==='__storeclone_all__')return '';if(['result-filter','history-filter'].includes(id)&&v==='all')return '';return v}
 function checked(id){return !!$(id).checked}
 function text(id,s){$(id).textContent=String(s??'')}
 function visible(id,on){$(id).hidden=!on}
@@ -231,8 +231,8 @@ async function displayJob(job){
 }
 function filterOptions(data){
   const v=value('vendor-filter'),t=value('type-filter');
-  options('vendor-filter',[['All brands',''],...(data.brands||[]).map(x=>[x,x])],v);
-  options('type-filter',[['All types',''],...(data.productTypes||[]).map(x=>[x,x])],t);
+  options('vendor-filter',[['All brands','__storeclone_all__'],...(data.brands||[]).map(x=>[x,x])],v||'__storeclone_all__');
+  options('type-filter',[['All types','__storeclone_all__'],...(data.productTypes||[]).map(x=>[x,x])],t||'__storeclone_all__');
 }
 function productSelected(p){return !p.incomplete&&(selectedAll?!excluded.has(p.id):selected.has(p.id))}
 function setProduct(p,on){if(p.incomplete)return;if(selectedAll){if(on)excluded.delete(p.id);else excluded.add(p.id)}else if(on)selected.add(p.id);else selected.delete(p.id);markDraftDirty()}
@@ -320,7 +320,7 @@ function resetRules(){
 async function startSelection(job,{restore=true,tab='products',writeRoute=true}={}){
   restoring=true;draftDirty=false;draftRevision=0;draftBaseline=null;recordRules={};assetRules={};
   scanId=job.id;scan=job;selectedAll=true;selected.clear();excluded.clear();productPage=1;groupPage=1;mediaPage=1;mediaMode='grid';catalogTab='products';
-  $('search').value='';$('vendor-filter').value='';$('type-filter').value='';
+  $('search').value='';$('vendor-filter').value='__storeclone_all__';$('type-filter').value='__storeclone_all__';
   show('selection-panel');filterOptions(job);setupResources(job);resetRules();
   text('scan-source',job.source);
   stats('stats',[['Products',job.counts.products],['Variants',job.counts.variants],['Images',job.counts.images],['Collections',job.counts.collections],['Brands',job.counts.brands],['Product types',job.counts.types],['Storefront images',job.counts.assets],['Menus',job.counts.menus]]);
@@ -495,7 +495,7 @@ function confirmImport(){
   confirm('Confirm import','Apply '+amount(preview.totalOperations)+' reviewed operations to '+me.shop+'? New products will be drafts. Selected existing fields may change. Rollback is limited to supported existing-product fields.','Start import',async()=>{const r=await request('import',{previewId:id,confirm:true});void poll(r.id).catch(handleError)});
 }
 function renderResult(job){
-  report=job;setRoute('/operations?job='+encodeURIComponent(job.id));resultPage=1;rollbackIds.clear();text('rollback','Rollback selected changes');$('result-search').value='';$('result-filter').value='';show('result-panel');
+  report=job;setRoute('/operations?job='+encodeURIComponent(job.id));resultPage=1;rollbackIds.clear();text('rollback','Rollback selected changes');$('result-search').value='';$('result-filter').value='all';show('result-panel');
   text('result-heading',kindLabels[job.kind]||'Import results');setBadge('result-status',job.status);
   const records=job.result?.records||[];
   stats('result-counts',[['Verified',records.filter(r=>r.status==='verified').length],['Submitted',records.filter(r=>r.status==='submitted').length],['Needs review',records.filter(r=>r.status==='review_required').length],['Skipped',records.filter(r=>r.status==='skipped').length]]);

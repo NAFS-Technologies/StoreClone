@@ -85,7 +85,7 @@ try{
   assert.equal(posts.filter(x=>x.path==='/api/import').length,0);
   await click('review-confirm-bottom');await click('execute');await waitPanel('result-panel');
   assert.equal(posts.find(x=>x.path==='/api/import').data.confirm,true);
-  assert.match(await host('results').textContent(),/Verified/);assert.equal(new URL(page.url()).pathname,'/operations');
+  try{await page.waitForFunction(()=>document.getElementById('results').textContent.includes('Verified'),null,{timeout:5000})}catch(e){console.error('Result state:',await page.evaluate(()=>({filter:document.getElementById('result-filter').value,search:document.getElementById('result-search').value,summary:document.getElementById('result-summary').textContent,error:document.getElementById('result-error').textContent,rows:document.getElementById('results').children.length})));throw e}assert.match(await host('results').textContent(),/Verified/);assert.equal(new URL(page.url()).pathname,'/operations');
   await page.locator('s-button#result-history').click();await waitPanel('history-panel');
   await page.waitForFunction(()=>document.querySelectorAll('#history-rows s-table-row').length===1);
   // Native responsive table layout, route loading, and no overflow at a compact viewport.
