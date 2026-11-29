@@ -51,17 +51,28 @@ export function normalizeOrder(o,tag,currency){
   const input=omitEmpty({currency,presentmentCurrency:currency,processedAt,sourceIdentifier:tag,tags:[tag,'storeclone-woocommerce'],email:mail||undefined,billingAddress:address(o.billing),shippingAddress:address(o.shipping),buyerAcceptsMarketing:false,financialStatus,fulfillmentStatus:o.status==='completed'?'FULFILLED':undefined,closedAt:o.status==='completed'?date(o.date_completed_gmt):undefined,taxesIncluded:false,customAttributes:attributes,shippingLines,transactions:paid&&sourceTotal>0?[{kind:'SALE',status:'SUCCESS',gateway:text(o.payment_method_title||o.payment_method)||'WooCommerce',processedAt:paidAt,amountSet:bag(sourceTotal,currency)}]:undefined});
   return {input,lineItems,expectedTotal:sourceTotal,expectedTax:sourceTax,financialStatus,sourceCustomerId:integer(o.customer_id)?o.customer_id:null,mail};
 }
-export function normalizeCoupon(c,currency,sourceCurrency){
-  // Do not broaden coupon eligibility or reset historical usage limits silently.
-  if(!['percent','fixed_cart','fixed_product'].includes(c.discount_type)||c.free_shipping||c.exclude_sale_items||c.individual_use===false||['product_ids','excluded_product_ids','product_categories','excluded_product_categories','email_restrictions'].some(k=>rows(c[k]).length)||Number(c.minimum_amount)>0||Number(c.maximum_amount)>0||Number(c.limit_usage_to_x_items)>0||Number(c.usage_count)>0||Number(c.usage_limit_per_user)>1)throw Error('Coupon restrictions or usage history need manual mapping');
+export function normalizeCoupon(c,currency,sourceCurrency,mapping){
+  const products=rows(c.product_ids),collections=rows(c.product_categories);
+  // Never broaden exclusions, mixed scopes, email restrictions or prior usage.
+  if(!['percent','fixed_cart','fixed_product'].includes(c.discount_type)||c.free_shipping||c.exclude_sale_items||c.individual_use===false||['excluded_product_ids','excluded_product_categories','email_restrictions'].some(k=>rows(c[k]).length)||Number(c.maximum_amount)>0||Number(c.limit_usage_to_x_items)>0||Number(c.usage_count)>0||Number(c.usage_limit_per_user)>1||products.length&&collections.length)throw Error('Coupon restrictions or usage history need manual mapping');
+  if((products.length||collections.length)&&(!mapping||products.length!==rows(mapping.productIds).length||collections.length!==rows(mapping.collectionIds).length||products.length>250||collections.length>250))throw Error('Coupon target mapping is incomplete');
+  if(c.discount_type==='fixed_cart'&&(products.length||collections.length))throw Error('Cart discount restricted to products requires manual review');
   const code=text(c.code,100),value=cents(c.amount);
   if(!code||value<=0||c.discount_type==='percent'&&value>10000||c.discount_type!=='percent'&&sourceCurrency!==currency)throw Error('Unsupported coupon amount or currency');
   const endsAt=date(c.date_expires_gmt);
   if(endsAt&&new Date(endsAt)<=new Date())throw Error('Expired coupon; not activated');
-  // Import disabled/scheduled far in the future; merchant activates deliberately after cutover.
   const startsAt='2099-01-01T00:00:00.000Z';
-  const input={title:code,code,startsAt,customerSelection:{all:true},customerGets:{items:{all:true},value:c.discount_type==='percent'?{percentage:value/10000}:{discountAmount:{amount:amount(value),appliesOnEachItem:c.discount_type==='fixed_product'}}},appliesOncePerCustomer:Number(c.usage_limit_per_user)===1};
+  const items=products.length?{products:{productsToAdd:mapping.productIds}}:collections.length?{collections:{add:mapping.collectionIds}}:{all:true};
+  const input={title:code,code,startsAt,customerSelection:{all:true},customerGets:{items,value:c.discount_type==='percent'?{percentage:value/10000}:{discountAmount:{amount:amount(value),appliesOnEachItem:c.discount_type==='fixed_product'}}},appliesOncePerCustomer:Number(c.usage_limit_per_user)===1};
+  // WooCommerce minimum spend can include tax. Preserve it as review metadata
+  // on an inactive discount instead of silently claiming identical eligibility.
+  if(Number(c.minimum_amount)>0){
+   if(!mapping||sourceCurrency!==currency||products.length||collections.length)throw Error('Coupon minimum subtotal requires manual mapping');
+   input.minimumRequirement={subtotal:{greaterThanOrEqualToSubtotal:amount(cents(c.minimum_amount))}};
+   input.tags=['storeclone-review-minimum-subtotal'];
+  }
   if(Number.isSafeInteger(c.usage_limit)&&c.usage_limit>0)input.usageLimit=c.usage_limit;
+  if(endsAt)input.tags=[...(input.tags||[]),'storeclone-original-expiry-'+endsAt.slice(0,10)];
   return {input,originalEndsAt:endsAt};
 }
 
