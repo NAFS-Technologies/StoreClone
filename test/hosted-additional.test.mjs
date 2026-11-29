@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
+import {scanAdditional,executeAdditional,additionalCsv,clearHistoryLock} from '../shopify-hosted/extensions/app-home/src/additional.js';
+import {normalizeCustomer,normalizeOrder,reviewExport,refundExport,exportCsv} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
+
+const conn=connection('https://source.example.com','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
+const shop={myshopifyDomain:'target.myshopify.com',currencyCode:'BDT'};
+const customer={id:1,email:'test@example.com',first_name:'Demo',last_name:'Person',billing:{address_1:'123 Demo',country:'BD',city:'Dhaka'},shipping:{}};
+const order={id:5,number:'1005',currency:'BDT',status:'completed',customer_id:1,date_created_gmt:'2020-01-01T12:00:00',date_paid_gmt:'2020-01-01T12:10:00',date_completed_gmt:'2020-01-02T12:10:00',billing:{email:customer.email},total:'105.00',total_tax:'5.00',discount_total:'0.00',shipping_total:'0.00',line_items:[{name:'Product',quantity:1,total:'100.00',subtotal:'100.00',total_tax:'5.00',product_id:1,variation_id:0,sku:'S1'}],shipping_lines:[],fee_lines:[],refunds:[]};
+function source(rows){
+ return async(url,opts)=>{
+  assert.equal(opts.redirect,'error');assert.equal(opts.credentials,'omit');assert.ok(!url.includes(conn.secret));
+  return {ok:true,status:200,json:async()=>rows,headers:{get:k=>k==='x-wp-total'?String(rows.length):'1'}};
+ };
+}
+function mock({failWrite=false,allow=true}={}){
+ let stored=null,revision=0,writes=0,variables;
+ const query=async(q,v)=>{
+  if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{id:'gid://shopify/AppInstallation/1',accessScopes:allow?['write_customers','write_orders','read_all_orders','write_discounts'].map(handle=>({handle})):[]}};
+  if(q.startsWith('query HistoryLock'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:stored?{value:JSON.stringify(stored),compareDigest:'r'+revision}:null}};
+  if(q.startsWith('mutation HistoryCheckpoint')){
+   const f=v.fields[0];assert.equal(f.compareDigest,stored?'r'+revision:null);
+   assert.ok(!f.value.includes(customer.email));assert.ok(!f.value.includes('123 Demo'));assert.ok(!f.value.includes(conn.secret));
+   stored=JSON.parse(f.value);revision++;
+   return {metafieldsSet:{metafields:[{compareDigest:'r'+revision}],userErrors:[]}};
+  }
+  if(q.startsWith('query HistoryCustomer'))return {customers:{nodes:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('mutation HistoryCustomerCreate')){writes++;variables=v;if(failWrite)throw Error('network disconnected');return {customerCreate:{customer:{id:'gid://shopify/Customer/1'},userErrors:[]}}}
+  if(q.startsWith('query HistoryOrder'))return {orders:{nodes:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('mutation HistoryOrderCreate')){
+   writes++;variables=v;
+   return {orderCreate:{order:{id:'gid://shopify/Order/1',totalPriceSet:{shopMoney:{amount:'105.00',currencyCode:'BDT'}},totalTaxSet:{shopMoney:{amount:'5.00',currencyCode:'BDT'}},displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED'},userErrors:[]}};
+  }
+  throw Error('Unexpected query: '+q);
+ };
+ return {query,get writes(){return writes},get variables(){return variables},get stored(){return stored}};
+}
+test('customer scan is read-only, requires authorization and verifies destination scope',async()=>{
+ const m=mock();
+ await assert.rejects(scanAdditional(conn,{entity:'customers'},m.query,source([customer])),/authorization/);
+ await assert.rejects(scanAdditional(conn,{entity:'customers',authorized:true},mock({allow:false}).query,source([customer])),/permissions/);
+ const plan=await scanAdditional(conn,{entity:'customers',authorized:true},m.query,source([customer]));
+ assert.equal(plan.total,1);assert.equal(plan.records[0].payload.addresses[0].city,'Dhaka');assert.equal(m.writes,0);
+ assert.ok(!JSON.stringify(plan).includes(conn.secret));await assert.rejects(executeAdditional(plan,{query:m.query}),/confirmation/);
+ assert.deepEqual(await executeAdditional(plan,{query:m.query,confirmed:true}),[{position:1,status:'created'}]);
+ assert.equal(m.variables.input.addresses[0].address1,'123 Demo');
+ assert.deepEqual(await executeAdditional(plan,{query:m.query,confirmed:true}),[{position:1,status:'skipped'}]);assert.equal(m.writes,1);
+});
+test('uncertain write stops and cannot be replayed or prematurely unlocked',async()=>{
+ const m=mock({failWrite:true}),plan=await scanAdditional(conn,{entity:'customers',authorized:true},m.query,source([customer]));
+ assert.deepEqual(await executeAdditional(plan,{query:m.query,confirmed:true}),[{position:1,status:'review'}]);
+ assert.ok(m.stored.pending);assert.equal(m.writes,1);
+ await assert.rejects(executeAdditional(plan,{query:m.query,confirmed:true}),/reconciliation/);
+ await assert.rejects(clearHistoryLock(m.query,true),/15 minutes/);
+});
+test('historical order normalization preserves totals, dates and excludes refunds or unsupported totals',()=>{
+ const p=normalizeOrder(order,'scwoo-demo','BDT');
+ assert.equal(p.expectedTotal,10500);assert.equal(p.expectedTax,500);assert.equal(p.input.processedAt,'2020-01-01T12:00:00.000Z');assert.equal(p.input.financialStatus,'PAID');
+ assert.throws(()=>normalizeOrder({...order,refunds:[{id:1,total:'-10.00'}]},'scwoo-demo','BDT'),/reconciliation/);
+ assert.throws(()=>normalizeOrder({...order,total:'101.00'},'scwoo-demo','BDT'),/reconcile/);
+});
+test('historical order writes bypass inventory and receipts, preserve historical transactions and avoid repeated writes',async()=>{
+ const m=mock(),payload=normalizeOrder({...order,customer_id:0,billing:{}},'scwoo-demo','BDT');
+ const plan={entity:'orders',shop,origin:conn.url,mapping:new Map(),records:[{token:'a'.repeat(64),position:1,payload}]};
+ const result=await executeAdditional(plan,{query:m.query,confirmed:true});
+ assert.equal(result[0].status,'created');assert.deepEqual(m.variables.options,{inventoryBehaviour:'BYPASS',sendReceipt:false,sendFulfillmentReceipt:false});
+ assert.equal(m.variables.order.transactions[0].amountSet.shopMoney.amount,'105.00');
+ assert.equal(m.variables.order.lineItems[0].priceSet.shopMoney.amount,'100.00');
+ await executeAdditional(plan,{query:m.query,confirmed:true});assert.equal(m.writes,1);
+});
+test('review and refund CSV are exports only, anonymized and spreadsheet-safe',()=>{
+ const row=reviewExport({status:'approved',rating:5,review:'=1+1',date_created_gmt:'2020-01-02T00:00:00',reviewer_email:'private@example.com'},'product');
+ const csv=additionalCsv({entity:'reviews',records:[{payload:row}]},true);
+ assert.ok(csv.includes("'=1+1"));assert.ok(!csv.includes('private@example.com'));assert.ok(csv.includes('not-yet'));
+ assert.throws(()=>additionalCsv({entity:'reviews',records:[{payload:row}]}),/confirmation/);
+ assert.equal(refundExport({...order,refunds:[{id:1,total:'-5.00'}]}).refund_total,'5.00');
+});
+test('source page count mismatch is rejected before writes',async()=>{
+ const m=mock();
+ await assert.rejects(scanAdditional(conn,{entity:'customers',authorized:true,expectedTotal:2},m.query,source([customer])),/count changed/);
+ assert.equal(m.writes,0);
+});
