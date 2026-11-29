@@ -44,7 +44,7 @@ try{
   const waitPanel=async id=>{await page.waitForFunction(id=>!document.getElementById(id).hidden,id,{timeout:30000})};
   // Polaris mirrors IDs into its shadow DOM. Select the light-DOM host to avoid strict-mode duplicates.
   const host=id=>page.locator('css:light=#'+id);
-  const click=async id=>host(id).click();
+  const click=async id=>{console.log('UI action: '+id);await host(id).click({timeout:10000})};
   const set=async(id,v,event='change')=>host(id).evaluate((e,{v,event})=>{if(typeof v==='boolean')e.checked=v;else e.value=v;e.dispatchEvent(new Event(event,{bubbles:true,composed:true}))},{v,event});
   await waitPanel('home-panel');
   assert.ok(await page.evaluate(()=>!!customElements.get('s-table')));

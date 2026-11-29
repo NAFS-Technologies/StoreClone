@@ -141,17 +141,17 @@
     <s-banner id="scan-warnings" tone="info" hidden><s-paragraph id="scan-warning-text"></s-paragraph><s-button id="scan-warning-open" slot="secondary-actions">View scan notes</s-button></s-banner>
     <s-section heading="Products" padding="none">
       <s-text id="product-count" slot="accessory" color="subdued"></s-text>
-      <s-table id="product-table" paginate>
-        <s-box slot="filters" padding="base">
+        <s-box padding="base">
           <s-stack gap="small">
             <s-search-field id="search" label="Search products" placeholder="Search by title, handle, brand or product type"></s-search-field>
             <div class="form-grid two"><s-select id="vendor-filter" label="Brand / vendor"><s-option value="">All brands</s-option></s-select><s-select id="type-filter" label="Product type"><s-option value="">All types</s-option></s-select></div>
             <s-stack direction="inline" alignItems="center" justifyContent="space-between">
               <s-text id="selection-count" type="strong"></s-text>
-              <s-button-group><s-button id="select-all">Select all products</s-button><s-button id="select-page">Select page</s-button><s-button id="clear">Clear selection</s-button></s-button-group>
+              <s-stack direction="inline" gap="small"><s-button id="select-all">Select all products</s-button><s-button id="select-page">Select page</s-button><s-button id="clear">Clear selection</s-button></s-stack>
             </s-stack>
           </s-stack>
         </s-box>
+      <s-table id="product-table" paginate>
         <s-table-header-row><s-table-header listSlot="primary">Product</s-table-header><s-table-header listSlot="secondary">Vendor</s-table-header><s-table-header>Type</s-table-header><s-table-header format="numeric">Variants</s-table-header><s-table-header format="numeric">Images</s-table-header></s-table-header-row>
         <s-table-body id="products"></s-table-body>
       </s-table>
@@ -250,8 +250,8 @@
       <s-stack direction="inline" gap="small"><s-button id="resume-import" hidden>Continue interrupted import</s-button><s-button id="content-pack" hidden>Download storefront content</s-button><s-button id="rollback" tone="critical" hidden>Rollback selected changes</s-button></s-stack>
     </s-section>
     <s-section heading="Import records" padding="none">
+        <s-box padding="base"><div class="form-grid two"><s-search-field id="result-search" label="Search records" placeholder="Search by record name or ID"></s-search-field><s-select id="result-filter" label="Status"><s-option value="">All statuses</s-option><s-option value="verified">Verified</s-option><s-option value="submitted">Submitted</s-option><s-option value="review_required">Needs review</s-option><s-option value="skipped">Skipped</s-option></s-select></div></s-box>
       <s-table id="result-table" paginate>
-        <s-box slot="filters" padding="base"><div class="form-grid two"><s-search-field id="result-search" label="Search records" placeholder="Search by record name or ID"></s-search-field><s-select id="result-filter" label="Status"><s-option value="">All statuses</s-option><s-option value="verified">Verified</s-option><s-option value="submitted">Submitted</s-option><s-option value="review_required">Needs review</s-option><s-option value="skipped">Skipped</s-option></s-select></div></s-box>
         <s-table-header-row><s-table-header listSlot="primary">Record</s-table-header><s-table-header listSlot="inline">Status</s-table-header><s-table-header listSlot="secondary">Type</s-table-header><s-table-header>Details</s-table-header></s-table-header-row><s-table-body id="results"></s-table-body>
       </s-table>
       <s-box id="result-empty" padding="large" hidden><s-paragraph>No records match this view.</s-paragraph></s-box>
@@ -262,8 +262,8 @@
     <s-button slot="primary-action" variant="primary" data-route="/imports">New import</s-button>
     <s-button slot="secondary-actions" id="refresh-history">Refresh</s-button>
     <s-section padding="none" heading="Recent jobs">
+        <s-box padding="base"><div class="form-grid two"><s-search-field id="history-search" label="Search jobs" placeholder="Search by job ID or type"></s-search-field><s-select id="history-filter" label="Status"><s-option value="">All statuses</s-option><s-option value="queued">Queued</s-option><s-option value="running">Running</s-option><s-option value="complete">Complete</s-option><s-option value="review_required">Needs review</s-option><s-option value="failed">Failed</s-option><s-option value="interrupted">Interrupted</s-option><s-option value="cancelled">Cancelled</s-option><s-option value="stopping">Stopping</s-option></s-select></div></s-box>
       <s-table id="history-table" paginate>
-        <s-box slot="filters" padding="base"><div class="form-grid two"><s-search-field id="history-search" label="Search jobs" placeholder="Search by job ID or type"></s-search-field><s-select id="history-filter" label="Status"><s-option value="">All statuses</s-option><s-option value="queued">Queued</s-option><s-option value="running">Running</s-option><s-option value="complete">Complete</s-option><s-option value="review_required">Needs review</s-option><s-option value="failed">Failed</s-option><s-option value="interrupted">Interrupted</s-option><s-option value="cancelled">Cancelled</s-option><s-option value="stopping">Stopping</s-option></s-select></div></s-box>
         <s-table-header-row><s-table-header listSlot="primary">Job</s-table-header><s-table-header listSlot="inline">Status</s-table-header><s-table-header listSlot="secondary">Updated</s-table-header><s-table-header>Actions</s-table-header></s-table-header-row><s-table-body id="history-rows"></s-table-body>
       </s-table>
       <s-box id="history-empty" padding="large" hidden><s-stack gap="base" alignItems="center"><s-heading>No jobs found</s-heading><s-paragraph>Start an import or change the current filters.</s-paragraph><s-button variant="primary" data-route="/imports">New import</s-button></s-stack></s-box>

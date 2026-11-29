@@ -297,8 +297,8 @@ function setupResources(data){
     const counter=element('s-text',null,{id:'resource-count-'+def.key,type:'strong'});
     const select=button('Select all',async()=>{const s=resourceState[def.key];s.selected=new Set(s.items.map(x=>x.id));renderResource(def)});
     const clear=button('Clear',async()=>{resourceState[def.key].selected.clear();renderResource(def)});
-    const filters=element('s-box',null,{slot:'filters',padding:'base'});
-    filters.append(stack([paragraph(def.description),search,stack([counter,stack([select,clear],{direction:'inline'})],{direction:'inline',alignItems:'center',justifyContent:'space-between'})],{gap:'base'}));t.append(filters);
+    const filters=element('s-box',null,{padding:'base'});
+    filters.append(stack([paragraph(def.description),search,stack([counter,stack([select,clear],{direction:'inline'})],{direction:'inline',alignItems:'center',justifyContent:'space-between'})],{gap:'base'}));section.append(filters);
     const header=element('s-table-header-row');header.append(element('s-table-header',def.title,{listSlot:'primary'}),element('s-table-header','Details',{listSlot:'secondary'}),element('s-table-header','Action'));
     t.append(header,element('s-table-body',null,{id:'resource-body-'+def.key}));
     section.append(t,element('s-box',paragraph('No matching records.'),{id:'resource-empty-'+def.key,padding:'base',hidden:true}));root.append(section);
