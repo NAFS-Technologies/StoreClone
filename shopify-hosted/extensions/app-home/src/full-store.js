@@ -4,7 +4,7 @@ import {auditProduct,auditCollection} from './catalog-audit.js';
 import {prepareWooImport,wooRead} from './woo.js';
 import {adminQuery,readDestination,importCatalog} from './admin.js';
 import {readState,beginSession,unfinished} from './state.js';
-import {scanAdditional,executeAdditional,executeAdditionalSeries,additionalCsv,exportOnly,modules,sourcePage,verifyAccess,readHistoryLock} from './additional.js';
+import {scanAdditional,executeAdditional,additionalCsv,exportOnly,modules,sourcePage,verifyAccess,readHistoryLock} from './additional.js';
 
 export const storeModules={products:'Products, variants, images and inventory',collections:'Categories and brands',...modules};
 export const initialModules=['products','collections','customers','orders','coupons','pages','posts','media','category_menu','redirects','reviews','refund_archive','configuration','orders_audit'];
@@ -133,33 +133,6 @@ async function runCatalogRows(plan,entity,config,summary,query,stop,progress,sav
  }
  return await verifyCatalogMappings(plan,query,summary,progress,stop);
 }
-async function processExport(first,conn,summary,config,{query,fetcher,stop,progress,onExport}){
- let plan=first;
- for(let page=1;page<=Math.max(1,first.pages);page++){
-  if(stop())return false;
-  if(page!==1){
-   plan=await scanAdditional(conn,{entity:first.entity,page,blogHandle:config.blogHandle,authorized:true,expectedTotal:first.total,previousLastId:plan.lastSourceId,mappedProducts:first.mapping,options:first.options},query,fetcher);
-   if(plan.shop.myshopifyDomain!==first.shop.myshopifyDomain||plan.shop.currencyCode!==first.shop.currencyCode)throw Error('Destination changed during export.');
-  }
-  const records=config.demo?plan.records.slice(0,5):plan.records;
-  for(const row of records){
-   if(row.issue)summaryRecord(summary,{page,position:row.position,reason:'Source record could not be exported.'},'review');
-   else if(row.skip)summaryRecord(summary,{page,position:row.position},'skipped');
-  }
-  const valid=records.filter(r=>r.payload&&!r.issue&&!r.skip);
-  const parts=chunks(valid,100);
-  for(let i=0;i<parts.length;i++){
-   if(stop())return false;
-   const csv=additionalCsv({...plan,records:parts[i]},true);
-   if(!await onExport({entity:first.entity,page,pages:first.pages,part:i+1,parts:parts.length,records:parts[i].length,csv}))return false;
-   summary.exported+=parts[i].length;summary.processed+=parts[i].length;
-   if(first.entity==='orders_audit')for(const r of parts[i])if(r.payload.match==='matched')summary.verified++;else{summary.review++;addException(summary,{page,position:r.position,reason:'Order audit mismatch or unsupported order.'})}
-   progress({...summary});
-  }
-  if(config.demo)break;
- }
- return true;
-}
 // A durable page commit stores only outcomes and source positions. The
 // per-record cursor is atomically advanced with the historical write lock;
 // a lost response keeps the claim pending for operator reconciliation.
@@ -177,8 +150,7 @@ async function runDurablePages(first,conn,summary,config,{query,fetcher,stop,pro
    // Revisit the current export page if an acknowledgment was interrupted.
    // No export is retained in app storage.
    const records=plan.records,valid=records.filter(r=>r.payload&&!r.issue&&!r.skip);
-   const csv=valid.length?additionalCsv({...plan,records:valid},true):'';
-   if(csv&&!await onExport({entity:first.entity,page,pages:first.pages,part:1,parts:1,records:valid.length,csv}))return false;
+   const parts=chunks(valid,100);for(let i=0;i<parts.length;i++){if(stop())return false;const csv=additionalCsv({...plan,records:parts[i]},true);if(!await onExport({entity:first.entity,page,pages:first.pages,part:i+1,parts:parts.length,records:parts[i].length,csv}))return false;}
    for(const r of records){if(r.issue)summaryRecord(summary,{page,position:r.position,reason:'Export exception'},'review');else if(r.skip)summaryRecord(summary,{page,position:r.position},'skipped');else {summary.processed++;summary.exported++;if(first.entity==='orders_audit'){if(r.payload.match==='matched')summary.verified++;else {summary.review++;addException(summary,{page,position:r.position,reason:'Order reconciliation exception'})}}}}
   }else{
    const resumeKey=await fingerprint([runId,summary.entity,page]);
@@ -192,16 +164,15 @@ async function runDurablePages(first,conn,summary,config,{query,fetcher,stop,pro
  }
  return true;
 }
-export async function executeFullStore(preview,conn,{confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false,progress=()=>{},onExport=async()=>false,checkpoint=async()=>{},durable=false,resume=false}={}){
+export async function executeFullStore(preview,conn,{confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false,progress=()=>{},onExport=async()=>false,checkpoint=async()=>{},resume=false}={}){
  if(!confirmed||preview.origin!==conn.url||preview.counts.some(r=>r.blocked))throw Error('Confirm an unblocked migration preview.');
  const {config}=preview;
  const {shop}=await query('query FullStoreIdentity{shop{myshopifyDomain currencyCode}}');
  if(shop.myshopifyDomain!==preview.target.domain||shop.currencyCode!==preview.target.currency)throw Error('Destination changed. Rescan.');
  if(unfinished((await readState(query)).value.active)||(await readHistoryLock(query)).pending)throw Error('Resolve existing migration checkpoints before starting.');
  let report={origin:preview.origin,destination:preview.target.domain,startedAt:new Date().toISOString(),demo:config.demo,state:'running',modules:preview.counts.map(r=>newModule(r.entity,r.total))};
- const ledger=durable?await openRunLedger(query,preview,report,{resume}):null;
- if(ledger)report=ledger.report;
- const publish=async(finish=false)=>{const snapshot=structuredClone(report);if(ledger)await ledger.checkpoint(snapshot,{finish});progress(snapshot);await checkpoint(snapshot);};
+ const ledger=await openRunLedger(query,preview,report,{resume});report=ledger.report;
+ const publish=async(finish=false)=>{const snapshot=structuredClone(report);await ledger.checkpoint(snapshot,{finish});progress(snapshot);await checkpoint(snapshot);};
  try{
   for(const summary of report.modules){
    if(['complete','review','demo_excluded'].includes(summary.state))continue;
@@ -220,28 +191,14 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
     if(!ok){report.state=stop()?'paused':'interrupted';await publish();break;}
    }else{
     const options={...(summary.entity==='product_updates'?{location:config.stock,updateFields:{title:true,descriptionHtml:config.fields.description,vendor:config.fields.vendor,productType:true,seo:config.fields.metadata,prices:true,cost:config.fields.metadata}}:{}),...(summary.entity==='orders'?{auditExisting:true}:{}),...(summary.entity==='reviews'?{reviewerIdentity:config.reviewerIdentity}:{}),...(['orders','orders_audit'].includes(summary.entity)?{terminalOrders:config.terminalOrders}:{}),...(['orders','orders_audit','product_updates'].includes(summary.entity)&&config.window.modified_after?{modifiedAfter:config.window.modified_after,modifiedBefore:config.window.modified_before}:{})};
-    const page=ledger?Math.max(1,summary.nextPage||1):1;
-    if(ledger&&summary.total!=null&&!special.has(summary.entity)&&page>Math.max(1,Math.ceil(summary.total/100))){summary.state=summary.review?'review':'complete';await publish();continue;}
+    const page=Math.max(1,summary.nextPage||1);
+    if(page>1&&special.has(summary.entity)){summary.state=summary.review?'review':'complete';await publish();continue;}
+    if(summary.total!=null&&!special.has(summary.entity)&&page>Math.max(1,Math.ceil(summary.total/100))){summary.state=summary.review?'review':'complete';await publish();continue;}
     const first=await scanAdditional(conn,{entity:summary.entity,page,blogHandle:config.blogHandle,authorized:true,demo:config.demo,options,...(!special.has(summary.entity)&&summary.total!=null?{expectedTotal:summary.total}:{})},query,fetcher);
     if(first.shop.myshopifyDomain!==preview.target.domain||first.shop.currencyCode!==preview.target.currency)throw Error('Destination changed during migration.');
-    if(ledger&&!special.has(summary.entity)){
-     const ok=await runDurablePages(first,conn,summary,config,{query,fetcher,stop,progress:moduleProgress,onExport,save:()=>publish(),runId:ledger.id});
-     summary.state=ok?(summary.review?'review':'complete'):'interrupted';
-     if(!ok){report.state=stop()?'paused':'interrupted';await publish();break;}
-    }else if(exportOnly(summary.entity)){
-     const ok=await processExport(first,conn,summary,config,{query,fetcher,stop,progress:moduleProgress,onExport});
-     summary.state=ok?(summary.review?'review':'complete'):'paused';if(!ok){report.state='paused';await publish();break;}
-    }else if(config.demo||first.pages<=1){
-     const results=await executeAdditional(first,{query,confirmed:true,stop});
-     for(const r of results)summaryRecord(summary,{page:1,position:r.position,reason:'Inspect source and destination.'},r.status);
-     const lock=await readHistoryLock(query);
-     if(lock.pending||results.length!==first.records.length){summary.state='interrupted';report.state=stop()?'paused':'interrupted';await publish();break;}
-     summary.state=summary.review?'review':'complete';
-    }else{
-     const run=await executeAdditionalSeries(first,conn,{query,fetcher,confirmed:true,stop,blogHandle:config.blogHandle,progress:r=>{progress({...structuredClone(report),current:{entity:summary.entity,page:r.page,pageProcessed:r.pageProcessed,pageTotal:r.pageTotal}})},checkpoint:async r=>{Object.assign(summary,{processed:r.processed,created:r.created,skipped:r.skipped,review:r.review,nextPage:r.nextPage,exceptions:r.exceptions,omittedExceptions:r.omittedExceptions});await publish()}});
-     summary.state=run.state;
-     if(run.nextPage<=run.pages||['paused','interrupted'].includes(run.state)){report.state=run.state==='paused'?'paused':'interrupted';await publish();break;}
-    }
+    const ok=await runDurablePages(first,conn,summary,config,{query,fetcher,stop,progress:moduleProgress,onExport,save:()=>publish(),runId:ledger.id});
+    summary.state=ok?(summary.review?'review':'complete'):'interrupted';
+    if(!ok){report.state=stop()?'paused':'interrupted';await publish();break;}
    }
    await publish();
   }
