@@ -7,7 +7,10 @@ import {incrementalPlan} from './sync.mjs';
 import {verifySession,shopDomain,equal,publicUrl,seal,unseal} from './security.mjs';
 import {shopify} from './shopify.mjs';
 import {discoverPublic,discoverAdmin} from './discovery.mjs';
-import {createPlan} from './planner.mjs';
+import {createPlan,normalizeRules} from './planner.mjs';
+import {csvCatalog,exportSnapshot,restoreSnapshot,snapshotDiff} from './catalog-io.mjs';
+import {readiness,mappingSuggestions} from './health.mjs';
+import {dashboard} from './dashboard.mjs';
 import {assertScan,getDraft,saveDraft,listCatalogs,catalogGroups,groupMembers,catalogDetail,jobProgress} from './workspace.mjs';
 import {wooConnection,discoverWoo,wooDemoRules} from './woocommerce.mjs';
 import {historyOptions,scanWooHistory,importWooHistory,historySummary,historyRetention,purgeWooHistory,assertWooScopes} from './woo-history.mjs';
@@ -73,7 +76,9 @@ async function worker(){
         if(!scheduled&&(scan?.status!=='complete'||scan.kind!=='scan'))throw Error('Scan is not available');
         const dest=await destinationCatalog(api,job.shop,{metafields:job.data.rules?.fields?.includes('metafields'),menus:job.data.rules?.menus==='all'||!!job.data.rules?.menus?.length});
         const mappings=Object.fromEntries(db.prepare('SELECT source_id,dest_id FROM mappings WHERE shop=? AND source=?').all(job.shop,scan.result.source).map(x=>[x.source_id,x.dest_id]));
-        const plan=incrementalPlan(createPlan(scan.result,job.data.rules,dest,mappings));
+        const rules=normalizeRules(job.data.rules),health=readiness(scan.result,rules,dest),suggestions=mappingSuggestions(scan.result,dest,rules);
+        const plan=health.blocking?{source:scan.result.source,rules,operations:[],conflicts:[],warnings:['Resolve blocking migration checks before creating an import.'],destinationCurrency:dest.currency}:incrementalPlan(createPlan(scan.result,rules,dest,mappings));
+        plan.health=health;plan.suggestions=suggestions;
         authorize(job);store.set(job,'complete',plan);
       }else if(job.kind==='import'){
         const preview=store.get(job.shop,job.data.previewId);
@@ -123,11 +128,11 @@ function summarize(job,url){
     const categories=[...new Map(r.products.map(p=>[p.category||p.productType,{id:p.category||p.productType,name:p.categoryName||p.productType}]).filter(([id])=>id)).values()].sort((a,b)=>String(a.name).localeCompare(String(b.name)));
     // Expose only safe CDN thumbnails, not arbitrary third-party tracking URLs.
     const thumbnail=p=>{try{const u=new URL(p.images[0]?.url);return u.protocol==='https:'&&(u.hostname==='cdn.shopify.com'||u.hostname==='cdn.shopifycdn.net'||u.hostname.endsWith('.myshopify.com')&&u.pathname.startsWith('/cdn/shop/'))?u.href:null}catch{return null}};
-    return {...common,source:r.source,publicOrigin:r.publicOrigin||r.source,platform:r.platform||'shopify',currency:r.currency,groups:catalogGroups(r),sourceShop:job.data.sourceShop||null,metadataScanned:job.data.metafields===true||r.platform==='woocommerce',eligibleProducts:r.products.filter(p=>!p.incomplete).length,brands:unique(r.products.map(p=>p.vendor)),productTypes:unique(r.products.map(p=>p.productType)),categories,warnings:r.warnings,counts:{products:r.products.length,variants:r.products.reduce((a,p)=>a+p.variants.length,0),images:r.products.reduce((a,p)=>a+p.images.length,0),collections:r.collections.length,brands:new Set(r.products.map(p=>p.vendor).filter(Boolean)).size,types:new Set(r.products.map(p=>p.productType).filter(Boolean)).size,assets:r.assets.length,menus:(r.menus||[]).length},products:products.slice((page-1)*50,page*50).map(p=>({id:p.id,title:p.title,handle:p.handle,vendor:p.vendor,productType:p.productType,variants:p.variants.length,images:p.images.length,thumbnail:thumbnail(p),incomplete:p.incomplete,incompleteReason:p.incompleteReason,inventoryUnsupported:p.inventoryUnsupported})),totalFiltered:products.length,page,collections:r.collections.map(c=>({id:c.id,title:c.title,handle:c.handle,members:c.members.length})),assets:r.assets,menus:(r.menus||[]).map(m=>({id:m.id,title:m.title,handle:m.handle,items:m.items})),locations:[...new Map(r.products.flatMap(p=>p.variants.flatMap(v=>(v.inventory||[]).map(l=>[l.location,{id:l.location,name:l.name}])))).values()]};
+    return {...common,source:r.source,sourceLabel:r.sourceLabel||r.source,publicOrigin:r.publicOrigin||r.source,platform:r.platform||'shopify',currency:r.currency,groups:catalogGroups(r),sourceShop:job.data.sourceShop||null,metadataScanned:job.data.metafields===true||r.platform==='woocommerce',eligibleProducts:r.products.filter(p=>!p.incomplete).length,brands:unique(r.products.map(p=>p.vendor)),productTypes:unique(r.products.map(p=>p.productType)),categories,warnings:r.warnings,counts:{products:r.products.length,variants:r.products.reduce((a,p)=>a+p.variants.length,0),images:r.products.reduce((a,p)=>a+p.images.length,0),collections:r.collections.length,brands:new Set(r.products.map(p=>p.vendor).filter(Boolean)).size,types:new Set(r.products.map(p=>p.productType).filter(Boolean)).size,assets:r.assets.length,menus:(r.menus||[]).length},products:products.slice((page-1)*50,page*50).map(p=>({id:p.id,title:p.title,handle:p.handle,vendor:p.vendor,productType:p.productType,variants:p.variants.length,images:p.images.length,thumbnail:thumbnail(p),incomplete:p.incomplete,incompleteReason:p.incompleteReason,inventoryUnsupported:p.inventoryUnsupported})),totalFiltered:products.length,page,collections:r.collections.map(c=>({id:c.id,title:c.title,handle:c.handle,members:c.members.length})),assets:r.assets,menus:(r.menus||[]).map(m=>({id:m.id,title:m.title,handle:m.handle,items:m.items})),locations:[...new Map(r.products.flatMap(p=>p.variants.flatMap(v=>(v.inventory||[]).map(l=>[l.location,{id:l.location,name:l.name}])))).values()]};
   }
   if(['preview','scheduled_preview'].includes(job.kind)&&job.status==='complete'){
     const r=job.result,page=Math.max(1,Number(url.searchParams.get('page'))||1);
-    return {...common,source:r.source,demo:job.data.demo===true,destinationCurrency:r.destinationCurrency,sourceShop:job.data.sourceShop,scanId:job.data.scanId||null,rules:r.rules,page,totalOperations:r.operations.length,counts:r.operations.reduce((a,o)=>(a[o.kind+':'+o.action]=(a[o.kind+':'+o.action]||0)+1,a),{}),operations:r.operations.slice((page-1)*100,page*100).map(o=>({kind:o.kind,action:o.action,sourceId:o.sourceId,title:o.title,handle:o.handle,targetId:o.targetId,fields:Object.keys(o.input||{}),changes:o.before?{before:o.before.product,after:Object.fromEntries(Object.entries(o.input||{}).filter(([k])=>Object.hasOwn(o.before.product,k))),variants:o.variantUpdates,beforeVariants:o.before.variants,stock:o.quantityUpdates}:null,metafields:o.metafields?.length||0,variantUpdates:o.variantUpdates?.length||0,appendImages:o.appendImages?.length||0,members:o.memberIds?.length||0})),conflicts:r.conflicts,warnings:r.warnings};
+    return {...common,source:r.source,demo:job.data.demo===true,destinationCurrency:r.destinationCurrency,sourceShop:job.data.sourceShop,scanId:job.data.scanId||null,rules:r.rules,health:r.health||null,suggestions:r.suggestions||[],page,totalOperations:r.operations.length,counts:r.operations.reduce((a,o)=>(a[o.kind+':'+o.action]=(a[o.kind+':'+o.action]||0)+1,a),{}),operations:r.operations.slice((page-1)*100,page*100).map(o=>({kind:o.kind,action:o.action,sourceId:o.sourceId,title:o.title,handle:o.handle,targetId:o.targetId,fields:Object.keys(o.input||{}),changes:o.before?{before:o.before.product,after:Object.fromEntries(Object.entries(o.input||{}).filter(([k])=>Object.hasOwn(o.before.product,k))),variants:o.variantUpdates,beforeVariants:o.before.variants,stock:o.quantityUpdates}:null,metafields:o.metafields?.length||0,variantUpdates:o.variantUpdates?.length||0,appendImages:o.appendImages?.length||0,members:o.memberIds?.length||0})),conflicts:r.conflicts,warnings:r.warnings};
   }
   if(job.kind==='import'&&['running','stopping','interrupted','cancelled'].includes(job.status)){const completed=steps.count(job),plan=store.get(job.shop,job.data.previewId)?.result,progress=jobProgress(job,plan,steps.load(job));return {...common,completed,progress,result:job.status==='running'||job.status==='stopping'?null:job.result,resumable:['interrupted','cancelled'].includes(job.status)};}
   return {...common,result:job.result};
@@ -168,6 +173,9 @@ const server=createServer(async(req,res)=>{
     if(url.pathname==='/api/schedules'&&method==='GET')return send(res,200,{schedules:db.prepare('SELECT id,name,source,interval_minutes,enabled,next_at,last_job FROM schedules WHERE shop=? ORDER BY name').all(shop)});
     if(url.pathname==='/api/jobs'&&method==='GET')return send(res,200,{jobs:store.list(shop)});
     if(url.pathname==='/api/presets'&&method==='GET')return send(res,200,{presets:db.prepare('SELECT name,data FROM presets WHERE shop=? ORDER BY name').all(shop).map(r=>({name:r.name,rules:JSON.parse(r.data)}))});
+    if(url.pathname==='/api/dashboard'&&method==='GET')return send(res,200,dashboard(db,shop));
+    if(url.pathname==='/api/catalog/export'&&method==='GET'){const scan=assertScan(store,shop,url.searchParams.get('scanId'),linked);return send(res,200,exportSnapshot(scan,shop,encryptionKey))}
+    if(url.pathname==='/api/catalog/compare'&&method==='GET'){const before=assertScan(store,shop,url.searchParams.get('before'),linked),after=assertScan(store,shop,url.searchParams.get('after'),linked);return send(res,200,snapshotDiff(before.result,after.result))}
     if(url.pathname==='/api/catalogs'&&method==='GET')return send(res,200,{catalogs:listCatalogs(db,shop,linked)});
     if(url.pathname==='/api/catalog/detail'&&method==='GET'){const scan=assertScan(store,shop,url.searchParams.get('scanId'),linked);return send(res,200,catalogDetail(scan.result,url.searchParams.get('kind'),url.searchParams.get('id'),url.searchParams.get('page')))}
     if(url.pathname==='/api/catalog/group'&&method==='GET'){const scan=assertScan(store,shop,url.searchParams.get('scanId'),linked);return send(res,200,{ids:groupMembers(scan.result,url.searchParams.get('kind'),url.searchParams.get('id'))})}
@@ -247,6 +255,13 @@ const server=createServer(async(req,res)=>{
     }
     if(url.pathname==='/api/scan'){
       let input;
+      if(['csv','backup'].includes(data.platform)){
+        if(data.rights!==true)throw Error('Confirm permission to use the uploaded catalog');assertQuota(db,shop);
+        const restored=data.platform==='backup'?restoreSnapshot(data.file,shop,encryptionKey,linked):{catalog:csvCatalog(data.file,data.label),sourceShop:null};
+        const scan=restored.catalog;
+        const id=store.create(shop,'scan',{platform:data.platform,url:scan.source,sourceLabel:scan.sourceLabel||scan.source,sourceShop:restored.sourceShop||undefined});
+        store.set(store.get(shop,id),'complete',scan);return send(res,202,{id});
+      }
       if(data.platform==='woocommerce'){
         const connection=wooConnection(data);
         assertQuota(db,shop);
@@ -260,12 +275,19 @@ const server=createServer(async(req,res)=>{
       assertQuota(db,shop);
       return send(res,202,{id:store.create(shop,'scan',input)});
     }
+    if(url.pathname==='/api/catalog/check'){
+      const scan=assertScan(store,shop,data.scanId,linked);
+      const dest=await api.gql(shop,'query CheckLocations{locations(first:100){nodes{id name}} shop{currencyCode}}');
+      return send(res,200,readiness(scan.result,data.rules,{locations:dest.locations.nodes,currency:dest.shop.currencyCode}));
+    }
     if(url.pathname==='/api/preview'){
       assertQuota(db,shop);
       const scan=store.get(shop,data.scanId);
       if(scan?.kind!=='scan'||scan.status!=='complete')throw Error('Complete a scan first');
       if(data.rules?.fields?.includes('metafields')&&!scan.data.metafields&&scan.result.platform!=='woocommerce')throw Error('Rescan an authorized source with portable metafields enabled');
       if(scan.data.sourceShop&&!linked(shop,scan.data.sourceShop))throw Error('Source authorization revoked');
+      if(['csv','backup'].includes(scan.result.platform)&&data.rules?.fields?.some(f=>['inventory','cost','metafields'].includes(f)))throw Error('Uploaded catalogs cannot import inventory, costs or private metafields');
+      if(data.rules?.rights!==true)throw Error('Confirm permission to reuse source records');
       const woo=scan.result.platform==='woocommerce';
       // WooCommerce metadata is limited to allowlisted fields in the source adapter.
       const demo=woo&&data.demo===true;
@@ -278,7 +300,7 @@ const server=createServer(async(req,res)=>{
       const preview=store.get(shop,data.previewId);
       if(!['preview','scheduled_preview'].includes(preview?.kind)||preview.status!=='complete'||Date.now()-preview.updated>3600000)throw Error('Generate a fresh preview first');
       if(preview.data.sourceShop&&!linked(shop,preview.data.sourceShop))throw Error('Source authorization revoked');
-      if(!preview.result.operations.length)throw Error('Resolve or exclude conflicts and generate a new preview first');
+      if(preview.result.health?.blocking||!preview.result.operations.length)throw Error('Resolve blocking checks or conflicts and generate a new preview first');
       const previous=db.prepare("SELECT id FROM jobs WHERE shop=? AND kind='import' AND json_extract(data,'$.previewId')=?").get(shop,preview.id);
       if(previous)return send(res,200,{id:previous.id});
       return send(res,202,{id:store.create(shop,'import',{previewId:preview.id,sourceShop:preview.data.sourceShop})});
@@ -303,8 +325,8 @@ const server=createServer(async(req,res)=>{
     }
     if(url.pathname==='/api/schedules/create'){
       const preview=store.get(shop,data.previewId);
-      if(!['preview','scheduled_preview'].includes(preview?.kind)||preview.status!=='complete'||!preview.data.sourceShop||!linked(shop,preview.data.sourceShop))throw Error('An authorized source preview is required');
-      const rules={...preview.result.rules,mode:'merge',assets:[],menus:[],imageMode:'preserve',automatedCollections:false};
+      if(!['preview','scheduled_preview'].includes(preview?.kind)||preview.status!=='complete'||preview.result.health?.blocking||!preview.result.operations.length||!preview.data.sourceShop||!linked(shop,preview.data.sourceShop)||['csv','backup'].includes(store.get(shop,preview.data.scanId)?.result?.platform))throw Error('An authorized source preview is required');
+      const rules={...preview.result.rules,mode:'merge',assets:[],menus:[],imageMode:'preserve',automatedCollections:false,recordRules:{},assetRules:{}};
       return send(res,201,{id:createSchedule(db,shop,preview.data.sourceShop,rules,data)});
     }
     if(url.pathname==='/api/schedules/state'){

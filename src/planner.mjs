@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import sanitize from 'sanitize-html';
 import {safeMenuHandle} from './media.mjs';
+import {normalizeBulkRules,bulkProduct} from './bulk-rules.mjs';
 import {VARIANT_FIELDS,planMetafields,quantityUpdates,snapshotFields,variantSnapshot,collectionSources} from './fidelity.mjs';
 const FIELDS=['description','vendor','type','tags','category','seo','variants','images','inventory','cost','metafields'];
 const text=(x,n=255)=>String(x??'').slice(0,n);
@@ -21,9 +22,9 @@ export function normalizeRules(raw){
   const variantFields=Array.isArray(raw.variantFields)?[...new Set(raw.variantFields)]:['price','compareAtPrice','sku','barcode'];
   if(variantFields.some(f=>!VARIANT_FIELDS.includes(f)))throw Error('Unknown variant field');
   const fxRate=Number(raw.fxRate??1);if(!Number.isFinite(fxRate)||fxRate<=0||fxRate>1000000)throw Error('Invalid currency conversion rate');
-  const recordRules=normalizeRecordRules(raw.recordRules,fields,variantFields),assetRules=normalizeAssetRules(raw.assetRules);
+  const recordRules=normalizeRecordRules(raw.recordRules,fields,variantFields),assetRules=normalizeAssetRules(raw.assetRules),bulkRules=normalizeBulkRules(raw.bulkRules);
   const selection=v=>v==='all'?'all':Array.isArray(v)?[...new Set(v.map(String))]:[];
-  return {fields,mode,pricePct,variantFields,recordRules,assetRules,fxRate,automatedCollections:raw.automatedCollections===true,products:selection(raw.products),excludedProducts:selection(Array.isArray(raw.excludedProducts)?raw.excludedProducts:[]),collections:selection(raw.collections),assets:selection(raw.assets),menus:selection(raw.menus),imageMode:raw.imageMode==='append'?'append':'preserve',vendorMap:dict(raw.vendorMap),typeMap:dict(raw.typeMap),collectionMap:dict(raw.collectionMap),locationMap:dict(raw.locationMap),categoryMap:dict(raw.categoryMap),skuPrefix:text(raw.skuPrefix,50),rights:raw.rights===true,currencyConfirmed:raw.currencyConfirmed===true,title:raw.title===true};
+  return {fields,mode,pricePct,variantFields,recordRules,assetRules,bulkRules,fxRate,automatedCollections:raw.automatedCollections===true,products:selection(raw.products),excludedProducts:selection(Array.isArray(raw.excludedProducts)?raw.excludedProducts:[]),collections:selection(raw.collections),assets:selection(raw.assets),menus:selection(raw.menus),imageMode:raw.imageMode==='append'?'append':'preserve',vendorMap:dict(raw.vendorMap),typeMap:dict(raw.typeMap),collectionMap:dict(raw.collectionMap),locationMap:dict(raw.locationMap),categoryMap:dict(raw.categoryMap),skuPrefix:text(raw.skuPrefix,50),rights:raw.rights===true,currencyConfirmed:raw.currencyConfirmed===true,title:raw.title===true};
 }
 // Record overrides may narrow global field permissions, never widen them.
 export function normalizeRecordRules(raw,fields,variantFields){
@@ -66,6 +67,7 @@ const price=(v,pct,fx=1)=>{if(v==null||v==='')return undefined;const n=Number(v)
 export function createPlan(scan,raw,destination,mappings={}){
   const rules=normalizeRules(raw),warnings=[...scan.warnings],operations=[],conflicts=[];
   if(!rules.rights)throw Error('Confirm authorization to reuse source data');
+  if(['csv','backup'].includes(scan.platform)&&rules.fields.some(f=>['inventory','cost','metafields'].includes(f)))throw Error('File sources cannot import inventory, cost or private metafields');
   if(!rules.currencyConfirmed&&(rules.fields.includes('variants')||rules.fields.includes('cost')))throw Error('Confirm price currency and adjustment');
   if((rules.fields.includes('inventory')||rules.fields.includes('cost')||rules.fields.includes('metafields'))&&!scan.currency)throw Error('Inventory and cost require an authorized source');
   if(rules.fields.includes('cost')&&scan.currency!==destination.currency)throw Error('Cost import requires matching currencies');
@@ -78,10 +80,11 @@ export function createPlan(scan,raw,destination,mappings={}){
   }
   const reserved=new Set(byHandle.keys()),matched=new Set(),eligible=new Set();
   const baseRules=rules;
-  for(const p of scan.products.filter(p=>has(rules.products,p.id)&&!rules.excludedProducts.includes(p.id))){
+  for(const original of scan.products.filter(p=>has(rules.products,p.id)&&!rules.excludedProducts.includes(p.id))){
+    const bulk=bulkProduct(original,baseRules);if(bulk.excluded)continue;const p=bulk.product;
     const override=Object.hasOwn(baseRules.recordRules,p.id)?baseRules.recordRules[p.id]:null;
     if(override?.mode==='exclude')continue;
-    const rules={...baseRules,...(override||{}),mode:override?.mode&&override.mode!=='inherit'?override.mode:baseRules.mode};
+    const rules={...baseRules,...(override||{}),pricePct:bulk.pricePct,mode:override?.mode&&override.mode!=='inherit'?override.mode:baseRules.mode};
     const conflict=(reason,extra={})=>conflicts.push({kind:'product',sourceId:p.id,title:p.title,reason,...extra});
     if(p.incomplete){conflict(p.incompleteReason||'Source data incomplete');continue}
     if(rules.fields.includes('inventory')&&p.inventoryUnsupported){conflict(p.inventoryUnsupported);continue}
@@ -113,7 +116,7 @@ export function createPlan(scan,raw,destination,mappings={}){
     if(f.has('type'))input.productType=text(pick(rules.typeMap,p.productType,p.productType));
     if(f.has('tags'))input.tags=rules.mode==='merge'&&!isNew?[...new Set([...(target.tags||[]),...p.tags])]:p.tags;
     if(f.has('category')){
-      const category=pick(rules.categoryMap,p.category||p.productType,p.category||'');
+      const category=pick(rules.categoryMap,original.category||original.productType,p.category||'');
       if(category){if(!/^gid:\/\/shopify\/TaxonomyCategory\/[a-z0-9-]+$/i.test(category))throw Error('Invalid taxonomy category ID');input.category=category}
     }
     if(f.has('seo')&&p.seo)input.seo={title:text(p.seo.title,70),description:text(p.seo.description,320)};
