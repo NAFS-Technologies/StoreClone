@@ -3,7 +3,7 @@ let me,scanId,previewId,scan,report,selectedAll=true,selected=new Set(),excluded
 const fieldNames={description:'Description',vendor:'Brand / vendor',type:'Product type',tags:'Tags',category:'Shopify taxonomy (when known or mapped)',seo:'SEO (when known)',variants:'Variants, prices, SKU and barcode',images:'Product and collection images',inventory:'Exact stock (authorized source; compare-and-swap on existing)',cost:'Cost (authorized source)',metafields:'Portable metafields (authorized metadata scan)'};
 const variantNames={price:'Price',compareAtPrice:'Compare-at price',sku:'SKU',barcode:'Barcode',shipping:'Shipping, weight, tax and stock policy (when available)'};
 const maps=['vendorMap','typeMap','categoryMap','collectionMap','locationMap'];
-const panels=['source-panel','selection-panel','preview-panel','result-panel','wait-panel','history-panel','schedule-panel'];
+const panels=['source-panel','selection-panel','preview-panel','result-panel','wait-panel','history-panel','schedule-panel','woo-extra-panel','woo-extra-review'];
 function element(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=String(text);if(cls)e.className=cls;return e}
 function show(id,step){for(const p of panels)$(p).hidden=p!==id;for(let i=1;i<=4;i++)$('step'+i).classList.toggle('current',i===step);window.scrollTo({top:0,behavior:'instant'})}
 function notice(text,error=false){$('notice').textContent=text;$('notice').classList.toggle('error',error)}
@@ -23,7 +23,7 @@ async function loadPresets(){presets=(await request('presets')).presets;$('prese
 async function poll(id,step,onDone){
   const current=++runToken;activeJob=id;show('wait-panel',step);
   while(current===runToken){
-    const job=await request('jobs/'+id);$('wait-title').textContent=job.kind==='scan'?'Discovering source catalog':job.kind==='preview'?'Preparing conflict-safe preview':'Submitting approved changes';
+    const job=await request('jobs/'+id);$('wait-title').textContent=job.kind==='woo_history_preview'?'Scanning additional WooCommerce data':job.kind==='woo_history_import'?'Migrating approved historical records':job.kind==='scan'?'Discovering source catalog':job.kind==='preview'?'Preparing conflict-safe preview':'Submitting approved changes';
     $('wait-detail').textContent=job.status+(job.completed!=null?' · '+job.completed+' checkpointed':job.result?.records?' · '+job.result.records.length+' processed':'');
     $('cancel').disabled=!['queued','running'].includes(job.status);
     if(!['queued','running','stopping'].includes(job.status)){activeJob=null;await onDone(job);return}
@@ -72,6 +72,7 @@ async function renderPreview(job){requireComplete(job);previewId=job.id;$('previ
   notice('Destination: '+me.shop+' · Currency: '+job.destinationCurrency+' · '+job.conflicts.length+' conflicts excluded. Review the fields and counts before confirming.');
 }
 function renderResult(job){
+  if(job.kind.startsWith('woo_history_'))return renderWooHistory(job);
   report=job;show('result-panel',4);$('resume-import').hidden=!job.resumable;const records=job.result?.records||[];
   $('result-summary').textContent=job.status+' · '+records.filter(r=>r.status==='verified').length+' verified · '+records.filter(r=>r.status==='submitted').length+' submitted · '+records.filter(r=>r.status==='review_required').length+' require review. Submitted media may still be processing in Shopify.';
   $('content-pack').hidden=!records.some(r=>r.kind==='asset'&&r.fileUrl);
@@ -135,4 +136,45 @@ async function renderSchedules(){
 action('schedules',async()=>{runToken++;await renderSchedules()});
 action('schedule-back',async()=>show('source-panel',1));
 action('create-schedule',async()=>{if(!window.confirm('Schedule repeated source scans and change previews? Each import still requires confirmation.'))return;await request('schedules/create',{previewId,name:$('schedule-name').value,intervalMinutes:Number($('schedule-interval').value),confirm:true});await renderSchedules();notice('Schedule enabled.')});
+let wooHistoryJob;
+function renderWooHistory(job){
+  wooHistoryJob=job;show('woo-extra-review',job.kind==='woo_history_preview'?3:4);
+  $('woo-extra-title').textContent=job.kind==='woo_history_preview'?'Review additional data':'Additional migration results';
+  stats('woo-extra-counts',job.result?.counts||{});
+  $('woo-extra-reasons').replaceChildren(...(job.result?.reasons||[]).map(r=>element('p',r.entity+' · '+r.n+' · '+r.reason,'warning')));
+  $('woo-extra-approve').hidden=job.kind!=='woo_history_preview'||job.status!=='complete';
+  $('woo-extra-notifications').checked=false;
+  $('woo-extra-resume').hidden=!job.resumable;
+  if(job.result?.error)notice(job.result.error,true);
+}
+action('woo-extra-open',async()=>{
+  if(!me)await refreshMe();
+  $('woo-extra-url').value=$('source').value;
+  $('woo-protected-options').hidden=!me.wooHistoryEnabled;$('woo-protected-note').hidden=!!me.wooHistoryEnabled;
+  if(!me.wooHistoryEnabled){$('woo-extra-customers').checked=false;$('woo-extra-orders').checked=false}
+  show('woo-extra-panel',1);
+});
+action('woo-extra-back',async()=>show('source-panel',1));
+action('woo-extra-close',async()=>show('source-panel',1));
+form('woo-extra-form',async()=>{
+  const entities=['customers','orders','coupons'].filter(k=>$('woo-extra-'+k).checked);
+  if(!entities.length)throw Error('Select data to migrate');
+  const scopes=[...new Set(entities.flatMap(k=>k==='orders'?['read_orders','write_orders','read_all_orders','read_customers','write_customers']:k==='customers'?['read_customers','write_customers']:['read_discounts','write_discounts']))];
+  if(!window.shopify?.scopes?.request)throw Error('Shopify optional scope authorization is unavailable');
+  await window.shopify.scopes.request(scopes);
+  const modified=$('woo-extra-modified').value;
+  let response;
+  try{response=await request('woo-history/preview',{entities,url:$('woo-extra-url').value,consumerKey:$('woo-extra-key').value,consumerSecret:$('woo-extra-secret').value,demo:$('woo-extra-demo').checked,rights:$('woo-extra-rights').checked,personalDataConsent:$('woo-extra-consent').checked,modifiedAfter:modified?modified+':00Z':undefined})}
+  finally{$('woo-extra-key').value='';$('woo-extra-secret').value=''}
+  await poll(response.id,3,renderWooHistory);
+});
+action('woo-extra-confirm',async()=>{
+  if(!$('woo-extra-notifications').checked)throw Error('Confirm that external automations are disabled');
+  const response=await request('woo-history/import',{previewId:wooHistoryJob.id,confirm:true,notificationsDisabled:true});
+  await poll(response.id,4,renderWooHistory);
+});
+action('woo-extra-resume',async()=>{
+  if(!window.confirm('Resume remaining approved records? Uncertain writes will not be retried.'))return;
+  const response=await request('resume',{id:wooHistoryJob.id,confirm:true});await poll(response.id,4,renderWooHistory);
+});
 Promise.all([refreshMe(),loadPresets()]).catch(e=>notice(e.message,true));
