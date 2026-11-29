@@ -98,7 +98,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
   // No source identifiers or personal fields are retained in persistent app storage.
   const baseToken=await digest(JSON.stringify([conn.url,entity==='orders_audit'?'orders':entity,r.id]));
   const token=options.modifiedAfter||['product_updates','customer_merge'].includes(entity)?await digest(JSON.stringify([baseToken,r.date_modified_gmt||'',options])):baseToken,tag='scwoo-'+baseToken.slice(0,48);
-  const record={token,position:records.length+1};
+  const record={token,position:records.length+1,revision:await digest(JSON.stringify([r.id,r.date_modified_gmt||'',r.date_created_gmt||'',r.modified_gmt||'']))};
   try{
    if(entity==='customers')record.payload=normalizeCustomer(r,tag);
    else if(entity==='orders')record.payload=await normalizeHistorical(r,tag,shop.currencyCode,read,options);
@@ -230,7 +230,7 @@ async function action(plan,row,query){
  if(entity==='orders'){
   const tag=p.input.tags[0],{orders}=await query('query HistoryOrder($q:String!){orders(first:2,query:$q){nodes{id tags} pageInfo{hasNextPage}}}',{q:'tag:'+quote(tag)});
   const matches=orders.nodes.filter(o=>o.tags.includes(tag));
-  if(matches.length===1&&orders.nodes.length===1&&!orders.pageInfo.hasNextPage){if(plan.options?.modifiedAfter||p.cancellation||p.expectedRefund){const actual=await readOrderAudit(query,tag);if(actual.length!==1||!orderMatches(p,actual[0]))throw Error('Existing order differs from source; reconcile instead of rewriting financial history.');}return null;}
+  if(matches.length===1&&orders.nodes.length===1&&!orders.pageInfo.hasNextPage){if(plan.options?.modifiedAfter||plan.options?.auditExisting||p.cancellation||p.expectedRefund){const actual=await readOrderAudit(query,tag);if(actual.length!==1||!orderMatches(p,actual[0]))throw Error('Existing order differs from source; reconcile instead of rewriting financial history.');}return null;}
   if(orders.nodes.length||orders.pageInfo.hasNextPage)throw Error('Order duplicate lookup ambiguous.');
   const customer=await exactCustomer(query,p.mail),order={...p.input,lineItems:await historicalLines(plan,p.lineItems,query)};
   if(p.sourceCustomerId&&!customer)throw Error('Registered customer not mapped by exact email. Migrate customers first.');
@@ -274,7 +274,7 @@ export async function executeAdditional(plan,{query=adminQuery,confirmed=false,s
  let cursor=null;
  if(resumeKey){
   if(plan.records.length>100||!/^[a-f0-9]{64}$/.test(resumeKey))throw Error('Invalid resumable page.');
-  const signature=await fingerprint(plan.records.map(r=>[r.position,r.token]));
+  const signature=await fingerprint(plan.records.map(r=>[r.position,r.token,r.revision||'']));
   if(lock.cursor?.key===resumeKey){
    if(lock.cursor.fingerprint!==signature||lock.cursor.outcomes.length>plan.records.length)throw Error('Source page changed since checkpoint; do not resume.');
    cursor=lock.cursor;
@@ -289,7 +289,7 @@ export async function executeAdditional(plan,{query=adminQuery,confirmed=false,s
  for(const row of plan.records.slice(results.length)){
   if(stop())break;
   let status='review';
-  if(row.skip||(!['product_updates','customer_merge','collection_merge'].includes(plan.entity)&&!plan.options?.modifiedAfter&&lock.recent.includes(row.token)))status='skipped';
+  if(row.skip||(!['product_updates','customer_merge','collection_merge'].includes(plan.entity)&&!plan.options?.modifiedAfter&&!plan.options?.auditExisting&&lock.recent.includes(row.token)))status='skipped';
   else if(!row.issue){
    // Atomically claim before duplicate lookup or mutation.
    try{lock=await writeLock(query,lock,{entity:plan.entity,token:row.token,started:Date.now()})}
