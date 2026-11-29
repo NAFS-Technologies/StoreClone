@@ -67,3 +67,41 @@ test('hosted import stops on destination changes, and collections wait for previ
   assert.deepEqual(results.map(result => result.status), ['review', 'skipped', 'review']);
   assert.match(results[2].detail, /members were unavailable/);
 });
+
+test('localized storefront handles keep their collection links and generate repeatable destination handles', async () => {
+  const localizedProduct = {...products[0], id: 123, title: 'ব্রণের কম্বো', handle: 'ব্রণের-কম্বো'};
+  const trademarkProduct = {...products[1], id: 124, handle: 'brand®-shampoo'};
+  const localizedCollection = {id: 125, title: 'ত্বকের যত্ন', handle: 'ত্বকের-যত্ন'};
+  const collectionPath = `/collections/${encodeURIComponent(localizedCollection.handle)}`;
+  const fetchLocalized = async url => {
+    const {pathname} = new URL(url);
+    assert.ok(['/products.json', '/collections.json', `${collectionPath}/products.json`].includes(pathname));
+    return {ok: true, json: async () => pathname === '/collections.json'
+      ? {collections: [localizedCollection]}
+      : {products: [localizedProduct, trademarkProduct]}};
+  };
+  const plan = await prepareImport(source, 100, destination, fetchLocalized);
+  assert.equal(plan.products[0].input.title, localizedProduct.title);
+  assert.equal(plan.products[0].input.handle, 'product-storeclone-123');
+  assert.equal(plan.products[1].input.handle, 'brand-shampoo-storeclone-124');
+  assert.equal(plan.collections[0].input.handle, 'collection-storeclone-125');
+  assert.deepEqual(plan.collections[0].handles, plan.products.map(product => product.handle));
+
+  const retry = await prepareImport(`${source}${collectionPath}`, 100, () => ({
+    ...destination(), products: new Map([[plan.products[0].handle, productId]]),
+  }), fetchLocalized);
+  assert.equal(retry.products[0].existingId, productId);
+  assert.deepEqual(retry.collections[0].handles, plan.collections[0].handles);
+});
+
+test('a storefront rate limit retries the affected collection before completing the preview', async () => {
+  let collectionRequests = 0;
+  const plan = await prepareImport(source, 50, destination, async url => {
+    if (new URL(url).pathname === '/collections/holiday/products.json' && ++collectionRequests === 1) {
+      return new Response(null, {status: 429});
+    }
+    return fetchPage(url);
+  });
+  assert.equal(collectionRequests, 2);
+  assert.deepEqual(plan.collections[0].handles, ['shirt', 'boot']);
+});

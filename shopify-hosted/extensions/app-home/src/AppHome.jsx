@@ -72,7 +72,7 @@ function StoreClone() {
       const summary=summarize(activePlan,finished);if(await saveHistory(globalThis.shopify?.storage,summary))setHistory(await readHistory(globalThis.shopify?.storage,summary.destination));
     } catch (failure) {
       setError(failure.message);
-      setPlan(null);
+      setPlan(null);setResults(null);setPaused(false);
     } finally {
       running.current = false;
       setProgress(null);
@@ -115,14 +115,14 @@ function StoreClone() {
       </s-section>
       {busy === 'preview' && <s-banner>{scanProgress||'Reading the source catalog and checking destination handles.'}{platform==='woocommerce'&&<s-button onClick={()=>{stop.current=true}}>Stop scan</s-button>}</s-banner>}
       {error && <s-banner tone="critical">{error}</s-banner>}
-      {plan && (!results||paused) && (
+      {plan && (!results||paused||busy==='import') && (
         <Preview
           plan={selectionPlan(plan,excluded,fields.collections!==false)} allProducts={plan.products} excluded={excluded} setExcluded={setExcluded} busy={busy} progress={progress} paused={paused} onStop={()=>{stop.current=true}}
           permission={permission} setPermission={setPermission}
           currency={currency} setCurrency={setCurrency} onImport={runImport}
         />
       )}
-      {results && <Results results={results} summary={summarize(selectionPlan(plan,excluded,fields.collections!==false),results)} paused={paused} />}
+      {results && plan && <Results results={results} summary={summarize(selectionPlan(plan,excluded,fields.collections!==false),results)} paused={paused} />}
       </>}
     </s-page>
   );
@@ -158,11 +158,11 @@ function Preview({plan, allProducts, excluded, setExcluded, busy, progress, paus
           <s-banner tone="warning" heading={`${plan.warnings.length} scan notices`}>
             <s-stack gap="small">
               {plan.warnings.slice(0, 5).map((warning, index) => <s-text key={index}>{warning}</s-text>)}
-              {plan.warnings.length > 5 && <s-text>Further notices concern omitted source images.</s-text>}
+              {plan.warnings.length > 5 && <s-text>More notices are available in the source scan; review any skipped records.</s-text>}
             </s-stack>
           </s-banner>
         )}
-        {!paused&&<s-section heading="Product selection"><Records rows={allProducts} renderRow={r=><s-checkbox label={r.title} checked={!excluded.has(r.handle)} disabled={!!busy} onChange={e=>{const next=new Set(excluded);if(e.currentTarget.checked)next.delete(r.handle);else next.add(r.handle);setExcluded(next);setPermission(false);setCurrency(false)}}/>}/></s-section>}
+        {!paused&&busy!=='import'&&<s-section heading="Product selection"><Records rows={allProducts} renderRow={r=><s-checkbox label={r.title} checked={!excluded.has(r.handle)} disabled={!!busy} onChange={e=>{const next=new Set(excluded);if(e.currentTarget.checked)next.delete(r.handle);else next.add(r.handle);setExcluded(next);setPermission(false);setCurrency(false)}}/>}/></s-section>}
         <s-select label="Preview records" value={view} onChange={event => setView(event.currentTarget.value)}>
           <s-option value="products">Products</s-option>
           <s-option value="collections">Collections</s-option>

@@ -104,12 +104,13 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
   const categories=await wooPages(read,'products/categories',{onPage:(n,t)=>onPage('Categories',n,t),stop});
   const sampled=selectProducts(raw.map(p=>({...p,product_type:arr(p.categories)[0]?.name||''})),percentage);
   const selected=demo?sampled.slice(0,20):sampled;
+  const handleCounts=new Map();for(const p of selected){const h=safeSlug(p.slug,p.id);handleCounts.set(h,(handleCounts.get(h)||0)+1)}
   const products=[],warnings=[],byCategory=new Map(),brands=new Map(),seen=new Set();
   for(const p of selected){
     if(stop())throw Error('Scan stopped. Reconnect and start a new preview.');
     const handle=safeSlug(p.slug,p.id),row={handle,title:str(p.name)||'Product '+p.id,sourceId:'woo:'+p.id};
     try{
-      if(seen.has(handle))throw Error('Duplicate normalized source handle');
+      if(handleCounts.get(handle)>1||seen.has(handle))throw Error('Duplicate normalized source handle; both records excluded');
       seen.add(handle);
       const existingId=target.products.get(handle);
       if(existingId){products.push({...row,existingId});}
