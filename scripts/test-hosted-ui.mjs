@@ -100,7 +100,7 @@ try{
  await field('Consumer secret','cs_'+'b'.repeat(40));
  await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
  await action('Continue to data selection');
- await page.waitForFunction(()=>document.body.textContent.includes('Data to migrate'));
+ await page.locator('s-section[heading="Data to migrate"]').waitFor({state:'attached'});
  await field('Select all initial migration modules',false);
  await field('Customers and addresses',true);
  await action('Scan selected data');
@@ -112,5 +112,5 @@ try{
  await page.waitForFunction(()=>document.body.textContent.includes('Start a fresh preview'));
  assert.equal(await page.evaluate(()=>window.__writes.filter(w=>w.customer).length),1);
  assert.deepEqual(errors,[]);
- console.log('PASS: hosted compiled Preact route, resource index/detail, filtered selection, confirmation and activity journey (mocked Shopify host).');
+ console.log('PASS: hosted compiled Preact routes, catalog journey and unified WooCommerce customer migration (mocked Shopify host).');
 }finally{await browser.close();await new Promise(r=>server.close(r))}
