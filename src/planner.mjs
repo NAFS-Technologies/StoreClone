@@ -83,7 +83,8 @@ export function createPlan(scan,raw,destination,mappings={}){
     if(override?.mode==='exclude')continue;
     const rules={...baseRules,...(override||{}),mode:override?.mode&&override.mode!=='inherit'?override.mode:baseRules.mode};
     const conflict=(reason,extra={})=>conflicts.push({kind:'product',sourceId:p.id,title:p.title,reason,...extra});
-    if(p.incomplete){conflict('Source data incomplete');continue}
+    if(p.incomplete){conflict(p.incompleteReason||'Source data incomplete');continue}
+    if(rules.fields.includes('inventory')&&p.inventoryUnsupported){conflict(p.inventoryUnsupported);continue}
     const mapped=Object.hasOwn(mappings,p.id)?existingById.get(mappings[p.id]):undefined;
     const candidates=new Set();
     for(const v of p.variants||[])for(const [index,key] of [[bySku,v.sku],[byBarcode,v.barcode]])if(key)for(const id of index.get(key)||[])candidates.add(id);

@@ -4,11 +4,14 @@ import {randomBytes,createHash,createHmac} from 'node:crypto';
 import {openDb,jobs,purgeShop} from './db.mjs';
 import {workerLease,ledger,createSchedule,scheduleNext,assertQuota,retention} from './jobs-durable.mjs';
 import {incrementalPlan} from './sync.mjs';
-import {verifySession,shopDomain,equal,publicUrl} from './security.mjs';
+import {verifySession,shopDomain,equal,publicUrl,seal,unseal} from './security.mjs';
 import {shopify} from './shopify.mjs';
 import {discoverPublic,discoverAdmin} from './discovery.mjs';
 import {createPlan} from './planner.mjs';
 import {assertScan,getDraft,saveDraft,listCatalogs,catalogGroups,groupMembers,catalogDetail,jobProgress} from './workspace.mjs';
+import {wooConnection,discoverWoo,wooDemoRules} from './woocommerce.mjs';
+import {historyOptions,scanWooHistory,importWooHistory,historySummary,historyRetention,purgeWooHistory,assertWooScopes} from './woo-history.mjs';
+import {exportEntities,historyExport} from './woo-export.mjs';
 import {stagedImage} from './media.mjs';
 import {destinationCatalog,executePlan,executeRollback} from './execute.mjs';
 
@@ -36,13 +39,33 @@ function authorize(job){
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function worker(){
   while(true){
-    if(Date.now()-lastMaintenance>30000){scheduleNext(db,store);retention(db);lastMaintenance=Date.now()}
+    if(Date.now()-lastMaintenance>30000){scheduleNext(db,store);retention(db);historyRetention(db);lastMaintenance=Date.now()}
     const job=store.next();
     if(!job||!store.claim(job)){await sleep(1000);continue}
     try{
       authorize(job);
-      if(job.kind==='scan'){
-        const scan=job.data.sourceShop?await discoverAdmin(api,job.data.sourceShop,{metafields:job.data.metafields,media:job.data.media}):await discoverPublic(job.data.url,{media:job.data.media});
+      if(job.kind==='woo_history_preview'){
+        if(job.data.entities.some(k=>['customers','orders','reviews','refund_archive'].includes(k))&&env.ENABLE_WOO_HISTORY!=='true')throw Error('Protected data migration is disabled');
+        const saved=db.prepare('SELECT sealed,expires FROM woo_scan_credentials WHERE job_id=?').get(job.id);
+        db.prepare('DELETE FROM woo_scan_credentials WHERE job_id=?').run(job.id);
+        if(!saved||saved.expires<=Date.now())throw Error('WooCommerce credentials expired; reconnect');
+        const result=await scanWooHistory({db,job,connection:unseal(saved.sealed,encryptionKey),key:encryptionKey,api,authorize:()=>authorize(job)});
+        authorize(job);store.set(job,'complete',result);
+      }else if(job.kind==='woo_history_import'){
+        const preview=store.get(job.shop,job.data.previewId);
+        if(preview?.kind!=='woo_history_preview'||preview.status!=='complete')throw Error('Additional data preview is unavailable');
+        if(preview.data.entities.some(k=>['customers','orders','reviews','refund_archive'].includes(k))&&env.ENABLE_WOO_HISTORY!=='true')throw Error('Protected data migration is disabled');
+        const result=await importWooHistory({db,job,preview,key:encryptionKey,api,authorize:()=>authorize(job)});
+        authorize(job);store.set(job,Object.keys(result.counts).some(k=>k.endsWith(':review_required')||k.endsWith(':expired'))?'review_required':'complete',result);
+      }else if(job.kind==='scan'){
+        let scan;
+        if(job.data.platform==='woocommerce'){
+          const saved=db.prepare('SELECT sealed,expires FROM woo_scan_credentials WHERE job_id=?').get(job.id);
+          db.prepare('DELETE FROM woo_scan_credentials WHERE job_id=?').run(job.id);
+          if(!saved||saved.expires<=Date.now())throw Error('WooCommerce credentials expired; reconnect and scan again');
+          const connection=unseal(saved.sealed,encryptionKey);
+          scan=await discoverWoo(connection,{media:job.data.media,authorize:()=>authorize(job)});
+        }else scan=job.data.sourceShop?await discoverAdmin(api,job.data.sourceShop,{metafields:job.data.metafields,media:job.data.media}):await discoverPublic(job.data.url,{media:job.data.media});
         authorize(job);store.set(job,'complete',scan);
       }else if(job.kind==='preview'||job.kind==='scheduled_preview'){
         const scheduled=job.kind==='scheduled_preview';
@@ -73,7 +96,8 @@ async function worker(){
       const previous=store.get(job.shop,job.id)?.result;
       const partial=job.kind==='import'?steps.load(job).filter(s=>s.record).map(s=>s.record):previous?.records;
       const stopped=store.state(job.shop,job.id)==='stopping';
-      store.set(job,stopped?'cancelled':'failed',{...previous,...(partial?{records:partial}:{}),error:String(e.message).slice(0,500)});
+      if(job.kind==='woo_history_preview')db.prepare('DELETE FROM woo_history_rows WHERE job_id=?').run(job.id);
+      store.set(job,stopped?'cancelled':'failed',{...previous,...(partial?{records:partial}:{}),error:job.kind.startsWith('woo_history_')?'Additional migration stopped or failed. Check permissions and source connectivity, then generate a new preview.':String(e.message).slice(0,500)});
     }
   }
 }
@@ -99,11 +123,11 @@ function summarize(job,url){
     const categories=[...new Map(r.products.map(p=>[p.category||p.productType,{id:p.category||p.productType,name:p.categoryName||p.productType}]).filter(([id])=>id)).values()].sort((a,b)=>String(a.name).localeCompare(String(b.name)));
     // Expose only safe CDN thumbnails, not arbitrary third-party tracking URLs.
     const thumbnail=p=>{try{const u=new URL(p.images[0]?.url);return u.protocol==='https:'&&(u.hostname==='cdn.shopify.com'||u.hostname==='cdn.shopifycdn.net'||u.hostname.endsWith('.myshopify.com')&&u.pathname.startsWith('/cdn/shop/'))?u.href:null}catch{return null}};
-    return {...common,source:r.source,publicOrigin:r.publicOrigin||r.source,currency:r.currency,groups:catalogGroups(r),sourceShop:job.data.sourceShop||null,metadataScanned:job.data.metafields===true,eligibleProducts:r.products.filter(p=>!p.incomplete).length,brands:unique(r.products.map(p=>p.vendor)),productTypes:unique(r.products.map(p=>p.productType)),categories,warnings:r.warnings,counts:{products:r.products.length,variants:r.products.reduce((a,p)=>a+p.variants.length,0),images:r.products.reduce((a,p)=>a+p.images.length,0),collections:r.collections.length,brands:new Set(r.products.map(p=>p.vendor).filter(Boolean)).size,types:new Set(r.products.map(p=>p.productType).filter(Boolean)).size,assets:r.assets.length,menus:(r.menus||[]).length},products:products.slice((page-1)*50,page*50).map(p=>({id:p.id,title:p.title,handle:p.handle,vendor:p.vendor,productType:p.productType,variants:p.variants.length,images:p.images.length,thumbnail:thumbnail(p),incomplete:p.incomplete})),totalFiltered:products.length,page,collections:r.collections.map(c=>({id:c.id,title:c.title,handle:c.handle,members:c.members.length})),assets:r.assets,menus:(r.menus||[]).map(m=>({id:m.id,title:m.title,handle:m.handle,items:m.items})),locations:[...new Map(r.products.flatMap(p=>p.variants.flatMap(v=>(v.inventory||[]).map(l=>[l.location,{id:l.location,name:l.name}])))).values()]};
+    return {...common,source:r.source,publicOrigin:r.publicOrigin||r.source,platform:r.platform||'shopify',currency:r.currency,groups:catalogGroups(r),sourceShop:job.data.sourceShop||null,metadataScanned:job.data.metafields===true||r.platform==='woocommerce',eligibleProducts:r.products.filter(p=>!p.incomplete).length,brands:unique(r.products.map(p=>p.vendor)),productTypes:unique(r.products.map(p=>p.productType)),categories,warnings:r.warnings,counts:{products:r.products.length,variants:r.products.reduce((a,p)=>a+p.variants.length,0),images:r.products.reduce((a,p)=>a+p.images.length,0),collections:r.collections.length,brands:new Set(r.products.map(p=>p.vendor).filter(Boolean)).size,types:new Set(r.products.map(p=>p.productType).filter(Boolean)).size,assets:r.assets.length,menus:(r.menus||[]).length},products:products.slice((page-1)*50,page*50).map(p=>({id:p.id,title:p.title,handle:p.handle,vendor:p.vendor,productType:p.productType,variants:p.variants.length,images:p.images.length,thumbnail:thumbnail(p),incomplete:p.incomplete,incompleteReason:p.incompleteReason,inventoryUnsupported:p.inventoryUnsupported})),totalFiltered:products.length,page,collections:r.collections.map(c=>({id:c.id,title:c.title,handle:c.handle,members:c.members.length})),assets:r.assets,menus:(r.menus||[]).map(m=>({id:m.id,title:m.title,handle:m.handle,items:m.items})),locations:[...new Map(r.products.flatMap(p=>p.variants.flatMap(v=>(v.inventory||[]).map(l=>[l.location,{id:l.location,name:l.name}])))).values()]};
   }
   if(['preview','scheduled_preview'].includes(job.kind)&&job.status==='complete'){
     const r=job.result,page=Math.max(1,Number(url.searchParams.get('page'))||1);
-    return {...common,source:r.source,destinationCurrency:r.destinationCurrency,sourceShop:job.data.sourceShop,scanId:job.data.scanId||null,rules:r.rules,page,totalOperations:r.operations.length,counts:r.operations.reduce((a,o)=>(a[o.kind+':'+o.action]=(a[o.kind+':'+o.action]||0)+1,a),{}),operations:r.operations.slice((page-1)*100,page*100).map(o=>({kind:o.kind,action:o.action,sourceId:o.sourceId,title:o.title,handle:o.handle,targetId:o.targetId,fields:Object.keys(o.input||{}),changes:o.before?{before:o.before.product,after:Object.fromEntries(Object.entries(o.input||{}).filter(([k])=>Object.hasOwn(o.before.product,k))),variants:o.variantUpdates,beforeVariants:o.before.variants,stock:o.quantityUpdates}:null,metafields:o.metafields?.length||0,variantUpdates:o.variantUpdates?.length||0,appendImages:o.appendImages?.length||0,members:o.memberIds?.length||0})),conflicts:r.conflicts,warnings:r.warnings};
+    return {...common,source:r.source,demo:job.data.demo===true,destinationCurrency:r.destinationCurrency,sourceShop:job.data.sourceShop,scanId:job.data.scanId||null,rules:r.rules,page,totalOperations:r.operations.length,counts:r.operations.reduce((a,o)=>(a[o.kind+':'+o.action]=(a[o.kind+':'+o.action]||0)+1,a),{}),operations:r.operations.slice((page-1)*100,page*100).map(o=>({kind:o.kind,action:o.action,sourceId:o.sourceId,title:o.title,handle:o.handle,targetId:o.targetId,fields:Object.keys(o.input||{}),changes:o.before?{before:o.before.product,after:Object.fromEntries(Object.entries(o.input||{}).filter(([k])=>Object.hasOwn(o.before.product,k))),variants:o.variantUpdates,beforeVariants:o.before.variants,stock:o.quantityUpdates}:null,metafields:o.metafields?.length||0,variantUpdates:o.variantUpdates?.length||0,appendImages:o.appendImages?.length||0,members:o.memberIds?.length||0})),conflicts:r.conflicts,warnings:r.warnings};
   }
   if(job.kind==='import'&&['running','stopping','interrupted','cancelled'].includes(job.status)){const completed=steps.count(job),plan=store.get(job.shop,job.data.previewId)?.result,progress=jobProgress(job,plan,steps.load(job));return {...common,completed,progress,result:job.status==='running'||job.status==='stopping'?null:job.result,resumable:['interrupted','cancelled'].includes(job.status)};}
   return {...common,result:job.result};
@@ -120,7 +144,9 @@ const server=createServer(async(req,res)=>{
       if(data.shop_domain&&shopDomain(data.shop_domain)!==shop)return send(res,400,{error:'Shop mismatch'});
       const topic=req.headers['x-shopify-topic'];
       if(topic==='app/uninstalled'||topic==='shop/redact')purgeShop(db,shop);
-      // No customer records are stored or accessed by this app.
+      if(topic==='customers/redact')purgeWooHistory(db,shop);
+      // Customer/order payloads are encrypted temporary snapshots, not exposed in job responses.
+      // Data-request fulfillment requires a separate merchant privacy workflow before protected-data release.
       return send(res,200,{ok:true});
     }
     if(['/', '/imports', '/history', '/schedules', '/settings', '/catalogs', '/media', '/connections', '/operations'].includes(url.pathname)&&method==='GET'){
@@ -137,7 +163,7 @@ const server=createServer(async(req,res)=>{
       const sources=db.prepare('SELECT source FROM links WHERE destination=? ORDER BY source').all(shop).map(r=>r.source);
       const locations=await api.gql(shop,'query Locations{locations(first:100){nodes{id name}} shop{currencyCode}}');
       const destinations=db.prepare('SELECT destination FROM links WHERE source=? ORDER BY destination').all(shop).map(r=>r.destination);
-      return send(res,200,{shop,sources,destinations,appKey:key,currency:locations.shop.currencyCode,locations:locations.locations.nodes});
+      return send(res,200,{shop,sources,destinations,appKey:key,currency:locations.shop.currencyCode,locations:locations.locations.nodes,wooHistoryEnabled:env.ENABLE_WOO_HISTORY==='true'});
     }
     if(url.pathname==='/api/schedules'&&method==='GET')return send(res,200,{schedules:db.prepare('SELECT id,name,source,interval_minutes,enabled,next_at,last_job FROM schedules WHERE shop=? ORDER BY name').all(shop)});
     if(url.pathname==='/api/jobs'&&method==='GET')return send(res,200,{jobs:store.list(shop)});
@@ -150,6 +176,7 @@ const server=createServer(async(req,res)=>{
     if(jobMatch&&method==='GET'){
       const job=store.get(shop,jobMatch[1]);if(!job)return send(res,404,{error:'Job not found'});
       if(job.data.sourceShop&&!linked(shop,job.data.sourceShop))return send(res,403,{error:'Source authorization revoked'});
+      if(job.kind.startsWith('woo_history_')){const id=job.kind==='woo_history_import'?job.data.previewId:job.id;return send(res,200,{id:job.id,kind:job.kind,status:job.status,updated:job.updated,entities:(job.kind==='woo_history_preview'?job:store.get(shop,id))?.data.entities||[],result:{...historySummary(db,id),...(job.result?.error?{error:job.result.error}:{})},resumable:job.kind==='woo_history_import'&&['cancelled','interrupted'].includes(job.status)})}
       return send(res,200,summarize(job,url));
     }
     if(method!=='POST')return send(res,404,{error:'Not found'});
@@ -190,8 +217,44 @@ const server=createServer(async(req,res)=>{
       db.prepare('INSERT INTO presets VALUES(?,?,?) ON CONFLICT(shop,name) DO UPDATE SET data=excluded.data').run(shop,name,JSON.stringify(rules));
       return send(res,200,{ok:true});
     }
+    if(url.pathname==='/api/woo-history/preview'){
+      const options=historyOptions(data,{protectedEnabled:env.ENABLE_WOO_HISTORY==='true'});
+      const connection=wooConnection(data);
+      await assertWooScopes(api,shop,options.entities);
+      assertQuota(db,shop);
+      db.exec('BEGIN IMMEDIATE');
+      let id;
+      try{id=store.create(shop,'woo_history_preview',{...options,url:connection.url});db.prepare('INSERT INTO woo_scan_credentials VALUES(?,?,?)').run(id,seal(connection,encryptionKey),Date.now()+3600000);db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}
+      return send(res,202,{id});
+    }
+    if(url.pathname==='/api/woo-history/export'){
+      if(env.ENABLE_WOO_HISTORY!=='true'||data.confirm!==true)throw Error('Explicit export authorization required');
+      const preview=store.get(shop,data.previewId),after=Number(data.after??-1);
+      if(preview?.kind!=='woo_history_preview'||Date.now()-preview.updated>3600000||!Number.isSafeInteger(after)||after< -1)throw Error('Generate a fresh export preview');
+      return send(res,200,historyExport(db,preview,data.entity,after,encryptionKey));
+    }
+    if(url.pathname==='/api/woo-history/import'){
+      if(data.confirm!==true||data.notificationsDisabled!==true)throw Error('Confirm historical import and disable fulfillment/marketing automations before proceeding');
+      const preview=store.get(shop,data.previewId);
+      if(preview?.kind!=='woo_history_preview'||preview.status!=='complete'||Date.now()-preview.updated>3600000)throw Error('Generate a fresh additional data preview');
+      if(preview.data.entities.some(k=>exportEntities.includes(k)))throw Error('Selected records are export-only');
+      if(preview.data.entities.some(k=>['customers','orders','reviews','refund_archive'].includes(k))&&env.ENABLE_WOO_HISTORY!=='true')throw Error('Protected data migration is disabled');
+      await assertWooScopes(api,shop,preview.data.entities);
+      assertQuota(db,shop);
+      const previous=db.prepare("SELECT id FROM jobs WHERE shop=? AND kind='woo_history_import' AND json_extract(data,'$.previewId')=?").get(shop,preview.id);
+      if(previous)return send(res,202,{id:previous.id});
+      return send(res,202,{id:store.create(shop,'woo_history_import',{previewId:preview.id})});
+    }
     if(url.pathname==='/api/scan'){
       let input;
+      if(data.platform==='woocommerce'){
+        const connection=wooConnection(data);
+        assertQuota(db,shop);
+        db.exec('BEGIN IMMEDIATE');
+        let id;
+        try{id=store.create(shop,'scan',{platform:'woocommerce',url:connection.url,media:data.media===true});db.prepare('INSERT INTO woo_scan_credentials VALUES(?,?,?)').run(id,seal(connection,encryptionKey),Date.now()+3600000);db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}
+        return send(res,202,{id});
+      }
       if(data.sourceShop){const sourceShop=shopDomain(data.sourceShop);if(!linked(shop,sourceShop))throw Error('Source shop has not authorized this destination');input={sourceShop,metafields:data.metafields===true,media:data.media===true}}
       else input={url:publicUrl(String(data.url||'')).href,media:data.media===true};
       assertQuota(db,shop);
@@ -201,9 +264,13 @@ const server=createServer(async(req,res)=>{
       assertQuota(db,shop);
       const scan=store.get(shop,data.scanId);
       if(scan?.kind!=='scan'||scan.status!=='complete')throw Error('Complete a scan first');
-      if(data.rules?.fields?.includes('metafields')&&!scan.data.metafields)throw Error('Rescan an authorized source with portable metafields enabled');
+      if(data.rules?.fields?.includes('metafields')&&!scan.data.metafields&&scan.result.platform!=='woocommerce')throw Error('Rescan an authorized source with portable metafields enabled');
       if(scan.data.sourceShop&&!linked(shop,scan.data.sourceShop))throw Error('Source authorization revoked');
-      return send(res,202,{id:store.create(shop,'preview',{scanId:scan.id,sourceShop:scan.data.sourceShop,rules:data.rules})});
+      const woo=scan.result.platform==='woocommerce';
+      // WooCommerce metadata is limited to allowlisted fields in the source adapter.
+      const demo=woo&&data.demo===true;
+      const rules=demo?wooDemoRules(scan.result,data.rules||{}):data.rules;
+      return send(res,202,{id:store.create(shop,'preview',{scanId:scan.id,sourceShop:scan.data.sourceShop,rules,demo})});
     }
     if(url.pathname==='/api/import'){
       assertQuota(db,shop);
@@ -230,6 +297,7 @@ const server=createServer(async(req,res)=>{
       if(data.confirm!==true)throw Error('Confirm continuation without retrying uncertain records');
       assertQuota(db,shop);const job=store.get(shop,data.id);
       if(job?.data.sourceShop&&!linked(shop,job.data.sourceShop))throw Error('Source authorization revoked');
+      if(job?.kind==='woo_history_import'){const preview=store.get(shop,job.data.previewId);if(preview?.data.entities.some(k=>['customers','orders','reviews','refund_archive'].includes(k))&&env.ENABLE_WOO_HISTORY!=='true')throw Error('Protected data migration is disabled')}
       if(!job||!store.resume(shop,job.id))throw Error('Only stopped or interrupted imports can be continued');
       return send(res,202,{id:job.id});
     }
@@ -250,7 +318,7 @@ const server=createServer(async(req,res)=>{
       if(!row||!linked(shop,row.source))throw Error('Enable an authorized schedule first');
       db.prepare('UPDATE schedules SET next_at=? WHERE id=? AND shop=?').run(Date.now(),data.id,shop);scheduleNext(db,store);return send(res,200,{ok:true});
     }
-    if(url.pathname==='/api/cancel')return send(res,200,{cancelled:store.cancel(shop,data.id)});
+    if(url.pathname==='/api/cancel'){const cancelled=store.cancel(shop,data.id);if(cancelled)db.prepare('DELETE FROM woo_scan_credentials WHERE job_id=? AND job_id IN (SELECT id FROM jobs WHERE shop=?)').run(data.id,shop);return send(res,200,{cancelled});}
     return send(res,404,{error:'Not found'});
   }catch(e){return send(res,400,{error:String(e.message).slice(0,500)})}
 });

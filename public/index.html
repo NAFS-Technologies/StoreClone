@@ -30,7 +30,7 @@
     <s-button slot="secondary-actions" data-route="/settings">Settings</s-button>
     <s-section heading="Get started">
       <s-stack gap="base">
-        <s-paragraph>Move a catalog from another Shopify store into <s-text type="strong" id="home-shop"></s-text>. Choose exactly which products, collections, inventory and storefront content to import.</s-paragraph>
+        <s-paragraph>Move a catalog from another Shopify or WooCommerce store into <s-text type="strong" id="home-shop"></s-text>. Choose exactly which products, collections, inventory and storefront content to import.</s-paragraph>
         <s-box borderWidth="small" borderRadius="base" padding="base">
           <s-stack direction="inline" gap="base" alignItems="center">
             <s-icon type="product" size="large"></s-icon>
@@ -69,10 +69,10 @@
     <s-section>
       <s-text color="subdued">Step 1 of 4 · Source</s-text>
       <s-heading>Choose a source store</s-heading>
-      <s-paragraph>Enter a public Shopify store, product or collection URL, or select an authorized source.</s-paragraph>
+      <s-paragraph>Choose a public Shopify storefront, connected Shopify store or authorized WooCommerce store.</s-paragraph>
       <s-select id="source-mode" label="Source type" value="public">
         <s-option value="public">Public storefront URL</s-option>
-        <s-option value="connected">Connected Shopify store</s-option>
+        <s-option value="connected">Connected Shopify store</s-option><s-option value="woocommerce">WooCommerce (REST API)</s-option>
       </s-select>
       <s-box id="public-source"><s-url-field id="source" label="Shopify store URL" placeholder="https://example.com" details="A storefront, product or collection URL"></s-url-field></s-box>
       <s-stack id="connected-source" gap="small" hidden>
@@ -80,6 +80,7 @@
         <s-text id="no-connected" color="subdued" hidden>No authorized source stores yet.</s-text>
         <s-link href="/settings" data-route="/settings">Manage connected stores</s-link>
       </s-stack>
+      <s-stack id="woo-source" gap="base" hidden><s-url-field id="woo-url" label="WooCommerce store URL" placeholder="https://yourstore.com"></s-url-field><s-text-field id="woo-key" label="Consumer key" type="password" autocomplete="off"></s-text-field><s-text-field id="woo-secret" label="Consumer secret" type="password" autocomplete="off"></s-text-field><s-banner tone="info">Generate a read-only key in WooCommerce → Settings → Advanced → REST API. Credentials are encrypted while queued and removed before scanning.</s-banner><s-button id="woo-extra-open">Migrate additional data</s-button></s-stack>
       <s-banner id="source-limits" tone="info"><s-paragraph>Public storefronts do not expose exact stock quantities, costs, private metafields or unpublished products.</s-paragraph></s-banner>
     </s-section>
     <s-section heading="Additional data">
@@ -95,6 +96,44 @@
     <s-stack direction="inline" justifyContent="end"><s-button variant="primary" id="scan-submit-bottom">Scan source</s-button></s-stack>
   </s-page>
 
+  <s-page id="woo-extra-panel" heading="Additional WooCommerce data" hidden>
+    <s-link slot="breadcrumb-actions" href="/imports" data-route="/imports">New import</s-link>
+    <s-button id="woo-extra-preview" slot="primary-action" variant="primary">Build preview</s-button>
+    <s-section heading="Source connection">
+      <s-url-field id="woo-extra-url" label="WooCommerce store URL"></s-url-field>
+      <s-text-field id="woo-extra-key" type="password" label="Read-only consumer key" autocomplete="off"></s-text-field>
+      <s-text-field id="woo-extra-secret" type="password" label="Consumer secret" autocomplete="off"></s-text-field>
+    </s-section>
+    <s-section heading="Choose data">
+      <s-banner id="woo-protected-note" tone="warning" hidden>Customer, order, review and refund exports require protected-data approval and explicit server configuration.</s-banner>
+      <s-stack id="woo-protected-options" gap="small">
+        <s-checkbox id="woo-extra-customers" label="Customers and addresses"></s-checkbox>
+        <s-checkbox id="woo-extra-orders" label="Historical orders" details="Supported financial states only. No stock decrement, receipts or live payment actions."></s-checkbox>
+        <s-checkbox id="woo-extra-reviews" label="Review export (Judge.me CSV)"></s-checkbox>
+        <s-checkbox id="woo-extra-refund-archive" label="Refund reconciliation export"></s-checkbox>
+        <s-checkbox id="woo-extra-consent" label="I am authorized to migrate protected customer data."></s-checkbox>
+      </s-stack>
+      <s-divider></s-divider>
+      <s-checkbox id="woo-extra-coupons" label="Supported coupons" details="Scheduled inactive; review before activation."></s-checkbox>
+      <s-checkbox id="woo-extra-pages" label="Public WordPress pages"></s-checkbox>
+      <s-checkbox id="woo-extra-posts" label="Public WordPress blog posts"></s-checkbox>
+      <s-text-field id="woo-extra-blog" label="Destination Shopify blog handle" placeholder="news" details="Required for blog posts."></s-text-field>
+      <s-checkbox id="woo-extra-redirects" label="Product permalink redirects" details="Requires mapped active destination products."></s-checkbox>
+      <s-text-field id="woo-extra-modified" label="Changes after (UTC, orders only)" placeholder="2026-11-01T00:00:00Z" details="Leave blank for a full scan. Use an ISO 8601 UTC timestamp."></s-text-field>
+    </s-section>
+    <s-section heading="Migration settings"><s-checkbox id="woo-extra-demo" label="Demo: up to 20 records per entity" checked></s-checkbox><s-checkbox id="woo-extra-rights" label="I have permission to migrate this source."></s-checkbox><s-banner tone="info">Run after catalog import. Run reviews and refund exports separately from Shopify writes. Existing records are preserved; unsupported financial states are excluded.</s-banner></s-section>
+    <s-banner id="woo-extra-error" hidden></s-banner>
+    <s-stack direction="inline" justifyContent="end"><s-button id="woo-extra-preview-bottom" variant="primary">Build preview</s-button></s-stack>
+  </s-page>
+  <s-page id="woo-extra-review" heading="Additional migration" hidden>
+    <s-link slot="breadcrumb-actions" href="/imports" data-route="/imports">New import</s-link>
+    <s-section><s-heading id="woo-extra-title">Review additional data</s-heading><div id="woo-extra-counts" class="metric-grid"></div></s-section>
+    <s-section heading="Reconciliation notes"><div id="woo-extra-reasons"></div></s-section>
+    <s-section id="woo-extra-approve" heading="Confirm migration" hidden><s-banner tone="warning">Disable Shopify Flow, external order notifications, marketing and fulfillment automations before importing historical records.</s-banner><s-checkbox id="woo-extra-notifications" label="I disabled external automations and approve creating the reviewed records."></s-checkbox><s-button id="woo-extra-confirm" variant="primary">Confirm migration</s-button></s-section>
+    <s-section id="woo-export-actions" heading="Export files" hidden><s-paragraph>Download batches of up to 500 rows. Review the CSV before using a destination app. No Shopify records are created by exports.</s-paragraph><s-stack id="woo-export-buttons"></s-stack></s-section>
+    <s-button id="woo-extra-resume" hidden>Resume remaining records</s-button>
+    <s-banner id="woo-extra-result-error" hidden></s-banner>
+  </s-page>
   <s-page id="selection-panel" heading="Source catalog" inlineSize="large" hidden>
     <s-link slot="breadcrumb-actions" href="/catalogs" id="selection-back">Source catalogs</s-link>
     <s-button id="save-draft-selection" slot="secondary-actions">Save draft</s-button>
@@ -110,7 +149,7 @@
       <s-box padding="base">
           <s-stack gap="small">
             <s-search-field id="search" label="Search products" placeholder="Search by title, handle, brand or product type"></s-search-field>
-            <div class="form-grid two"><s-select id="vendor-filter" label="Brand / vendor"><s-option value="">All brands</s-option></s-select><s-select id="type-filter" label="Product type"><s-option value="">All types</s-option></s-select></div>
+            <div class="form-grid two"><s-select id="vendor-filter" label="Brand / vendor"><s-option value="__storeclone_all__">All brands</s-option></s-select><s-select id="type-filter" label="Product type"><s-option value="__storeclone_all__">All types</s-option></s-select></div>
             <s-stack direction="inline" alignItems="center" justifyContent="space-between">
               <s-text id="selection-count" type="strong"></s-text>
               <s-stack direction="inline" gap="small"><s-button id="select-all">Select all products</s-button><s-button id="select-page">Select page</s-button><s-button id="clear">Clear selection</s-button></s-stack>
@@ -139,6 +178,7 @@
       <s-select id="mode" label="When a matching product already exists" value="skip">
         <s-option value="skip">Skip existing products</s-option><s-option value="merge">Update selected fields and merge tags</s-option><s-option value="overwrite">Replace selected fields and tags</s-option><s-option value="duplicate">Create separate draft copies</s-option>
       </s-select>
+      <s-checkbox id="woo-demo" label="Demo migration: up to 20 products" details="Skip existing products and omit collections and standalone media." hidden></s-checkbox>
       <s-banner tone="warning" id="overwrite-warning" hidden>Selected scalar fields and tags on existing products can be replaced. Review the changes before importing.</s-banner>
       <s-checkbox id="title-field" label="Update existing product titles"></s-checkbox>
       <s-select id="image-mode" label="Existing product images" value="preserve"><s-option value="preserve">Keep existing images</s-option><s-option value="append">Append source images</s-option></s-select>
@@ -220,7 +260,7 @@
       <s-stack direction="inline" gap="small"><s-button id="resume-import" hidden>Continue interrupted import</s-button><s-button id="content-pack" hidden>Download storefront content</s-button><s-button id="theme-editor" hidden>Open theme editor</s-button><s-button id="rollback" tone="critical" hidden>Rollback selected changes</s-button></s-stack>
     </s-section>
     <s-stack direction="inline" justifyContent="end"><s-button id="result-history" data-route="/history">View import history</s-button></s-stack><s-section heading="Import records" padding="none">
-      <s-box padding="base"><div class="form-grid two"><s-search-field id="result-search" label="Search records" placeholder="Search by record name or ID"></s-search-field><s-select id="result-filter" label="Status"><s-option value="">All statuses</s-option><s-option value="verified">Verified</s-option><s-option value="submitted">Submitted</s-option><s-option value="review_required">Needs review</s-option><s-option value="skipped">Skipped</s-option></s-select></div></s-box>
+      <s-box padding="base"><div class="form-grid two"><s-search-field id="result-search" label="Search records" placeholder="Search by record name or ID"></s-search-field><s-select id="result-filter" label="Status"><s-option value="all">All statuses</s-option><s-option value="verified">Verified</s-option><s-option value="submitted">Submitted</s-option><s-option value="review_required">Needs review</s-option><s-option value="skipped">Skipped</s-option></s-select></div></s-box>
       <s-table id="result-table" paginate>
         <s-table-header-row><s-table-header listSlot="primary">Record</s-table-header><s-table-header listSlot="inline">Status</s-table-header><s-table-header listSlot="secondary">Type</s-table-header><s-table-header>Details</s-table-header></s-table-header-row><s-table-body id="results"></s-table-body>
       </s-table>
@@ -232,7 +272,7 @@
     <s-button slot="primary-action" variant="primary" data-route="/imports">New import</s-button>
     <s-button slot="secondary-actions" id="refresh-history">Refresh</s-button>
     <s-section padding="none" heading="Recent jobs">
-      <s-box padding="base"><div class="form-grid two"><s-search-field id="history-search" label="Search jobs" placeholder="Search by job ID or type"></s-search-field><s-select id="history-filter" label="Status"><s-option value="">All statuses</s-option><s-option value="queued">Queued</s-option><s-option value="running">Running</s-option><s-option value="complete">Complete</s-option><s-option value="review_required">Needs review</s-option><s-option value="failed">Failed</s-option><s-option value="interrupted">Interrupted</s-option><s-option value="cancelled">Cancelled</s-option><s-option value="stopping">Stopping</s-option></s-select></div></s-box>
+      <s-box padding="base"><div class="form-grid two"><s-search-field id="history-search" label="Search jobs" placeholder="Search by job ID or type"></s-search-field><s-select id="history-filter" label="Status"><s-option value="all">All statuses</s-option><s-option value="queued">Queued</s-option><s-option value="running">Running</s-option><s-option value="complete">Complete</s-option><s-option value="review_required">Needs review</s-option><s-option value="failed">Failed</s-option><s-option value="interrupted">Interrupted</s-option><s-option value="cancelled">Cancelled</s-option><s-option value="stopping">Stopping</s-option></s-select></div></s-box>
       <s-table id="history-table" paginate>
         <s-table-header-row><s-table-header listSlot="primary">Job</s-table-header><s-table-header listSlot="inline">Status</s-table-header><s-table-header listSlot="secondary">Updated</s-table-header><s-table-header>Actions</s-table-header></s-table-header-row><s-table-body id="history-rows"></s-table-body>
       </s-table>

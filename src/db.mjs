@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {installDurability} from './jobs-durable.mjs';
+import {initWooHistory} from './woo-history.mjs';
 import {installWorkspace} from './workspace.mjs';
 
 export function openDb(path) {
@@ -18,6 +19,8 @@ export function openDb(path) {
     CREATE TABLE IF NOT EXISTS presets(shop TEXT NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(shop,name));
     CREATE TABLE IF NOT EXISTS media_cache(shop TEXT NOT NULL, hash TEXT NOT NULL, dest_id TEXT NOT NULL, PRIMARY KEY(shop,hash));`);
   installDurability(db);installWorkspace(db);
+  db.exec('CREATE TABLE IF NOT EXISTS woo_scan_credentials(job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, sealed TEXT NOT NULL, expires INTEGER NOT NULL)');
+  initWooHistory(db);
   return db;
 }
 export function jobs(db){
@@ -31,7 +34,7 @@ export function jobs(db){
     recover(){db.prepare("UPDATE jobs SET status='interrupted',updated=? WHERE status IN ('running','stopping')").run(Date.now())},
     claim(job){return db.prepare("UPDATE jobs SET status='running',updated=? WHERE id=? AND status='queued'").run(Date.now(),job.id).changes===1},
     cancel(shop,id){return db.prepare("UPDATE jobs SET status=CASE WHEN status='queued' THEN 'cancelled' ELSE 'stopping' END,updated=? WHERE shop=? AND id=? AND status IN ('queued','running')").run(Date.now(),shop,id).changes===1},
-    resume(shop,id){return db.prepare("UPDATE jobs SET status='queued',updated=? WHERE shop=? AND id=? AND kind='import' AND status IN ('interrupted','cancelled')").run(Date.now(),shop,id).changes===1},
+    resume(shop,id){return db.prepare("UPDATE jobs SET status='queued',updated=? WHERE shop=? AND id=? AND kind IN ('import','woo_history_import') AND status IN ('interrupted','cancelled')").run(Date.now(),shop,id).changes===1},
     state(shop,id){return db.prepare('SELECT status FROM jobs WHERE shop=? AND id=?').get(shop,id)?.status},
   }
 }
@@ -40,7 +43,7 @@ export function purgeShop(db,shop){
   try{
     for(const [table,where,args] of [
       ['schedules','shop=? OR source=?',[shop,shop]],['shops','shop=?',[shop]],['links','destination=? OR source=?',[shop,shop]],['codes','destination=? OR source=?',[shop,shop]],
-      ['jobs','shop=? OR json_extract(data,\'$.sourceShop\')=?',[shop,shop]],['mappings','shop=? OR source=?',[shop,shop]],['presets','shop=?',[shop]],['media_cache','shop=?',[shop]]
+      ['jobs','shop=? OR json_extract(data,\'$.sourceShop\')=?',[shop,shop]],['mappings','shop=? OR source=?',[shop,shop]],['presets','shop=?',[shop]],['media_cache','shop=?',[shop]],['woo_history_claims','shop=?',[shop]]
     ])db.prepare('DELETE FROM '+table+' WHERE '+where).run(...args);
     db.exec('COMMIT');
   }catch(e){db.exec('ROLLBACK');throw e;}

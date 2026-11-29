@@ -1,11 +1,11 @@
 /* Shopify Polaris 2 web components; no custom widget library. */
 const $=id=>document.getElementById(id);
-const panels=['loading-panel','error-panel','home-panel','source-panel','selection-panel','config-panel','preview-panel','wait-panel','result-panel','history-panel','schedule-panel','settings-panel','catalogs-panel','media-panel','resource-panel'];
+const panels=['loading-panel','error-panel','home-panel','source-panel','selection-panel','config-panel','preview-panel','wait-panel','result-panel','history-panel','schedule-panel','settings-panel','catalogs-panel','media-panel','resource-panel','woo-extra-panel','woo-extra-review'];
 const routes={'/':'home-panel','/imports':'source-panel','/history':'history-panel','/schedules':'schedule-panel','/settings':'settings-panel','/catalogs':'catalogs-panel','/media':'media-panel','/connections':'settings-panel','/operations':'wait-panel'};
 const activeStatuses=new Set(['queued','running','stopping']);
 const statusLabels={queued:'Queued',running:'In progress',stopping:'Stopping',complete:'Complete',review_required:'Needs review',failed:'Failed',interrupted:'Interrupted',cancelled:'Cancelled',verified:'Verified',submitted:'Submitted',skipped:'Skipped',enabled:'Enabled',paused:'Paused',create:'Create',update:'Update',skip:'Skip',merge:'Merge'};
 const tones={complete:'success',verified:'success',enabled:'success',submitted:'info',running:'info',queued:'info',review_required:'warning',failed:'critical',interrupted:'warning',stopping:'warning',create:'success',update:'info',merge:'info'};
-const kindLabels={scan:'Source scan',preview:'Import preview',scheduled_preview:'Scheduled preview',import:'Catalog import',rollback:'Rollback',product:'Product',collection:'Collection',asset:'Storefront image',menu:'Navigation menu'};
+const kindLabels={scan:'Source scan',preview:'Import preview',scheduled_preview:'Scheduled preview',import:'Catalog import',rollback:'Rollback',woo_history_preview:'WooCommerce additional preview',woo_history_import:'WooCommerce additional migration',product:'Product',collection:'Collection',asset:'Storefront image',menu:'Navigation menu'};
 const fieldNames={description:'Description',vendor:'Brand / vendor',type:'Product type',tags:'Tags',category:'Shopify category',seo:'SEO title and description',variants:'Variants',images:'Images',inventory:'Exact inventory quantities',cost:'Cost per item',metafields:'Portable metafields'};
 const variantNames={price:'Price',compareAtPrice:'Compare-at price',sku:'SKU',barcode:'Barcode',shipping:'Shipping, weight, tax and stock policy'};
 const mappingNames={vendorMap:'Brands / vendors',typeMap:'Product types',categoryMap:'Shopify categories',collectionMap:'Collections',locationMap:'Inventory locations'};
@@ -45,7 +45,7 @@ function options(id,rows,value=''){
   e.replaceChildren(...rows.map(([label,value])=>option(label,value)));
   e.value=String(value??'');
 }
-function value(id){return String($(id).value??'')}
+function value(id){const v=String($(id).value??'');if(['vendor-filter','type-filter'].includes(id)&&v==='__storeclone_all__')return '';if(['result-filter','history-filter'].includes(id)&&v==='all')return '';return v}
 function checked(id){return !!$(id).checked}
 function text(id,s){$(id).textContent=String(s??'')}
 function visible(id,on){$(id).hidden=!on}
@@ -186,8 +186,9 @@ async function route(path){
   show('source-panel');sourceMode();
 }
 function sourceMode(){
-  const connected=value('source-mode')==='connected';
-  visible('public-source',!connected);visible('connected-source',connected);visible('source-limits',!connected);
+  const connected=value('source-mode')==='connected',woo=value('source-mode')==='woocommerce';
+  visible('public-source',!connected&&!woo);visible('connected-source',connected);visible('source-limits',!connected&&!woo);visible('woo-source',woo);
+  if(!woo){$('woo-key').value='';$('woo-secret').value=''}
   $('scan-metafields').disabled=!connected;if(!connected)$('scan-metafields').checked=false;
 }
 function openModal(id){$(id).showOverlay()}
@@ -198,14 +199,14 @@ function confirm(title,message,label,handler,critical=false){
 }
 async function scanSource(){
   if(scanBusy)return;
-  banner('source-notice');const connected=value('source-mode')==='connected';
-  const url=value('source').trim(),sourceShop=value('source-shop');
+  banner('source-notice');const connected=value('source-mode')==='connected',woo=value('source-mode')==='woocommerce';
+  const url=value(woo?'woo-url':'source').trim(),sourceShop=value('source-shop');
   if(connected&&!sourceShop){banner('source-notice','Select an authorized source store.','critical');return}
-  if(!connected){try{const u=new URL(url);if(u.protocol!=='https:')throw Error('HTTPS required')}catch{banner('source-notice','Enter a valid HTTPS Shopify storefront URL.','critical');return}}
+  if(!connected){try{const u=new URL(url);if(u.protocol!=='https:')throw Error('HTTPS required')}catch{banner('source-notice','Enter a valid HTTPS source store URL.','critical');return}}
   scanBusy=true;try{
-    const data=await request('scan',{url,sourceShop:connected?sourceShop:undefined,media:checked('media'),metafields:connected&&checked('scan-metafields')});
+    const data=await request('scan',woo?{platform:'woocommerce',url,consumerKey:value('woo-key'),consumerSecret:value('woo-secret'),media:checked('media')}:{url,sourceShop:connected?sourceShop:undefined,media:checked('media'),metafields:connected&&checked('scan-metafields')});
     scanId=data.id;await poll(data.id);
-  }finally{scanBusy=false}
+  }finally{scanBusy=false;if(woo){$('woo-key').value='';$('woo-secret').value=''}}
 }
 async function poll(id){
   setRoute('/operations?job='+encodeURIComponent(id));const current=++runToken;activeJob=id;show('wait-panel');visible('progress-box',false);
@@ -214,23 +215,24 @@ async function poll(id){
     try{job=await request('jobs/'+id)}catch(e){if(current===runToken){activeJob=null;await go('/history');throw e}return}
     if(current!==runToken)return;
     if(!activeStatuses.has(job.status)){activeJob=null;await displayJob(job);return}
-    text('wait-title',job.kind==='scan'?'Scanning the source catalog':job.kind.includes('preview')?'Preparing your import preview':job.kind==='rollback'?'Restoring selected changes':'Importing selected records');
+    text('wait-title',job.kind==='woo_history_preview'?'Scanning WooCommerce additional data':job.kind==='woo_history_import'?'Migrating historical records':job.kind==='scan'?'Scanning the source catalog':job.kind.includes('preview')?'Preparing your import preview':job.kind==='rollback'?'Restoring selected changes':'Importing selected records');
     setBadge('wait-status',job.status);
-    text('wait-detail',job.completed!=null?amount(job.completed)+' records checkpointed.':'The job is '+(statusLabels[job.status]||job.status).toLowerCase()+'.');
+    text('wait-detail',job.kind.startsWith('woo_history_')?amount(Object.values(job.result?.counts||{}).reduce((a,b)=>a+b,0))+' records tracked.':job.completed!=null?amount(job.completed)+' records checkpointed.':'The job is '+(statusLabels[job.status]||job.status).toLowerCase()+'.');
     $('cancel').disabled=!['queued','running'].includes(job.status);renderJobProgress(job.progress);
     await new Promise(r=>setTimeout(r,1500));
   }
 }
 async function openJob(id){if(await allowLeave())await poll(id)}
 async function displayJob(job){
+  if(job.kind.startsWith('woo_history_')){renderWooHistory(job);return}
   if(job.status==='complete'&&job.kind==='scan'){await startSelection(job);return}
   if(job.status==='complete'&&job.kind.includes('preview')){renderPreview(job);return}
   if(job.kind==='import'||job.kind==='rollback'||job.status!=='complete'){renderResult(job);return}
 }
 function filterOptions(data){
   const v=value('vendor-filter'),t=value('type-filter');
-  options('vendor-filter',[['All brands',''],...(data.brands||[]).map(x=>[x,x])],v);
-  options('type-filter',[['All types',''],...(data.productTypes||[]).map(x=>[x,x])],t);
+  options('vendor-filter',[['All brands','__storeclone_all__'],...(data.brands||[]).map(x=>[x,x])],v||'__storeclone_all__');
+  options('type-filter',[['All types','__storeclone_all__'],...(data.productTypes||[]).map(x=>[x,x])],t||'__storeclone_all__');
 }
 function productSelected(p){return !p.incomplete&&(selectedAll?!excluded.has(p.id):selected.has(p.id))}
 function setProduct(p,on){if(p.incomplete)return;if(selectedAll){if(on)excluded.delete(p.id);else excluded.add(p.id)}else if(on)selected.add(p.id);else selected.delete(p.id);markDraftDirty()}
@@ -243,7 +245,7 @@ function renderProducts(){
   table('products',(scan?.products||[]).map(p=>{
     const check=checkbox('',productSelected(p),{accessibilityLabel:'Select '+p.title,disabled:!!p.incomplete});
     check.addEventListener('change',()=>{setProduct(p,check.checked);selectionCount()});
-    const name=stack([button(p.title,()=>openResource('product',p.id),{variant:'tertiary',accessibilityLabel:'View product '+p.title}),sub(p.handle),...(p.incomplete?[element('s-badge','Incomplete',{tone:'warning'})]:[])],{gap:'small-200',class:'resource-name'});
+    const name=stack([button(p.title,()=>openResource('product',p.id),{variant:'tertiary',accessibilityLabel:'View product '+p.title}),sub(p.handle),...(p.incomplete?[element('s-badge','Incomplete',{tone:'warning'}),sub(p.incompleteReason||'')]:p.inventoryUnsupported?[sub(p.inventoryUnsupported)]:[])],{gap:'small-200',class:'resource-name'});
     return [stack([check,thumb(p.thumbnail,p.title),name],{direction:'inline',alignItems:'center',gap:'small'}),p.vendor||'—',p.productType||'—',p.variants,p.images];
   }));
   selectionCount();paginate('product-table',productPage,scan?.totalFiltered||0,50);visible('product-empty',!(scan?.products||[]).length);
@@ -312,13 +314,13 @@ function resetRules(){
   recordRules={};assetRules={};maps=Object.fromEntries(Object.keys(mappingNames).map(k=>[k,{}]));
   for(const key of Object.keys(fieldNames))$('f-'+key).checked=!['inventory','cost','metafields'].includes(key);
   for(const key of Object.keys(variantNames))$('vf-'+key).checked=key!=='shipping';
-  $('mode').value='skip';$('image-mode').value='preserve';$('price').value='0';$('fx').value='1';$('sku').value='';$('automated-collections').checked=false;$('title-field').checked=false;$('rights').checked=false;$('currency').checked=false;$('presets').value='';$('preset-name').value='';
+  $('woo-demo').checked=false;$('mode').value='skip';$('image-mode').value='preserve';$('price').value='0';$('fx').value='1';$('sku').value='';$('automated-collections').checked=false;$('title-field').checked=false;$('rights').checked=false;$('currency').checked=false;$('presets').value='';$('preset-name').value='';
   updateRuleAvailability();
 }
 async function startSelection(job,{restore=true,tab='products',writeRoute=true}={}){
   restoring=true;draftDirty=false;draftRevision=0;draftBaseline=null;recordRules={};assetRules={};
   scanId=job.id;scan=job;selectedAll=true;selected.clear();excluded.clear();productPage=1;groupPage=1;mediaPage=1;mediaMode='grid';catalogTab='products';
-  $('search').value='';$('vendor-filter').value='';$('type-filter').value='';
+  $('search').value='';$('vendor-filter').value='__storeclone_all__';$('type-filter').value='__storeclone_all__';
   show('selection-panel');filterOptions(job);setupResources(job);resetRules();
   text('scan-source',job.source);
   stats('stats',[['Products',job.counts.products],['Variants',job.counts.variants],['Images',job.counts.images],['Collections',job.counts.collections],['Brands',job.counts.brands],['Product types',job.counts.types],['Storefront images',job.counts.assets],['Menus',job.counts.menus]]);
@@ -326,7 +328,8 @@ async function startSelection(job,{restore=true,tab='products',writeRoute=true}=
   try{await renderScan(1);if(restore){const {draft}=await request('drafts?scanId='+encodeURIComponent(scanId));if(draft){draftRevision=draft.revision;applyDraftRules(draft.rules);banner('draft-notice','Saved draft restored. Reconfirm permission and currency before reviewing.','info')}else banner('draft-notice');}draftBaseline=cloneRules();showCatalogTab(tab,writeRoute);renderProducts();refreshResources();}finally{restoring=false;draftDirty=false;updateSaveBar()}
 }
 function updateRuleAvailability(){
-  const authorized=!!scan?.sourceShop;
+  const authorized=!!scan?.sourceShop||scan?.platform==='woocommerce';
+  visible('woo-demo',scan?.platform==='woocommerce');
   $('f-inventory').disabled=!authorized||!checked('f-variants');
   $('f-cost').disabled=!authorized||!checked('f-variants');
   $('f-metafields').disabled=!scan?.metadataScanned;
@@ -415,7 +418,7 @@ async function buildPreview(){
     const config=rules();
     if(!config.rights)throw Error('Confirm that you have permission to reuse the selected data.');
     if((config.fields.includes('variants')||config.fields.includes('cost'))&&!config.currencyConfirmed)throw Error('Confirm the source and destination currencies before importing prices or costs.');
-    previewBusy=true;if(draftDirty||!draftRevision)await saveCurrentDraft(true);const data=await request('preview',{scanId,rules:config});await poll(data.id);
+    previewBusy=true;if(draftDirty||!draftRevision)await saveCurrentDraft(true);const data=await request('preview',{scanId,rules:config,demo:scan?.platform==='woocommerce'&&checked('woo-demo')});await poll(data.id);
   }catch(e){banner('config-notice',errorMessage(e),'critical')}finally{previewBusy=false}
 }
 function loadPreset(){
@@ -437,7 +440,7 @@ function changeSummary(o){
 function renderPreview(job){
   preview=job;conflictPage=1;show('preview-panel');setRoute('/operations?job='+encodeURIComponent(job.id));renderConflicts();$('review-confirm').disabled=!job.totalOperations;$('review-confirm-bottom').disabled=!job.totalOperations;text('preview-source',job.source);text('preview-destination',me.shop);
   stats('preview-counts',previewMetrics(job.counts));
-  text('preview-summary',amount(job.totalOperations)+' planned operations · '+amount(job.conflicts?.length)+' conflicts excluded · Destination currency '+(job.destinationCurrency||'unknown')+'. New products remain drafts.');
+  text('preview-summary',(job.demo?'Demo · ':'')+amount(job.totalOperations)+' planned operations · '+amount(job.conflicts?.length)+' conflicts excluded · Destination currency '+(job.destinationCurrency||'unknown')+'. New products remain drafts.');
   visible('preview-warning',!!(job.warnings?.length||job.conflicts?.length));
   text('preview-warning-text',amount(job.conflicts?.length)+' conflicts and '+amount(job.warnings?.length)+' notes. Review these before confirming.');
   visible('schedule-create',!!job.sourceShop&&!!job.totalOperations);visible('back',!!job.scanId);
@@ -492,7 +495,7 @@ function confirmImport(){
   confirm('Confirm import','Apply '+amount(preview.totalOperations)+' reviewed operations to '+me.shop+'? New products will be drafts. Selected existing fields may change. Rollback is limited to supported existing-product fields.','Start import',async()=>{const r=await request('import',{previewId:id,confirm:true});void poll(r.id).catch(handleError)});
 }
 function renderResult(job){
-  report=job;setRoute('/operations?job='+encodeURIComponent(job.id));resultPage=1;rollbackIds.clear();text('rollback','Rollback selected changes');$('result-search').value='';$('result-filter').value='';show('result-panel');
+  report=job;setRoute('/operations?job='+encodeURIComponent(job.id));resultPage=1;rollbackIds.clear();text('rollback','Rollback selected changes');$('result-search').value='';$('result-filter').value='all';show('result-panel');
   text('result-heading',kindLabels[job.kind]||'Import results');setBadge('result-status',job.status);
   const records=job.result?.records||[];
   stats('result-counts',[['Verified',records.filter(r=>r.status==='verified').length],['Submitted',records.filter(r=>r.status==='submitted').length],['Needs review',records.filter(r=>r.status==='review_required').length],['Skipped',records.filter(r=>r.status==='skipped').length]]);
@@ -560,6 +563,10 @@ function initActions(){
   $('mode').addEventListener('change',updateRuleAvailability);$('source-mode').addEventListener('change',sourceMode);$('presets').addEventListener('change',loadPreset);
   action('reload-app',()=>boot());
   for(const id of ['scan-submit','scan-submit-bottom'])action(id,scanSource);
+  action('woo-extra-open',async()=>openWooExtra());
+  for(const id of ['woo-extra-preview','woo-extra-preview-bottom'])action(id,previewWooExtra);
+  action('woo-extra-confirm',async()=>{if(!checked('woo-extra-notifications'))throw Error('Confirm external automations are disabled.');const previewId=wooHistoryJob.id;confirm('Confirm additional migration','Create approved records. This action is not covered by catalog rollback.','Start migration',async()=>{const r=await request('woo-history/import',{previewId,confirm:true,notificationsDisabled:true});void poll(r.id).catch(handleError)})});
+  action('woo-extra-resume',async()=>{const id=wooHistoryJob.id;confirm('Resume migration','Continue remaining records without retrying uncertain writes.','Resume',async()=>{const r=await request('resume',{id,confirm:true});void poll(r.id).catch(handleError)})});
   $('source').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();scanSource().catch(handleError)}});
   for(const id of ['selection-next','selection-next-bottom'])action(id,async()=>showConfig());
   for(const id of ['config-back-bottom','config-back'])$(id).addEventListener('click',e=>{e.preventDefault();show('selection-panel');setRoute(catalogPath());showCatalogTab(catalogTab,false)});
@@ -600,6 +607,50 @@ function initActions(){
   action('generate',async()=>{const destination=value('link-destination').trim();if(!destination)throw Error('Enter a destination Shopify domain.');const r=await request('link/create',{destination});text('pair-code',r.code);visible('pair-code-box',true);toast('Pairing code generated')});
   action('copy-code',async()=>{await navigator.clipboard.writeText($('pair-code').textContent);toast('Pairing code copied')});
 }
+let wooHistoryJob;
+const wooEntityNames=['customers','orders','coupons','pages','posts','redirects','reviews','refund_archive'];
+function wooEntityControl(k){return 'woo-extra-'+k.replace('_','-')}
+function openWooExtra(){
+  $('woo-extra-url').value=value('woo-url');visible('woo-protected-options',!!me.wooHistoryEnabled);visible('woo-protected-note',!me.wooHistoryEnabled);
+  for(const k of wooEntityNames)$(wooEntityControl(k)).checked=false;
+  $('woo-extra-consent').checked=false;$('woo-extra-rights').checked=false;$('woo-extra-demo').checked=true;banner('woo-extra-error');
+  show('woo-extra-panel');
+}
+async function previewWooExtra(){
+  banner('woo-extra-error');
+  const entities=wooEntityNames.filter(k=>checked(wooEntityControl(k)));
+  if(!entities.length)throw Error('Select at least one entity.');
+  if(!checked('woo-extra-rights'))throw Error('Confirm source authorization.');
+  if(entities.some(k=>['customers','orders','reviews','refund_archive'].includes(k))&&!checked('woo-extra-consent'))throw Error('Confirm protected data authorization.');
+  const scopes=[...new Set(entities.flatMap(k=>k==='orders'?['read_orders','write_orders','read_all_orders','read_customers','write_customers']:k==='customers'?['read_customers','write_customers']:k==='coupons'?['read_discounts','write_discounts']:['pages','posts'].includes(k)?['read_content','write_content']:[]))];
+  try{
+    if(scopes.length){if(!window.shopify?.scopes?.request)throw Error('Optional Shopify scopes are unavailable');await window.shopify.scopes.request(scopes)}
+    const response=await request('woo-history/preview',{entities,url:value('woo-extra-url'),consumerKey:value('woo-extra-key'),consumerSecret:value('woo-extra-secret'),demo:checked('woo-extra-demo'),rights:checked('woo-extra-rights'),personalDataConsent:checked('woo-extra-consent'),blogHandle:value('woo-extra-blog'),modifiedAfter:value('woo-extra-modified')||undefined});
+    await poll(response.id);
+  }catch(e){banner('woo-extra-error',errorMessage(e),'critical');throw e}
+  finally{$('woo-extra-key').value='';$('woo-extra-secret').value=''}
+}
+function renderWooHistory(job){
+  wooHistoryJob=job;show('woo-extra-review');
+  text('woo-extra-title',job.kind==='woo_history_preview'?'Review additional data':'Additional migration results');
+  stats('woo-extra-counts',Object.entries(job.result?.counts||{}).map(([k,v])=>[k.split(':').map(titleCase).join(' · '),v]));
+  const reasons=job.result?.reasons||[];$('woo-extra-reasons').replaceChildren(...(reasons.length?reasons.map(r=>element('s-banner',titleCase(r.entity)+' · '+amount(r.n)+' · '+r.reason,{tone:'warning'})):[sub('No reconciliation notes recorded.')]));
+  const exports=(job.entities||[]).filter(k=>['reviews','refund_archive'].includes(k));
+  visible('woo-extra-approve',job.kind==='woo_history_preview'&&job.status==='complete'&&!exports.length);
+  visible('woo-export-actions',job.kind==='woo_history_preview'&&job.status==='complete'&&exports.length>0);
+  $('woo-extra-notifications').checked=false;visible('woo-extra-resume',!!job.resumable);banner('woo-extra-result-error',job.result?.error||'','critical');
+  $('woo-export-buttons').replaceChildren(...exports.map(entity=>{
+    let cursor=-1,part=1;let b;
+    b=button('Download '+titleCase(entity)+' · part 1',async()=>{
+      const r=await request('woo-history/export',{previewId:job.id,entity,after:cursor,confirm:true});
+      const url=URL.createObjectURL(new Blob([r.csv],{type:'text/csv;charset=utf-8'}));const a=element('a');a.href=url;a.download='storeclone-'+entity+'-'+part+'.csv';a.click();URL.revokeObjectURL(url);
+      if(r.next===null){b.textContent='Export complete';b.disabled=true;return}
+      cursor=r.next;part++;b.textContent='Download '+titleCase(entity)+' · part '+part;
+    });
+    return b;
+  }));
+}
+
 async function boot(){
   started=false;show('loading-panel');
   try{await Promise.all([refreshMe(),loadPresets()]);started=true;await route(Object.hasOwn(routes,location.pathname)?location.pathname:'/')}
@@ -778,7 +829,7 @@ function renderConflicts(){
   visible('conflict-section',!!items.length);text('conflict-count',amount(items.length)+' excluded from this preview');
   $('exclude-conflicts').disabled=!preview?.scanId||!preview?.rules||!items.some(x=>x.kind==='product'&&x.sourceId);
   conflictPage=Math.min(conflictPage,Math.max(1,Math.ceil(items.length/25)));
-  table('conflict-rows',items.slice((conflictPage-1)*25,conflictPage*25).map(c=>[strong(c.title),c.reason,c.kind==='product'&&c.sourceId&&preview?.scanId&&preview.rules?button('Resolve',()=>editOverride(c)):sub('Review configuration')]));
+  table('conflict-rows',items.slice((conflictPage-1)*25,conflictPage*25).map(c=>[strong(c.title),c.reason,!preview?.demo&&c.kind==='product'&&c.sourceId&&preview?.scanId&&preview.rules?button('Resolve',()=>editOverride(c)):sub('Review configuration')]));
   paginate('conflict-table',conflictPage,items.length,25);
 }
 function editOverride(o){
@@ -800,7 +851,7 @@ function editOverride(o){
 async function repreview(overrides){
   const original=preview;if(!original?.scanId||!original.rules)throw Error('This preview cannot be edited; create a new source scan.');
   const config={...original.rules,recordRules:overrides};
-  const r=await request('preview',{scanId:original.scanId,rules:config});await poll(r.id);
+  const r=await request('preview',{scanId:original.scanId,rules:config,demo:original.demo===true});await poll(r.id);
 }
 async function saveOverride(){
   try{
