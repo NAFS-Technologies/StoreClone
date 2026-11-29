@@ -100,7 +100,7 @@ async function verifyCatalogMappings(plan,query,summary,progress,stop){
  progress({...summary});
  return true;
 }
-async function runCatalogRows(plan,entity,config,summary,query,stop,progress,save=async()=>{}){
+async function runCatalogRows(plan,entity,config,summary,query,stop,progress,save=async()=>{},runId){
  const rows=entity==='products'?plan.products:plan.collections;
  // Avoid linking existing handles that lack an explicit source mapping.
  const target=await readDestination(query,{inventory:false});
@@ -125,7 +125,7 @@ async function runCatalogRows(plan,entity,config,summary,query,stop,progress,sav
   if(stop())return false;
   const sub={...plan,products:entity==='products'?batch:[],collections:entity==='collections'?batch:[],dependencies:entity==='collections'?[...deps.values()]:[]};
   const session=await beginSession(query,sub,{platform:'woocommerce',source:plan.origin,percentage:100,fx:config.fx,stock:config.stock,demo:config.demo,fields:config.fields,collectionOnly:entity==='collections'});
-  const results=await importCatalog(sub,()=>{},query,{persistent:true,deduplicate:true,adaptive:true,prior:session.prior,stop,claim:r=>session.claim(r),checkpoint:async(_all,batch)=>session.finish(batch)});
+  const results=await importCatalog(sub,()=>{},query,{persistent:true,deduplicate:true,adaptive:true,runId,prior:session.prior,stop,claim:r=>session.claim(r),checkpoint:async(_all,batch)=>session.finish(batch)});
   for(const r of results)summaryRecord(summary,{handle:r.handle,reason:r.detail||'Inspect destination.'},r.status);
   progress({...summary});await save();
   // Review or retryable write results are never blindly followed by a new batch.
@@ -186,7 +186,7 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
    summary.state='running';await publish();
    const moduleProgress=s=>{const current=s.current;delete s.current;Object.assign(summary,s);progress({...structuredClone(report),...(current?{current:{entity:summary.entity,...current}}:{})})};
    if(['products','collections'].includes(summary.entity)){
-    const ok=await runCatalogRows(preview.catalog,summary.entity,config,summary,query,stop,moduleProgress,()=>publish());
+    const ok=await runCatalogRows(preview.catalog,summary.entity,config,summary,query,stop,moduleProgress,()=>publish(),ledger.id);
     summary.state=ok?(summary.review||summary.auditMissing?'review':'complete'):'interrupted';
     if(!ok){report.state=stop()?'paused':'interrupted';await publish();break;}
    }else{
