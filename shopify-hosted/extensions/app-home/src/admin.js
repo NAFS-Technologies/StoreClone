@@ -64,13 +64,14 @@ async function destinationHandles(query, operation, key) {
   return handles;
 }
 
-export async function readDestination(query = adminQuery) {
+export async function readDestination(query = adminQuery, {inventory=false}={}) {
   const [{shop}, products, collections] = await Promise.all([
     query(DESTINATION),
     destinationHandles(query, PRODUCTS, 'products'),
     destinationHandles(query, COLLECTIONS, 'collections'),
   ]);
-  return {name: shop.name, domain: shop.myshopifyDomain, primaryUrl: shop.primaryDomain?.url, currency: shop.currencyCode, products, collections};
+  const locations=inventory?await destinationLocations(query):[];
+  return {name: shop.name, domain: shop.myshopifyDomain, primaryUrl: shop.primaryDomain?.url, currency: shop.currencyCode, products, collections,locations};
 }
 
 function checked(payload, key) {
@@ -79,20 +80,24 @@ function checked(payload, key) {
   return payload[key];
 }
 
-export async function importCatalog(plan, progress, query = adminQuery) {
+export async function importCatalog(plan, progress, query = adminQuery, {stop=()=>false,prior=[],checkpoint=()=>{}}={}) {
   const {shop} = await query(DESTINATION);
   if (shop.myshopifyDomain !== plan.target.domain || shop.currencyCode !== plan.target.currency) {
     throw new Error('The destination store or currency changed. Generate a new preview.');
   }
   const productIds = new Map();
-  const results = [];
+  const results = [...prior];
+  const priorByKey=new Map(prior.map(r=>[r.kind+':'+r.handle,r]));
+  for(const r of prior)if(r.kind==='product'&&r.id&&['created','verified','skipped'].includes(r.status))productIds.set(r.handle,r.id);
   const total = plan.products.length + plan.collections.length;
 
   async function run(rows, kind, create) {
     const lookup = kind === 'product' ? PRODUCT : COLLECTION;
     const key = `${kind}ByIdentifier`;
-    for (let offset = 0; offset < rows.length; offset += 4) {
-      const batch = await Promise.all(rows.slice(offset, offset + 4).map(async row => {
+    const pending=rows.filter(row=>!priorByKey.has(kind+':'+row.handle));
+    for (let offset = 0; offset < pending.length; offset += 4) {
+      if(stop())return false;
+      const batch = await Promise.all(pending.slice(offset, offset + 4).map(async row => {
         const item = {kind, title: row.title, handle: row.handle};
         if (row.issue) return {...item, status: 'skipped', detail: row.issue};
         try {
@@ -100,7 +105,7 @@ export async function importCatalog(plan, progress, query = adminQuery) {
           const {[key]: existing} = await query(lookup, {handle: row.handle});
           if (row.existingId && existing?.id === row.existingId) {
             productIds.set(row.handle, existing.id);
-            return {...item, status: 'skipped', detail: 'Handle already exists.'};
+            return {...item, status: 'skipped', id:existing.id, detail: 'Handle already exists.'};
           }
           if (existing || row.existingId) throw new Error('The destination changed after the preview.');
           const created = await create(row);
@@ -112,15 +117,18 @@ export async function importCatalog(plan, progress, query = adminQuery) {
       }));
       results.push(...batch);
       progress(results.length, total);
+      await checkpoint([...results]);
     }
+    return true;
   }
 
-  await run(plan.products, 'product', async row => {
+  const productsFinished=await run(plan.products, 'product', async row => {
     const {productSet} = await query(CREATE_PRODUCT, {input: row.input});
     const product = checked(productSet, 'product');
     if (product.handle === row.handle) productIds.set(row.handle, product.id);
     return product;
   });
+  if(!productsFinished||stop())return results;
   await run(plan.collections, 'collection', async row => {
     const sources = [];
     const members = row.handles.map(handle => productIds.get(handle));
@@ -137,3 +145,5 @@ export async function importCatalog(plan, progress, query = adminQuery) {
   });
   return results;
 }
+
+export async function destinationLocations(query=adminQuery){const data=await query('query StockLocations{locations(first:100){nodes{id name isActive} pageInfo{hasNextPage}}}');if(data.locations.pageInfo.hasNextPage)throw Error('More than 100 locations; narrow the destination first');return data.locations.nodes.filter(l=>l.isActive);}
