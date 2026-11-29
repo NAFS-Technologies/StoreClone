@@ -80,7 +80,7 @@ try{
   assert.equal(request.rules.rights,true);
   await page.locator('#operations s-button').first().click();
   assert.match(await host('detail-content').textContent(),/Mapped brand/);
-  await page.locator('#detail-modal s-button').click();
+  await page.locator('css:light=#detail-modal > s-button[slot="secondary-actions"]').click();
   await click('review-confirm-bottom');await click('dismiss');await page.waitForTimeout(300);
   assert.equal(posts.filter(x=>x.path==='/api/import').length,0);
   await click('review-confirm-bottom');await click('execute');await waitPanel('result-panel');
