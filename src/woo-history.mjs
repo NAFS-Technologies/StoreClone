@@ -3,6 +3,7 @@ import {seal,unseal} from './security.mjs';
 import {checked,pages} from './shopify.mjs';
 import {wooClient} from './woocommerce.mjs';
 import {wpRequest,normalizeWordPress,destinationBlog,writeWordPress,normalizeRedirect,writeRedirect} from './woo-content.mjs';
+import {exportEntities,reviewRow,refundArchiveRow} from './woo-export.mjs';
 
 const rows=x=>Array.isArray(x)?x:[];
 const text=(x,n=255)=>typeof x==='string'?x.trim().slice(0,n):'';
@@ -15,25 +16,26 @@ const integer=x=>Number.isSafeInteger(x)&&x>0;
 const cents=x=>{if(typeof x!=='string'||! /^\d+(\.\d{1,2})?$/.test(x))throw Error('Unsupported money precision or negative amount');const [w,f='']=x.split('.');const n=Number(w)*100+Number(f.padEnd(2,'0'));if(!Number.isSafeInteger(n)||n>99999999999)throw Error('Money out of range');return n};
 const amount=n=>(n/100).toFixed(2);
 const bag=(n,currency)=>({shopMoney:{amount:amount(n),currencyCode:currency}});
-const scopes={customers:['read_customers','write_customers'],orders:['read_orders','write_orders','read_all_orders','read_customers','write_customers'],coupons:['read_discounts','write_discounts'],pages:['read_content','write_content'],posts:['read_content','write_content'],redirects:['read_products','read_online_store_navigation','write_online_store_navigation']};
+const scopes={customers:['read_customers','write_customers'],orders:['read_orders','write_orders','read_all_orders','read_customers','write_customers'],coupons:['read_discounts','write_discounts'],pages:['read_content','write_content'],posts:['read_content','write_content'],redirects:['read_products','read_online_store_navigation','write_online_store_navigation'],reviews:['read_products'],refund_archive:[]};
 export function requiredWooScopes(entities){return [...new Set(entities.flatMap(k=>scopes[k]||[]))]}
 export async function assertWooScopes(api,shop,entities){
   const data=await api.gql(shop,'query WooPermissions{currentAppInstallation{accessScopes{handle}} shop{currencyCode}}');
   const present=new Set(data.currentAppInstallation.accessScopes.map(s=>s.handle));
-  const missing=requiredWooScopes(entities).filter(s=>!present.has(s));
+  const missing=requiredWooScopes(entities).filter(s=>!present.has(s)&&!(s.startsWith('read_')&&present.has('write_'+s.slice(5))));
   if(missing.length)throw Error('Missing Shopify permissions: '+missing.join(', '));
   return data.shop.currencyCode;
 }
 export function historyOptions(input,{protectedEnabled=false}={}){
   const entities=[...new Set(rows(input.entities))];
   if(!entities.length||entities.some(k=>!Object.hasOwn(scopes,k)))throw Error('Select supported additional data');
-  if(entities.some(k=>k==='customers'||k==='orders')&&(!protectedEnabled||input.personalDataConsent!==true))throw Error('Protected customer-data migration requires approved app configuration and explicit authorization');
+  if(entities.some(k=>['customers','orders','reviews','refund_archive'].includes(k))&&(!protectedEnabled||input.personalDataConsent!==true))throw Error('Protected customer-data migration requires approved app configuration and explicit authorization');
   if(input.rights!==true)throw Error('Confirm authorization to migrate source data');
+  if(entities.some(k=>exportEntities.includes(k))&&entities.some(k=>!exportEntities.includes(k)))throw Error('Run review and refund exports separately from Shopify imports');
   const modifiedAfter=input.modifiedAfter?date(input.modifiedAfter):undefined;
   if(input.modifiedAfter&&(!modifiedAfter||new Date(modifiedAfter)>new Date()))throw Error('Invalid change-window start');
   if(modifiedAfter&&entities.some(k=>k!=='orders'))throw Error('Change-window filtering currently supports orders only');
   const blogHandle=text(input.blogHandle);if(entities.includes('posts')&&!/^[a-z0-9][a-z0-9-]{0,254}$/.test(blogHandle))throw Error('Enter the destination Shopify blog handle');
-  return {entities: ['customers','orders','coupons','pages','posts','redirects'].filter(k=>entities.includes(k)),demo:input.demo===true,modifiedAfter,blogHandle};
+  return {entities: ['customers','orders','coupons','pages','posts','redirects','reviews','refund_archive'].filter(k=>entities.includes(k)),demo:input.demo===true,modifiedAfter,blogHandle};
 }
 function address(a){
   if(!a||!text(a.address_1)||!text(a.country))return undefined;
@@ -57,7 +59,7 @@ export function normalizeOrder(o,tag,currency){
   if(o.status==='completed'&&!paid&&cents(o.total)>0)throw Error('Completed order has no verified paid date');
   const sourceTotal=cents(o.total),sourceTax=cents(o.total_tax),sourceDiscount=cents(o.discount_total),sourceShipping=cents(o.shipping_total);
   let lineTotal=0,shippingTotal=0,discountTotal=0,taxTotal=0;
-  const tax=(value,net,title)=>{const n=cents(value);taxTotal+=n;if(!n)return [];if(!net)throw Error('Tax on a zero net line requires manual reconciliation');return [{title,rate:String(n/net),priceSet:bag(n,currency)}]};
+  const tax=(value,net,title)=>{const n=cents(value);taxTotal+=n;if(!n)return [];if(!net)throw Error('Tax on a zero net line requires manual reconciliation');return [{title,rate:(n/net).toFixed(8),priceSet:bag(n,currency)}]};
   const lineItems=rows(o.line_items).map(l=>{
     if(!integer(l.quantity)||!text(l.name))throw Error('Invalid order line item');
     const net=cents(l.total),subtotal=cents(l.subtotal);
@@ -74,7 +76,7 @@ export function normalizeOrder(o,tag,currency){
   const financialStatus=paid?'PAID':'PENDING';
   const attributes=[{key:'WooCommerce order number',value:text(String(o.number||o.id))},{key:'WooCommerce status',value:o.status},{key:'WooCommerce payment method',value:text(o.payment_method_title||o.payment_method)},{key:'WooCommerce original discount',value:amount(sourceDiscount)}];
   if(rows(o.coupon_lines).length)attributes.push({key:'WooCommerce coupon codes',value:rows(o.coupon_lines).map(c=>text(c.code,50)).join(', ').slice(0,255)});
-  const input=omitEmpty({currency,presentmentCurrency:currency,processedAt,sourceIdentifier:tag,sourceName:'storeclone',tags:[tag,'storeclone-woocommerce'],email:mail||undefined,billingAddress:address(o.billing),shippingAddress:address(o.shipping),buyerAcceptsMarketing:false,financialStatus,fulfillmentStatus:o.status==='completed'?'FULFILLED':undefined,closedAt:o.status==='completed'?date(o.date_completed_gmt):undefined,taxesIncluded:false,customAttributes:attributes,shippingLines,transactions:paid&&sourceTotal>0?[{kind:'SALE',status:'SUCCESS',gateway:text(o.payment_method_title||o.payment_method)||'WooCommerce',processedAt:paidAt,amountSet:bag(sourceTotal,currency)}]:undefined});
+  const input=omitEmpty({currency,presentmentCurrency:currency,processedAt,sourceIdentifier:tag,tags:[tag,'storeclone-woocommerce'],email:mail||undefined,billingAddress:address(o.billing),shippingAddress:address(o.shipping),buyerAcceptsMarketing:false,financialStatus,fulfillmentStatus:o.status==='completed'?'FULFILLED':undefined,closedAt:o.status==='completed'?date(o.date_completed_gmt):undefined,taxesIncluded:false,customAttributes:attributes,shippingLines,transactions:paid&&sourceTotal>0?[{kind:'SALE',status:'SUCCESS',gateway:text(o.payment_method_title||o.payment_method)||'WooCommerce',processedAt:paidAt,amountSet:bag(sourceTotal,currency)}]:undefined});
   return {input,lineItems,expectedTotal:sourceTotal,expectedTax:sourceTax,financialStatus,sourceCustomerId:integer(o.customer_id)?o.customer_id:null,mail};
 }
 export function normalizeCoupon(c,currency,sourceCurrency){
@@ -116,14 +118,14 @@ export async function scanWooHistory({db,job,connection,key,api,authorize}){
   let position=0;
   const insert=db.prepare('INSERT INTO woo_history_rows VALUES(?,?,?,?,?,?,?)');
   for(const entity of job.data.entities){
-    const cap=entity==='orders'||entity==='customers'?200000:50000,limit=job.data.demo?20:cap;
+    const cap=['orders','customers','refund_archive'].includes(entity)?200000:50000,limit=job.data.demo?20:cap;
     let expected,seen=0,lastId=0;
     for(let page=1;;page++){
       authorize();
       const params={per_page:100,page,orderby:'id',order:'asc'};
       if(entity==='customers')params.role='customer';
       if(entity==='orders'&&job.data.modifiedAfter){params.modified_after=job.data.modifiedAfter;params.dates_are_gmt=true}
-      const {result,totalPages,total}=await (['pages','posts'].includes(entity)?wpRequest(connection,entity,params,{authorize}):request(entity==='redirects'?'products':entity,params,true));
+      const {result,totalPages,total}=await (['pages','posts'].includes(entity)?wpRequest(connection,entity,params,{authorize}):request(entity==='redirects'?'products':entity==='reviews'?'products/reviews':entity==='refund_archive'?'orders':entity,params,true));
       if(!Array.isArray(result)||result.length>100||total===undefined||totalPages===undefined)throw Error('WooCommerce did not provide a verifiable paginated response');
       const n=Number(total),p=Number(totalPages);
       if(!Number.isSafeInteger(n)||n<0||!Number.isSafeInteger(p)||p!==Math.ceil(n/100)||(!job.data.demo&&n>cap))throw Error('Unsupported migration size or invalid source pagination');
@@ -137,9 +139,9 @@ export async function scanWooHistory({db,job,connection,key,api,authorize}){
         const tag='storeclone-woo-'+ref.slice(0,40);
         let payload,reason;
         try{
-          payload=entity==='customers'?normalizeCustomer(item,tag):entity==='orders'?normalizeOrder(item,tag,currency):entity==='coupons'?normalizeCoupon(item,currency,sourceCurrency):entity==='redirects'?await normalizeRedirect(api,db,job.shop,connection.url,item):normalizeWordPress(item,entity,connection.url,job.data.blogHandle);
+          payload=entity==='customers'?normalizeCustomer(item,tag):entity==='orders'?normalizeOrder(item,tag,currency):entity==='coupons'?normalizeCoupon(item,currency,sourceCurrency):entity==='redirects'?await normalizeRedirect(api,db,job.shop,connection.url,item):entity==='reviews'?await reviewRow(api,db,job.shop,connection.url,item):entity==='refund_archive'?refundArchiveRow(item):normalizeWordPress(item,entity,connection.url,job.data.blogHandle);
         }catch(e){reason=e.message}
-        const prior=db.prepare('SELECT state FROM woo_history_claims WHERE shop=? AND entity=? AND source_ref=?').get(job.shop,entity,ref);
+        const prior=exportEntities.includes(entity)?null:db.prepare('SELECT state FROM woo_history_claims WHERE shop=? AND entity=? AND source_ref=?').get(job.shop,entity,ref);
         if(prior){reason='Already imported or previous write needs reconciliation';payload=undefined}
         insert.run(job.id,position++,entity,ref,payload?'ready':'excluded',payload?seal(payload,key):null,reason||null);
       }
@@ -213,6 +215,7 @@ async function writeRecord({api,db,job,source,entity,payload,authorize}){
   throw Error('Unsupported entity');
 }
 export async function importWooHistory({db,job,preview,key,api,authorize}){
+  if(preview.data.entities.some(k=>exportEntities.includes(k)))throw Error('Export-only entities cannot be written to Shopify');
   await assertWooScopes(api,job.shop,preview.data.entities);
   const get=db.prepare("SELECT * FROM woo_history_rows WHERE job_id=? AND position>? ORDER BY position LIMIT 100");
   let last=-1;

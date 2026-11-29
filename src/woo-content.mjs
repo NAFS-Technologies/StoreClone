@@ -4,7 +4,7 @@ import {checked,pages} from './shopify.mjs';
 
 const text=(x,n=255)=>typeof x==='string'?x.trim().slice(0,n):'';
 const html=x=>sanitize(typeof x==='string'?x:'',{allowedTags:[...sanitize.defaults.allowedTags,'img','figure','figcaption'],allowedAttributes:{a:['href','title'],img:['src','alt','width','height']},allowedSchemes:['https','mailto'],allowProtocolRelative:false});
-const plain=x=>sanitize(typeof x==='string'?x:'',{allowedTags:[],allowedAttributes:{}}).trim().slice(0,255);
+const plain=(x,n=255)=>sanitize(typeof x==='string'?x:'',{allowedTags:[],allowedAttributes:{}}).trim().slice(0,n);
 const slug=x=>{const s=text(x).toLowerCase();if(!/^[a-z0-9][a-z0-9-]{0,254}$/.test(s))throw Error('Unsupported content handle');return s};
 export function oldPath(url,source){
   try{const u=publicUrl(url),origin=publicUrl(source).origin;if(u.origin!==origin||u.search||u.hash||u.pathname==='/'||u.pathname.includes('//')||/^\/(?:admin|apps|cart|checkout|orders|services|shop|account|policies|tools|community)(?:\/|$)/i.test(u.pathname)||!/^\/[a-zA-Z0-9._~%/-]+$/.test(u.pathname))return null;return u.pathname.replace(/\/+$/,'')}catch{return null}
@@ -83,12 +83,12 @@ export async function writeRedirect(api,shop,payload,authorize){
 export function portableWooMetadata(p){
   const fields=new Map((Array.isArray(p.meta_data)?p.meta_data:[]).filter(m=>typeof m?.key==='string'&&['string','number'].includes(typeof m.value)).map(m=>[m.key,String(m.value)]));
   const title=plain(fields.get('_yoast_wpseo_title')||fields.get('rank_math_title')||p.yoast_head_json?.title);
-  const description=plain(fields.get('_yoast_wpseo_metadesc')||fields.get('rank_math_description')||p.yoast_head_json?.description);
+  const description=plain(fields.get('_yoast_wpseo_metadesc')||fields.get('rank_math_description')||p.yoast_head_json?.description,320);
   const seo=title||description?{title:title.includes('%%')?'':title.slice(0,70),description:description.includes('%%')?'':description.slice(0,320)}:undefined;
   const cost=fields.get('_wc_cog_cost')||fields.get('_alg_wc_cog_cost');
   const validCost=cost&&/^\d+(\.\d{1,2})?$/.test(cost)?cost:undefined;
   const short=html(p.short_description);
-  const metafields=short?[{namespace:'woocommerce',key:'short_description',type:'multi_line_text_field',value:plain(short)}]:[];
+  const metafields=short?[{namespace:'woocommerce',key:'short_description',type:'multi_line_text_field',value:plain(short,20000)}]:[];
   // Only explicitly recognized portable metadata is copied. Never copy arbitrary plugin keys.
   return {seo,cost:validCost,metafields};
 }

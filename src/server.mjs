@@ -10,6 +10,7 @@ import {discoverPublic,discoverAdmin} from './discovery.mjs';
 import {createPlan} from './planner.mjs';
 import {wooConnection,discoverWoo,wooDemoRules} from './woocommerce.mjs';
 import {historyOptions,scanWooHistory,importWooHistory,historySummary,historyRetention,purgeWooHistory,assertWooScopes} from './woo-history.mjs';
+import {exportEntities,historyExport} from './woo-export.mjs';
 import {stagedImage} from './media.mjs';
 import {destinationCatalog,executePlan,executeRollback} from './execute.mjs';
 
@@ -43,7 +44,7 @@ async function worker(){
     try{
       authorize(job);
       if(job.kind==='woo_history_preview'){
-        if(job.data.entities.some(k=>k==='customers'||k==='orders')&&env.ENABLE_WOO_HISTORY!=='true')throw Error('Protected data migration is disabled');
+        if(job.data.entities.some(k=>['customers','orders','reviews','refund_archive'].includes(k))&&env.ENABLE_WOO_HISTORY!=='true')throw Error('Protected data migration is disabled');
         const saved=db.prepare('SELECT sealed,expires FROM woo_scan_credentials WHERE job_id=?').get(job.id);
         db.prepare('DELETE FROM woo_scan_credentials WHERE job_id=?').run(job.id);
         if(!saved||saved.expires<=Date.now())throw Error('WooCommerce credentials expired; reconnect');
@@ -52,7 +53,7 @@ async function worker(){
       }else if(job.kind==='woo_history_import'){
         const preview=store.get(job.shop,job.data.previewId);
         if(preview?.kind!=='woo_history_preview'||preview.status!=='complete')throw Error('Additional data preview is unavailable');
-        if(preview.data.entities.some(k=>k==='customers'||k==='orders')&&env.ENABLE_WOO_HISTORY!=='true')throw Error('Protected data migration is disabled');
+        if(preview.data.entities.some(k=>['customers','orders','reviews','refund_archive'].includes(k))&&env.ENABLE_WOO_HISTORY!=='true')throw Error('Protected data migration is disabled');
         const result=await importWooHistory({db,job,preview,key:encryptionKey,api,authorize:()=>authorize(job)});
         authorize(job);store.set(job,Object.keys(result.counts).some(k=>k.endsWith(':review_required')||k.endsWith(':expired'))?'review_required':'complete',result);
       }else if(job.kind==='scan'){
@@ -139,8 +140,7 @@ const server=createServer(async(req,res)=>{
       if(topic==='app/uninstalled'||topic==='shop/redact')purgeShop(db,shop);
       if(topic==='customers/redact')purgeWooHistory(db,shop);
       // Customer/order payloads are encrypted temporary snapshots, not exposed in job responses.
-      // Conservatively purge all snapshots on a data request; merchant handles access requests in Shopify.
-      if(topic==='customers/data_request')purgeWooHistory(db,shop);
+      // Data-request fulfillment requires a separate merchant privacy workflow before protected-data release.
       return send(res,200,{ok:true});
     }
     if(url.pathname==='/'&&method==='GET'){
@@ -166,7 +166,7 @@ const server=createServer(async(req,res)=>{
     if(jobMatch&&method==='GET'){
       const job=store.get(shop,jobMatch[1]);if(!job)return send(res,404,{error:'Job not found'});
       if(job.data.sourceShop&&!linked(shop,job.data.sourceShop))return send(res,403,{error:'Source authorization revoked'});
-      if(job.kind.startsWith('woo_history_')){const id=job.kind==='woo_history_import'?job.data.previewId:job.id;return send(res,200,{id:job.id,kind:job.kind,status:job.status,updated:job.updated,result:{...historySummary(db,id),...(job.result?.error?{error:job.result.error}:{})},resumable:job.kind==='woo_history_import'&&['cancelled','interrupted'].includes(job.status)})}
+      if(job.kind.startsWith('woo_history_')){const id=job.kind==='woo_history_import'?job.data.previewId:job.id;return send(res,200,{id:job.id,kind:job.kind,status:job.status,updated:job.updated,entities:(job.kind==='woo_history_preview'?job:store.get(shop,id))?.data.entities||[],result:{...historySummary(db,id),...(job.result?.error?{error:job.result.error}:{})},resumable:job.kind==='woo_history_import'&&['cancelled','interrupted'].includes(job.status)})}
       return send(res,200,summarize(job,url));
     }
     if(method!=='POST')return send(res,404,{error:'Not found'});
@@ -215,11 +215,18 @@ const server=createServer(async(req,res)=>{
       try{id=store.create(shop,'woo_history_preview',{...options,url:connection.url});db.prepare('INSERT INTO woo_scan_credentials VALUES(?,?,?)').run(id,seal(connection,encryptionKey),Date.now()+3600000);db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}
       return send(res,202,{id});
     }
+    if(url.pathname==='/api/woo-history/export'){
+      if(env.ENABLE_WOO_HISTORY!=='true'||data.confirm!==true)throw Error('Explicit export authorization required');
+      const preview=store.get(shop,data.previewId),after=Number(data.after??-1);
+      if(preview?.kind!=='woo_history_preview'||Date.now()-preview.updated>3600000||!Number.isSafeInteger(after)||after< -1)throw Error('Generate a fresh export preview');
+      return send(res,200,historyExport(db,preview,data.entity,after,encryptionKey));
+    }
     if(url.pathname==='/api/woo-history/import'){
       if(data.confirm!==true||data.notificationsDisabled!==true)throw Error('Confirm historical import and disable fulfillment/marketing automations before proceeding');
       const preview=store.get(shop,data.previewId);
       if(preview?.kind!=='woo_history_preview'||preview.status!=='complete'||Date.now()-preview.updated>3600000)throw Error('Generate a fresh additional data preview');
-      if(preview.data.entities.some(k=>k==='customers'||k==='orders')&&env.ENABLE_WOO_HISTORY!=='true')throw Error('Protected data migration is disabled');
+      if(preview.data.entities.some(k=>exportEntities.includes(k)))throw Error('Selected records are export-only');
+      if(preview.data.entities.some(k=>['customers','orders','reviews','refund_archive'].includes(k))&&env.ENABLE_WOO_HISTORY!=='true')throw Error('Protected data migration is disabled');
       await assertWooScopes(api,shop,preview.data.entities);
       assertQuota(db,shop);
       const previous=db.prepare("SELECT id FROM jobs WHERE shop=? AND kind='woo_history_import' AND json_extract(data,'$.previewId')=?").get(shop,preview.id);
@@ -277,7 +284,7 @@ const server=createServer(async(req,res)=>{
       if(data.confirm!==true)throw Error('Confirm continuation without retrying uncertain records');
       assertQuota(db,shop);const job=store.get(shop,data.id);
       if(job?.data.sourceShop&&!linked(shop,job.data.sourceShop))throw Error('Source authorization revoked');
-      if(job?.kind==='woo_history_import'){const preview=store.get(shop,job.data.previewId);if(preview?.data.entities.some(k=>k==='customers'||k==='orders')&&env.ENABLE_WOO_HISTORY!=='true')throw Error('Protected data migration is disabled')}
+      if(job?.kind==='woo_history_import'){const preview=store.get(shop,job.data.previewId);if(preview?.data.entities.some(k=>['customers','orders','reviews','refund_archive'].includes(k))&&env.ENABLE_WOO_HISTORY!=='true')throw Error('Protected data migration is disabled')}
       if(!job||!store.resume(shop,job.id))throw Error('Only stopped or interrupted imports can be continued');
       return send(res,202,{id:job.id});
     }

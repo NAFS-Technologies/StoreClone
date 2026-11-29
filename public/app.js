@@ -24,7 +24,7 @@ async function poll(id,step,onDone){
   const current=++runToken;activeJob=id;show('wait-panel',step);
   while(current===runToken){
     const job=await request('jobs/'+id);$('wait-title').textContent=job.kind==='woo_history_preview'?'Scanning additional WooCommerce data':job.kind==='woo_history_import'?'Migrating approved historical records':job.kind==='scan'?'Discovering source catalog':job.kind==='preview'?'Preparing conflict-safe preview':'Submitting approved changes';
-    $('wait-detail').textContent=job.status+(job.completed!=null?' · '+job.completed+' checkpointed':job.result?.records?' · '+job.result.records.length+' processed':'');
+    $('wait-detail').textContent=job.status+(job.kind.startsWith('woo_history_')?' · '+Object.values(job.result?.counts||{}).reduce((a,b)=>a+b,0)+' records tracked':job.completed!=null?' · '+job.completed+' checkpointed':job.result?.records?' · '+job.result.records.length+' processed':'');
     $('cancel').disabled=!['queued','running'].includes(job.status);
     if(!['queued','running','stopping'].includes(job.status)){activeJob=null;await onDone(job);return}
     await new Promise(r=>setTimeout(r,1500));
@@ -142,7 +142,10 @@ function renderWooHistory(job){
   $('woo-extra-title').textContent=job.kind==='woo_history_preview'?'Review additional data':'Additional migration results';
   stats('woo-extra-counts',job.result?.counts||{});
   $('woo-extra-reasons').replaceChildren(...(job.result?.reasons||[]).map(r=>element('p',r.entity+' · '+r.n+' · '+r.reason,'warning')));
-  $('woo-extra-approve').hidden=job.kind!=='woo_history_preview'||job.status!=='complete';
+  const exports=(job.entities||[]).filter(k=>['reviews','refund_archive'].includes(k));
+  $('woo-extra-approve').hidden=job.kind!=='woo_history_preview'||job.status!=='complete'||exports.length>0;
+  $('woo-export-actions').hidden=job.kind!=='woo_history_preview'||job.status!=='complete'||!exports.length;
+  $('woo-export-buttons').replaceChildren(...exports.map(entity=>{let cursor=-1,part=1;const b=element('button','Download '+entity.replace('_',' ')+' · part 1','secondary');b.onclick=async()=>{try{b.disabled=true;const r=await request('woo-history/export',{previewId:job.id,entity,after:cursor,confirm:true});const url=URL.createObjectURL(new Blob([r.csv],{type:'text/csv;charset=utf-8'}));const a=element('a');a.href=url;a.download='storeclone-'+entity+'-'+part+'.csv';a.click();URL.revokeObjectURL(url);if(r.next===null){b.textContent='Export complete';return}cursor=r.next;part++;b.textContent='Download '+entity.replace('_',' ')+' · part '+part;b.disabled=false}catch(e){notice(e.message,true);b.disabled=false}};return b}));
   $('woo-extra-notifications').checked=false;
   $('woo-extra-resume').hidden=!job.resumable;
   if(job.result?.error)notice(job.result.error,true);
@@ -151,13 +154,13 @@ action('woo-extra-open',async()=>{
   if(!me)await refreshMe();
   $('woo-extra-url').value=$('source').value;
   $('woo-protected-options').hidden=!me.wooHistoryEnabled;$('woo-protected-note').hidden=!!me.wooHistoryEnabled;
-  if(!me.wooHistoryEnabled){$('woo-extra-customers').checked=false;$('woo-extra-orders').checked=false}
+  if(!me.wooHistoryEnabled){for(const k of ['customers','orders','reviews','refund_archive'])$('woo-extra-'+k).checked=false}
   show('woo-extra-panel',1);
 });
 action('woo-extra-back',async()=>show('source-panel',1));
 action('woo-extra-close',async()=>show('source-panel',1));
 form('woo-extra-form',async()=>{
-  const entities=['customers','orders','coupons','pages','posts','redirects'].filter(k=>$('woo-extra-'+k).checked);
+  const entities=['customers','orders','coupons','pages','posts','redirects','reviews','refund_archive'].filter(k=>$('woo-extra-'+k).checked);
   if(!entities.length)throw Error('Select data to migrate');
   const scopes=[...new Set(entities.flatMap(k=>k==='orders'?['read_orders','write_orders','read_all_orders','read_customers','write_customers']:k==='customers'?['read_customers','write_customers']:k==='coupons'?['read_discounts','write_discounts']:['pages','posts'].includes(k)?['read_content','write_content']:[]))];
   if(!window.shopify?.scopes?.request)throw Error('Shopify optional scope authorization is unavailable');
