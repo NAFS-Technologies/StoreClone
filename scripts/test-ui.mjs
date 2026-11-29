@@ -46,7 +46,7 @@ try{
   const set=async(id,v,event='change')=>page.locator('#'+id).evaluate((e,{v,event})=>{if(typeof v==='boolean')e.checked=v;else e.value=v;e.dispatchEvent(new Event(event,{bubbles:true,composed:true}))},{v,event});
   await waitPanel('home-panel');
   assert.ok(await page.evaluate(()=>!!customElements.get('s-table')));
-  assert.ok(await page.locator('#home-activity').textContent().then(s=>s.includes('No imports yet')));
+  await page.waitForFunction(()=>document.getElementById('home-activity').textContent.includes('No imports yet'));
   await page.locator('#home-panel s-button[data-route="/imports"]').first().click();
   await waitPanel('source-panel');assert.equal(new URL(page.url()).pathname,'/imports');
   await set('source-mode','connected');await set('source-shop',source);await set('scan-metafields',true);await set('media',true);
@@ -65,7 +65,7 @@ try{
   await page.locator('#mapping-rows .map-destination').evaluate(e=>{e.value='Mapped brand'});
   await click('save-mapping');
   assert.match(await page.locator('#mapping-list').textContent(),/1 mapped/);
-  await click('build-preview');assert.match(await page.locator('#config-notice').textContent(),/permission/);
+  await click('build-preview');await page.waitForFunction(()=>document.getElementById('config-notice').textContent.includes('permission'));
   assert.equal(posts.filter(p=>p.path==='/api/preview').length,0);
   await set('rights',true);await set('currency',true);
   await click('build-preview');await waitPanel('preview-panel');
@@ -77,7 +77,7 @@ try{
   await page.locator('#operations s-button').first().click();
   assert.match(await page.locator('#detail-content').textContent(),/Mapped brand/);
   await page.locator('#detail-modal s-button').click();
-  await click('review-confirm');await click('dismiss');
+  await click('review-confirm');await click('dismiss');await page.waitForTimeout(300);
   assert.equal(posts.filter(x=>x.path==='/api/import').length,0);
   await click('review-confirm');await click('execute');await waitPanel('result-panel');
   assert.equal(posts.find(x=>x.path==='/api/import').data.confirm,true);
@@ -88,7 +88,7 @@ try{
   await page.setViewportSize({width:390,height:844});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2));
   await page.goto(origin+'/settings?shop='+dest,{waitUntil:'domcontentloaded'});await waitPanel('settings-panel');
-  assert.match(await page.locator('#connected-stores').textContent(),/source.myshopify.com/);
+  await page.waitForFunction(()=>document.getElementById('connected-stores').textContent.includes('source.myshopify.com'));
   assert.deepEqual(errors,[]);
   console.log('PASS: native Polaris workflow, mapping, permissions, confirmation, results, history and mobile layout (mocked Shopify API).');
 }finally{await browser.close();await new Promise(r=>server.close(r))}

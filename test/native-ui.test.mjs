@@ -17,7 +17,7 @@ test('Shopify native App Bridge and Polaris 2 scripts load in documented order',
 test('every static UI reference has a unique DOM ID and native actions',()=>{
   const $=load(html);const ids=$('[id]').map((_,el)=>$(el).attr('id')).get();
   assert.equal(new Set(ids).size,ids.length);
-  for(const m of script.matchAll(/\$\('([a-z-]+)'\)/g))assert.ok(ids.includes(m[1]),'missing ID '+m[1]);
+  for(const m of script.matchAll(/\$\('([a-z-]+)'\)/g))assert.ok(ids.includes(m[1])||(['f-inventory','f-cost','f-metafields'].includes(m[1])&&script.includes("{id:'f-'+k}")),'missing ID '+m[1]);
   assert.ok(script.includes("request('import',{previewId:id,confirm:true})"));
   assert.ok(script.includes("request('rollback',{importId,recordIds:ids,confirm:true})"));
   assert.ok(!script.includes('window.confirm('));
