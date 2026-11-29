@@ -43,8 +43,10 @@ export function transformPlan(plan,{markup=0,vendor='',type='',fields={},suggest
  return {...plan,products,collections};
 }
 
-export function collectionsOnly(plan){
+export function collectionsOnly(plan,{all=false}={}){
  const deps=new Map(plan.products.filter(p=>p.existingId&&!p.issue).map(p=>[p.handle,{handle:p.handle,destinationHandle:p.destinationHandle,existingId:p.existingId,sourceId:p.sourceId??p.handle}]));
- const collections=plan.collections.map(c=>!c.input?c:c.handles.some(h=>!deps.has(h))?{...c,input:undefined,issue:'Some members are not yet present at destination; import products first'}:c);
- return {...plan,products:[],collections,dependencies:[...deps.values()]};
+ const candidates=plan.collections.map(c=>!c.input?c:c.handles.some(h=>!deps.has(h))?{...c,input:undefined,issue:'Some members are not yet present at destination; import products first',needsReview:true}:c);
+ const ready=candidates.filter(c=>c.input&&!c.issue),collections=all?candidates:ready.slice(0,250);
+ const warnings=[...plan.warnings];if(!all&&candidates.some(c=>c.issue))warnings.push('Collections with missing or unsupported members are excluded; migrate the missing products first.');
+ return {...plan,products:[],collections,dependencies:[...deps.values()],warnings};
 }

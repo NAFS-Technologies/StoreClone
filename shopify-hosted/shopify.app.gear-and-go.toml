@@ -15,3 +15,13 @@ api_version = "2026-10"
 
 [auth]
 redirect_urls = ["https://shopify.dev/apps/default-app-home/api/auth"]
+
+[product.metafields.app.storeclone_source_identity]
+name = "StoreClone source identity"
+type = "json"
+access.admin = "MERCHANT_READ"
+
+[collection.metafields.app.storeclone_source_identity]
+name = "StoreClone source identity"
+type = "json"
+access.admin = "MERCHANT_READ"

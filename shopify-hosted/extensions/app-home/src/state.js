@@ -116,7 +116,7 @@ export async function beginSession(query,plan,settings,{resume=false,now=Date.no
    if(!active)throw Error('Saved migration no longer exists.');
    await recoveryPlan(plan,active);
    const fresh=await journalRows(plan);
-   if(fresh.length!==active.rows.length||fresh.some((r,i)=>keyOf(r.kind,r.handle)!==keyOf(active.rows[i].kind,active.rows[i].handle)))throw Error('Resume requires the exact saved selection.');
+   if(fresh.length!==active.rows.length||fresh.some((r,i)=>keyOf(r.kind,r.handle)!==keyOf(active.rows[i].kind,active.rows[i].handle)||r.sourceId!==active.rows[i].sourceId||r.members&&r.members!==active.rows[i].members))throw Error('Resume requires the exact saved selection.');
    // A recently claimed batch may still be executing in another Admin tab.
    if(active.rows.some(r=>r.state==='started'||r.state==='archive_started')){
      if(now-active.updated<15*60*1000)throw Error('Another session may still be processing a batch. Reopen later; do not replay uncertain writes.');
@@ -169,7 +169,7 @@ export async function archiveDraft(query,handle){
  if(unfinished(a))throw Error('Finish or close the migration before archiving drafts.');
  const row=a?.rows.find(r=>r.kind==='product'&&r.handle===handle);
  if(!row||row.state!=='created'||!gid(row.id,'Product')||!row.updatedAt)throw Error('Only an unchanged draft created by this migration can be archived.');
- const {product}=await query('query StoreCloneArchiveCheck($id:ID!){product(id:$id){id handle status updatedAt metafield(namespace:"$app:storeclone",key:"source_identity"){value}}}',{id:row.id});
+ const {product}=await query('query StoreCloneArchiveCheck($id:ID!){product(id:$id){id handle status updatedAt metafield(namespace:"$app",key:"storeclone_source_identity"){value}}}',{id:row.id});
  const owner=JSON.stringify([a.origin,row.sourceId]);
  const matchesOwner=p=>{try{return JSON.stringify(JSON.parse(p.metafield.value))===owner}catch{return false}};
  if(product?.id!==row.id||product.handle!==row.handle||product.status!=='DRAFT'||product.updatedAt!==row.updatedAt||!matchesOwner(product))throw Error('The draft changed or is unavailable. Review it in Shopify; no rollback applied.');
@@ -180,7 +180,7 @@ export async function archiveDraft(query,handle){
  await update('archive_started');
  try{
    // Recheck immediately before writing; Shopify productUpdate has no atomic timestamp guard.
-   const {product:p}=await query('query StoreCloneArchiveCheck($id:ID!){product(id:$id){id handle status updatedAt metafield(namespace:"$app:storeclone",key:"source_identity"){value}}}',{id:row.id});
+   const {product:p}=await query('query StoreCloneArchiveCheck($id:ID!){product(id:$id){id handle status updatedAt metafield(namespace:"$app",key:"storeclone_source_identity"){value}}}',{id:row.id});
    if(p?.id!==row.id||p.handle!==row.handle||p.status!=='DRAFT'||p.updatedAt!==row.updatedAt||!matchesOwner(p))throw Error('The draft changed before archive.');
    const {productUpdate:r}=await query('mutation StoreCloneArchive($product:ProductUpdateInput!){productUpdate(product:$product){product{id status} userErrors{field message}}}',{product:{id:row.id,status:'ARCHIVED'}});
    if(r?.userErrors?.length||r?.product?.id!==row.id||r.product.status!=='ARCHIVED')throw Error('Archive not verified.');

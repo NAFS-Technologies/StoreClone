@@ -4,13 +4,13 @@ const DESTINATION = `query Destination {
 }`;
 const PRODUCTS = `query ProductHandles($after: String) {
   products(first: 250, after: $after) {
-    nodes { id handle vendor productType metafield(namespace:"$app:storeclone",key:"source_identity"){value} }
+    nodes { id handle vendor productType metafield(namespace:"$app",key:"storeclone_source_identity"){value} }
     pageInfo { hasNextPage endCursor }
   }
 }`;
 const COLLECTIONS = `query CollectionHandles($after: String) {
   collections(first: 250, after: $after) {
-    nodes { id handle metafield(namespace:"$app:storeclone",key:"source_identity"){value} }
+    nodes { id handle metafield(namespace:"$app",key:"storeclone_source_identity"){value} }
     pageInfo { hasNextPage endCursor }
   }
 }`;
@@ -91,10 +91,10 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
   for(const d of plan.dependencies||[])if(d.existingId)productIds.set(d.handle,d.existingId);
   const results = [...prior];
   const priorByKey=new Map(prior.map(r=>[r.kind+':'+r.handle,r]));
-  for(const r of prior)if(r.kind==='product'&&r.id&&['created','verified','skipped'].includes(r.status))productIds.set(r.handle,r.id);
+  for(const r of prior)if(r.kind==='product'&&r.id&&['created','verified','skipped'].includes(r.status)&&!plan.products.find(p=>p.handle===r.handle)?.issue)productIds.set(r.handle,r.id);
   const total = plan.products.length + plan.collections.length;
   const reuse=deduplicate?sharedImages(plan,query):async input=>input;
-  const marker=row=>persistent?[{namespace:'$app:storeclone',key:'source_identity',type:'json',value:JSON.stringify([plan.origin,row.sourceId??row.handle])}]:[];
+  const marker=row=>persistent?[{namespace:'$app',key:'storeclone_source_identity',type:'json',value:JSON.stringify([plan.origin,row.sourceId??row.handle])}]:[];
 
   async function run(rows, kind, create) {
     const lookup = kind === 'product' ? PRODUCT : COLLECTION;
