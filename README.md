@@ -32,7 +32,7 @@ The initial backend intentionally uses Node.js, SQLite and a single-process queu
 
 ## Tests
 
-`npm test` runs local unit/integration tests with mocked Shopify and source responses. `npm run check` also checks the application entry points. GitHub Actions installs dependencies and runs these checks. Mock tests do not replace live Shopify sandbox validation. Use a fresh development store for the first end-to-end import, and take a backup before any production migration.
+`npm test` explicitly runs the `test/*.test.mjs` unit/integration tests with mocked Shopify and source responses. Chromium browser tests run separately via `npm run test:ui` after Playwright's browser installation, so unit testing does not require a browser. `npm run check` also checks the application entry points. GitHub Actions installs dependencies and runs these checks. Mock tests do not replace live Shopify sandbox validation. Use a fresh development store for the first end-to-end import, and take a backup before any production migration.
 
 ## Storefront content iteration
 

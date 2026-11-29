@@ -17,8 +17,9 @@ jobs:
       - run: npm install --ignore-scripts
       - name: Dependency advisory report
         run: npm audit --omit=dev --audit-level=moderate
-      - run: |
-          for file in src/*.mjs public/*.js test/*.mjs; do node --check "$file"; done
+      - name: Syntax and unit/integration tests
+        run: |
+          for file in src/*.mjs public/*.js test/*.mjs scripts/*.mjs; do node --check "$file"; done
           npm test
       - name: Install Chromium for merchant UI tests
         run: npx playwright install --with-deps chromium
