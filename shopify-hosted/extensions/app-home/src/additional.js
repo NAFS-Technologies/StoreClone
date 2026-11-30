@@ -121,11 +121,12 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
    if(entity==='customers')record.payload=normalizeCustomer(r,tag);
    else if(entity==='orders')record.payload=await normalizeHistorical(r,tag,shop.currencyCode,read,options);
    else if(entity==='coupons')record.payload=normalizeCoupon(r,shop.currencyCode,sourceCurrency,{productIds:list(r.product_ids).map(id=>mappedProduct(mapping,conn.url,id).id),collectionIds:list(r.product_categories).map(id=>{const c=catalog?.collectionMappings?.get(JSON.stringify([conn.url,'woo:category:'+id]));if(!c?.id)throw Error('Coupon category mapping missing.');return c.id})});
-   else if(entity==='reviews')record.payload={...reviewExport(r,mappedProduct(mapping,conn.url,r.product_id).handle),...reviewExtras(r,conn.url,options)};
+   else if(entity==='reviews')record.payload={...reviewExport(r,mappedProduct(mapping,conn.url,r.product_id).handle),...reviewExtras(r,conn.url,options),source_review_id:baseToken};
    else if(entity==='refund_archive'){if(!list(r.refunds).length){record.skip=true}else record.payload=refundExport(r)}
    else if(entity==='customer_merge'){
     const p=normalizeCustomer(r,'scwoo-'+(await fingerprint([conn.url,'customers',r.id])).slice(0,48)),id=await exactCustomer(query,p.input.email,p.input.tags[0]);
     if(!id)record.issue=translate('no_existing_customer');
+    else if(!p.input.email)record.issue=translate('incremental_phone_conflict');
     else record.payload=await previewCustomerMerge(p,id,query);
    }
    else if(entity==='product_updates')record.payload=await previewMappedProduct(r,conn.url,mappedProduct(mapping,conn.url,r.id),read,query,{location:options.location||'',fields:options.updateFields});
@@ -184,15 +185,16 @@ function paymentsMatch(p,a){
 function orderMatches(p,a){
  try{return cents(a.totalPriceSet.shopMoney.amount)===p.expectedTotal&&cents(a.totalTaxSet.shopMoney.amount)===p.expectedTax&&a.totalPriceSet.shopMoney.currencyCode===p.input.currency&&a.totalTaxSet.shopMoney.currencyCode===p.input.currency&&(p.cancellation?['VOIDED','PENDING','EXPIRED'].includes(a.displayFinancialStatus):a.displayFinancialStatus===p.financialStatus)&&new Date(a.processedAt).getTime()===new Date(p.input.processedAt).getTime()&&(!p.input.fulfillmentStatus||a.displayFulfillmentStatus===p.input.fulfillmentStatus)&&p.cancellation===!!a.cancelledAt&&paymentsMatch(p,a)}catch{return false}
 }
-async function exactCustomer(query,mail,tag){
- if(!mail&&!tag)return null;
- const {customers}=await query('query HistoryCustomer($q:String!){customers(first:10,query:$q){nodes{id tags defaultEmailAddress{emailAddress}} pageInfo{hasNextPage}}}',{q:[mail&&'email:'+quote(mail),tag&&'tag:'+quote(tag)].filter(Boolean).join(' OR ')});
- const matches=customers.nodes.filter(c=>mail&&c.defaultEmailAddress?.emailAddress?.toLowerCase()===mail),mapped=customers.nodes.filter(c=>tag&&list(c.tags).includes(tag));
+async function exactCustomer(query,mail,tag,phone){
+ if(!mail&&!tag&&!phone)return null;
+ const {customers}=await query('query HistoryCustomer($q:String!){customers(first:10,query:$q){nodes{id tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber}} pageInfo{hasNextPage}}}',{q:[mail&&'email:'+quote(mail),!mail&&phone&&'phone:'+quote(phone),tag&&'tag:'+quote(tag)].filter(Boolean).join(' OR ')});
+ const matches=customers.nodes.filter(c=>mail?c.defaultEmailAddress?.emailAddress?.toLowerCase()===mail:phone&&c.defaultPhoneNumber?.phoneNumber===phone),mapped=customers.nodes.filter(c=>tag&&list(c.tags).includes(tag));
  if(matches.length>1||mapped.length>1||customers.pageInfo.hasNextPage||customers.nodes.some(c=>!matches.includes(c)&&!mapped.includes(c))||matches[0]&&mapped[0]&&matches[0].id!==mapped[0].id)throw Error(translate('customer_identity_conflicts'));
+ if(!mail&&phone&&matches.length&&!mapped.length)throw Error(translate('incremental_phone_conflict'));
  return mapped[0]?.id||matches[0]?.id||null;
 }
 async function historicalCustomer(p,origin,query){
- const tag=p.sourceCustomerId?'scwoo-'+(await fingerprint([origin,'customers',p.sourceCustomerId])).slice(0,48):undefined,id=await exactCustomer(query,p.mail,tag);
+ const tag=p.sourceCustomerId?'scwoo-'+(await fingerprint([origin,'customers',p.sourceCustomerId])).slice(0,48):undefined,id=await exactCustomer(query,p.mail,tag,p.sourceCustomerId?(p.input.billingAddress?.phone||p.input.shippingAddress?.phone):undefined);
  if(p.sourceCustomerId&&!id)throw Error(translate('registered_customer_not'));
  const address=p.input.shippingAddress||p.input.billingAddress;
  if(id&&address){
@@ -258,13 +260,13 @@ async function action(plan,row,query){
   return async()=>{const {fileCreate:r}=await query('mutation WooMediaCreate($files:[FileCreateInput!]!){fileCreate(files:$files){files{id fileStatus} userErrors{field}}}',{files:[p]});if(r?.userErrors?.length||r?.files?.length!==1||!r.files[0].id||r.files[0].fileStatus==='FAILED')throw Error('Media submission not confirmed.');return r.files[0];};
  }
  if(entity==='customers'){
-  if(await exactCustomer(query,p.input.email,p.input.tags?.[0]))return null;
+  if(await exactCustomer(query,p.input.email,p.input.tags?.[0],p.input.phone))return null;
   return async()=>checked(await query('mutation HistoryCustomerCreate($input:CustomerInput!){customerCreate(input:$input){customer{id} userErrors{field}}}',{input:{...p.input,addresses:p.addresses}}),'customerCreate','customer');
  }
  if(entity==='orders'){
   const tag=p.input.tags[0],{orders}=await query('query HistoryOrder($q:String!){orders(first:2,query:$q){nodes{id tags} pageInfo{hasNextPage}}}',{q:'tag:'+quote(tag)});
   const matches=orders.nodes.filter(o=>o.tags.includes(tag));
-  if(matches.length===1&&orders.nodes.length===1&&!orders.pageInfo.hasNextPage){const actual=await readOrderAudit(query,tag);if(actual.length!==1||!orderMatches(p,actual[0]))throw Error(translate('existing_order_differs'));return null;}
+  if(matches.length===1&&orders.nodes.length===1&&!orders.pageInfo.hasNextPage){const actual=await readOrderAudit(query,tag);if(actual.length!==1||!orderMatches(p,actual[0]))throw Object.assign(Error(translate('incremental_existing_order')),{reviewReason:translate('incremental_existing_order')});return null;}
   if(orders.nodes.length||orders.pageInfo.hasNextPage)throw Error('Order duplicate lookup ambiguous.');
   const customer=await historicalCustomer(p,plan.origin,query);
   const order={...p.input,lineItems:await historicalLines(plan,p.lineItems,query)};
@@ -331,7 +333,7 @@ export async function executeAdditional(plan,{query=adminQuery,confirmed=false,s
    let write;
    try{write=await action(plan,row,query)}catch(e){
     const next=advance('review');lock=await writeLock(query,lock,null,lock.recent,next);if(cursor)cursor=next;
-    results.push({position:row.position,status:'review',...(e.reviewReason===CUSTOMER_REVIEW?{reason:CUSTOMER_REVIEW}:{})});progress([...results]);continue;
+    results.push({position:row.position,status:'review',...(e.reviewReason?{reason:e.reviewReason}:{})});progress([...results]);continue;
    }
    try{
     if(write)await write();

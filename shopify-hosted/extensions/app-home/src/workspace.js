@@ -37,6 +37,7 @@ export function readRoute(path){
   if(clean==='/settings')return {page:'settings'};
   if(clean==='/additional')return {page:'additional'};
   if(clean==='/full-migration')return {page:'full-migration'};
+  if(clean==='/incremental')return {page:'incremental'};
   const match=/^\/migrations\/([a-z0-9-]+)(?:\/(products|collections|images|review|activity)(?:\/([^/]+))?)?$/.exec(clean);
   if(!match)return {page:'notfound'};
   let handle;try{handle=match[3]?decodeURIComponent(match[3]):undefined}catch{return {page:'notfound'}}

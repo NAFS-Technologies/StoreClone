@@ -29,6 +29,8 @@ These gates apply to the active `shopify-hosted/` App Home extension. The [optio
 - Simulate lost responses and stale claims. Uncertain writes remain blocked and completed records are not recreated.
 - Test old checkpoints: reports remain readable, unsafe legacy resume is rejected, and closing a reconciled checkpoint preserves destination data.
 
+- Test incremental change-window overlap, no advancement on gaps/review/demo/interruption, source switching, and phone-only identity conflicts. Verify review source IDs in the selected destination review app before deduplicating or importing repeated exports.
+
 ## Scale and cutover
 
 Measure representative live throughput, memory, rate limits and long foreground runs. Synthetic tests/page ceilings do not certify large-store capacity. Freeze source/destination during cutover and pause external order automations as appropriate. Re-scan changes, inspect all exceptions/totals, save exports and verify asynchronous media/memberships before publishing. Configure checkout, review apps and theme placement explicitly.
