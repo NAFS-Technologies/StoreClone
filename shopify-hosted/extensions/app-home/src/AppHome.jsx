@@ -3,13 +3,14 @@ import {render} from 'preact';
 import {useEffect,useMemo,useRef,useState} from 'preact/hooks';
 import {prepareImport} from './catalog.js';
 import {importCatalog,readDestination,adminQuery,destinationLocations} from './admin.js';
-import {connection,prepareWooImport} from './woo.js';
+import {prepareWooImport} from './woo.js';
 import {readState,savePreset,removePreset,safeSettings,beginSession,recoveryPlan,journalResults,unfinished,abandonPending,archiveDraft,resolveBlocked,MAX_BATCH} from './state.js';
 import {nextBatch,mappingSuggestions,transformPlan,collectionsOnly} from './controls.js';
 import {readHistory,normalizeHistory,migrationId,migrationPath,readRoute,migrationSummary,persistMigration,upsertMigration,selectCatalog,resourceStatus,filterResources,changeSelection,pageRows} from './workspace.js';
 import {Migrations,SourceCatalogs,Settings,SourceForm,OptionsForm,MigrationDetail,Catalog,ResourceDetail,Review,Activity,Unavailable} from './pages.jsx';
 
 import {FullMigration} from './FullMigration.jsx';
+import {WooConnect} from './WooConnect.jsx';
 
 const defaultFields={images:true,description:true,vendor:true,tags:true,collections:true,metadata:true};
 const runtime=()=>globalThis.shopify;
@@ -39,7 +40,7 @@ function StoreClone(){
   const [identity,setIdentity]=useState(null),[history,setHistory]=useState([]),[identityError,setIdentityError]=useState('');
   const [locations,setLocations]=useState([]),[locationError,setLocationError]=useState('');
   const [wooSession,setWooSession]=useState(null);
-  const [platform,setPlatform]=useState('shopify'),[source,setSource]=useState(''),[key,setKey]=useState(''),[secret,setSecret]=useState('');
+  const [platform,setPlatform]=useState('shopify'),[source,setSource]=useState(''),[catalogConnection,setCatalogConnection]=useState(null);
   const [percentage,setPercentage]=useState('100'),[fx,setFx]=useState('1'),[stock,setStock]=useState(''),[demo,setDemo]=useState(false),[fields,setFields]=useState({...defaultFields});
   const [plan,setPlan]=useState(null),[activeId,setActiveId]=useState(null),[excluded,setExcluded]=useState(new Set()),[excludedCollections,setExcludedCollections]=useState(new Set());
   const [permission,setPermission]=useState(false),[currency,setCurrency]=useState(false),[busy,setBusy]=useState(''),[error,setError]=useState(''),[scanProgress,setScanProgress]=useState('');
@@ -53,7 +54,7 @@ function StoreClone(){
   function resetConsent(){setPermission(false);setCurrency(false)}
   function clearPlan(){setPlan(null);setActiveId(null);setExcluded(new Set());setExcludedCollections(new Set());setResults([]);setPhase('draft');setProgress(null);setError('');resetConsent()}
   function settings(){const input=source.trim();return safeSettings({source:/^https?:\/\//i.test(input)?input:'https://'+input,platform,percentage,fx,stock,demo,fields,markup,vendor,type,suggestions,collectionOnly})}
-  function applySettings(c){setPlatform(c.platform);setSource(c.source);setPercentage(String(c.percentage));setFx(String(c.fx));setStock(c.stock||'');setDemo(c.demo);setFields({...defaultFields,...c.fields});setMarkup(String(c.markup||0));setVendor(c.vendor||'');setType(c.type||'');setSuggestions(!!c.suggestions);setCollectionOnly(!!c.collectionOnly);setKey('');setSecret('')}
+  function applySettings(c){setPlatform(c.platform);setSource(c.source);setPercentage(String(c.percentage));setFx(String(c.fx));setStock(c.stock||'');setDemo(c.demo);setFields({...defaultFields,...c.fields});setMarkup(String(c.markup||0));setVendor(c.vendor||'');setType(c.type||'');setSuggestions(!!c.suggestions);setCollectionOnly(!!c.collectionOnly);setCatalogConnection(null)}
   function showSaved(value){setSaved(value);setStateError('');setHistory(old=>{const records=value.history.map(r=>({...r,state:r.completed?(r.outcomes.review?'review':'complete'):'interrupted'}));const ids=new Set(records.map(r=>r.id));return [...records,...old.filter(r=>!ids.has(r.id))].sort((a,b)=>b.updated-a.updated).slice(0,30)})}
   async function refreshState(){try{const snapshot=await readState(adminQuery);showSaved(snapshot.value);return snapshot.value}catch(e){setStateError(e.message);return null}}
   async function manage(fn){if(running.current)return;running.current=true;setBusy('settings');setError('');try{const response=await fn();if(response?.value)showSaved(response.value);toast(translate('qy'))}catch(e){setError(e.message);toast(e.message,true);await refreshState()}finally{running.current=false;setBusy('')}}
@@ -78,15 +79,15 @@ function StoreClone(){
     if(running.current)return;
     clearPlan();setRestoring(false);setCollectionOnly(false);setMarkup('0');setVendor('');setType('');setSuggestions(false);
     if(saved?.active&&unfinished(saved.active)&&record?.id===saved.active.id){applySettings(saved.active.settings);setRestoring(true);go('/migrations/new');return}
-    setSource(record?.source||'');setPlatform(record?.platform==='woocommerce'?'woocommerce':'shopify');setKey('');setSecret('');setStock('');setFx('1');setDemo(prefs.demo);setPercentage(prefs.percentage);setFields({...prefs.fields});go('/migrations/new');
+    setSource(record?.source||'');setPlatform(record?.platform==='woocommerce'?'woocommerce':'shopify');setCatalogConnection(null);setStock('');setFx('1');setDemo(prefs.demo);setPercentage(prefs.percentage);setFields({...prefs.fields});go('/migrations/new');
   }
-  function sourceChanged(value){if(restoring)return;setSource(value);setKey('');setSecret('');setError('')}
-  function choosePlatform(value){if(restoring)return;setPlatform(value);setSource('');setKey('');setSecret('');setStock('');setFx('1');setError('')}
+  function sourceChanged(value){if(restoring)return;setSource(value);setCatalogConnection(null);setError('')}
+  function choosePlatform(value){if(restoring)return;setPlatform(value);setSource('');setCatalogConnection(null);setStock('');setFx('1');setError('')}
+  function nextWooSource(conn){setCatalogConnection(conn);setSource(conn.url);setError('');go('/migrations/new/options')}
   function nextSource(){
     try{
       const input=source.trim(),u=new URL(/^https?:\/\//i.test(input)?input:'https://'+input);
       if(u.protocol!=='https:'||u.username||u.password)throw Error(translate('y1p'));
-      if(platform==='woocommerce')connection(u.href,key.trim(),secret.trim());
       setError('');go('/migrations/new/options');
     }catch(e){setError(e.message)}
   }
@@ -105,7 +106,7 @@ function StoreClone(){
       const pct=Number(percentage);if(!Number.isInteger(pct)||pct<1||pct>100)throw Error(translate('y1r'));
       if(platform==='woocommerce'&&stock&&!locations.some(l=>l.id===stock))throw Error(translate('y1s'));
       const next=platform==='woocommerce'
-        ?await prepareWooImport(connection(url,key.trim(),secret.trim()),{percentage:pct,fx:Number(fx),location:stock,demo,fields,onPage:(entity,n,total)=>setScanProgress(entity+': '+n+(total!=null?' / '+total:'')),stop:()=>stop.current},()=>readDestination(adminQuery,{inventory:!!stock}))
+        ?await prepareWooImport(catalogConnection,{percentage:pct,fx:Number(fx),location:stock,demo,fields,onPage:(entity,n,total)=>setScanProgress(entity+': '+n+(total!=null?' / '+total:'')),stop:()=>stop.current},()=>readDestination(adminQuery,{inventory:!!stock}))
         :await prepareImport(url,demo?Math.min(pct,10):pct,readDestination);
       if(stop.current)throw Error(translate('y1t'));
       if(platform==='shopify'&&demo){next.demo=true;next.products=next.products.slice(0,20);next.collections=[]}
@@ -118,7 +119,7 @@ function StoreClone(){
       await storeRecord(migrationSummary(scanned,id,'draft',restore?journalResults(current.active):[]));
       go(migrationPath(id),true);toast(translate('qz'));
     }catch(e){setError(e instanceof TypeError?translate('y1v'):e.message||'Scan failed');toast(translate('y1w'),true)}
-    finally{running.current=false;setBusy('');setKey('');setSecret('');setScanProgress('');loading(false)}
+    finally{running.current=false;setBusy('');setCatalogConnection(null);setScanProgress('');loading(false)}
   }
   function selectRows(kind,rows,include){
     if(selectionLocked)return;
@@ -181,8 +182,10 @@ function StoreClone(){
   else if(['full-migration','incremental','cutover','migration-history'].includes(route.page))page=<FullMigration key={route.page} incremental={['incremental','cutover'].includes(route.page)} cutover={route.page==='cutover'} historyOnly={route.page==='migration-history'} identity={identity} locations={locations} onSettled={refreshState} catalogPending={!!pending} disabled={!!stateError||!!busy} {...wooProps}/>;
   else if(route.page==='additional')page=<FullMigration key="targeted" targeted identity={identity} locations={locations} disabled={!!pending||!!stateError||!!busy} {...wooProps}/>;
   else if(route.page==='settings')page=<Settings identity={identity} prefs={prefs} save={savePrefs} {...safety} busy={busy} error={error}/>;
-  else if(route.page==='new')page=<SourceForm {...{go,platform,source,secret,setKey,setSecret,error}} consumerKey={key} choosePlatform={choosePlatform} setSource={sourceChanged} next={nextSource} restoring={restoring} {...presetProps}/>;
-  else if(route.page==='options'&&(!source||platform==='woocommerce'&&(!key||!secret)&&busy!=='scan'))page=<SourceForm {...{go,platform,source,secret,setKey,setSecret,error}} consumerKey={key} choosePlatform={choosePlatform} setSource={sourceChanged} next={nextSource} restoring={restoring} {...presetProps}/>;
+  else if(route.page==='new'||route.page==='options'&&(!source||platform==='woocommerce'&&!catalogConnection&&busy!=='scan')){
+    const wooConnect=<WooConnect source={source} setSource={sourceChanged} resume={restoring} session={wooSession} setSession={setWooSession} onConnect={nextWooSource}/>;
+    page=<SourceForm {...{platform,source,wooConnect,error,choosePlatform,restoring}} setSource={sourceChanged} next={nextSource} {...presetProps}/>;
+  }
   else if(route.page==='options')page=<OptionsForm {...{go,platform,source,percentage,setPercentage,fx,setFx,stock,setStock,locations,locationError,demo,setDemo,fields,setFields,busy,error,scanProgress,scan}} stop={()=>{stop.current=true}} restoring={restoring} {...{markup,setMarkup,vendor,setVendor,type,setType,suggestions,setSuggestions}} {...presetProps}/>;
   else if(route.id&&isActive){
     if(route.handle)page=<ResourceDetail {...context} kind={route.page} handle={route.handle}/>;

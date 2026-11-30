@@ -40,7 +40,7 @@ Shopify historical order creation can change an associated customer's default ad
 ## Migration workflow
 
 1. Install in the destination store and verify scopes. Historical orders require protected customer-data access and `read_all_orders` alongside order permissions.
-2. Connect WooCommerce with its canonical HTTPS URL and a dedicated **read-only REST key**. The source must allow authenticated cross-origin requests and expose `X-WP-Total`/`X-WP-TotalPages`. In the full migration flow, **Remember WooCommerce connection** saves one encrypted connection per Shopify app installation. Unlock it with your passphrase to use it for full, incremental or targeted migrations. Reopening the app locks it again. If you lose your passphrase, forget the connection and enter the keys again.
+2. Connect WooCommerce with its canonical HTTPS URL and a dedicated **read-only REST key**. The source must allow authenticated cross-origin requests and expose `X-WP-Total`/`X-WP-TotalPages`. **Remember WooCommerce connection** saves one encrypted connection per Shopify app installation. Unlock it with your passphrase to use it for catalog, full, incremental or targeted migrations. Reopening the app locks it again. If you lose your passphrase, forget the connection and enter the keys again.
 3. Choose modules, fields, currency settings and any inventory destination. Historical orders and mapped updates require matching store currencies.
 4. Inspect the preview. Demo/sample mode performs a bounded real import after confirmation: up to 20 draft products and 5 records per other eligible module.
 5. Confirm and keep the app open. Save each CSV batch before acknowledging it. Pause finishes the current record or catalog batch.

@@ -30,6 +30,9 @@ try{
    for(const name of ['s-page','s-section','s-stack','s-box','s-heading','s-text','s-paragraph','s-button','s-link','s-select','s-option','s-text-field','s-text-area','s-number-field','s-checkbox','s-banner','s-badge','s-table','s-table-header-row','s-table-header','s-table-body','s-table-row','s-table-cell','s-thumbnail','s-search-field','s-divider','s-app-nav','s-spinner','s-modal']){
      if(customElements.get(name))continue;
      customElements.define(name,class extends HTMLElement{
+       connectedCallback(){if(name==='s-modal')this.hidden=true}
+       showOverlay(){this.hidden=false}
+       hideOverlay(){this.hidden=true}
        get value(){return this.getAttribute('value')||''}set value(v){this.setAttribute('value',String(v))}
        get checked(){return this.hasAttribute('checked')}set checked(v){this.toggleAttribute('checked',!!v)}
        get disabled(){return this.hasAttribute('disabled')}set disabled(v){this.toggleAttribute('disabled',!!v)}
@@ -60,11 +63,14 @@ try{
        else if(query.startsWith('query ExistingProduct'))data={productByIdentifier:null};
        else if(query.startsWith('query ExistingCollection'))data={collectionByIdentifier:null};
        else if(query.startsWith('mutation CreateDraft')){if(saved.active.rows.find(r=>r.handle===variables.input.handle)?.state!=='started')throw Error('Missing pre-write claim');writes.push(variables);data={productSet:{product:{id:'gid://shopify/Product/'+(41+writes.length),handle:variables.input.handle,updatedAt:'2026-11-29T00:00:00Z'},userErrors:[]}}}
+       else if(query.startsWith('mutation CreateCollection')){const {handle}=variables.collection;if(saved.active.rows.find(r=>r.handle===handle)?.state!=='started')throw Error('Missing pre-write claim');writes.push({collection:handle});data={collectionCreate:{collection:{id:'gid://shopify/Collection/3',handle,updatedAt:'2026-11-29T00:00:00Z'},userErrors:[]}}}
        else throw Error('Unexpected Shopify operation '+query.slice(0,50));
        return new Response(JSON.stringify({data}),{status:200,headers:{'Content-Type':'application/json'}});
      }
      if(url.includes('/wp-json/wc/v3/settings/general/woocommerce_currency'))return new Response(JSON.stringify({value:'USD'}),{status:200});
      if(url.includes('/wp-json/wc/v3/customers'))return new Response(JSON.stringify([{id:1,email:'fixture@example.com',first_name:'Test',last_name:'Person',billing:{},shipping:{}}]),{status:200,headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+     if(url.includes('/wp-json/wc/v3/products/categories'))return new Response(JSON.stringify([{id:1,name:'Sample catalog category',slug:'sample-catalog-category'}]),{status:200,headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+     if(url.includes('/wp-json/wc/v3/products'))return new Response('[]',{status:200,headers:{'X-WP-Total':'0','X-WP-TotalPages':'0'}});
      if(url.startsWith('https://source.example.com/'))return new Response(JSON.stringify(new URL(url).pathname==='/collections.json'?{collections:[]}:{products}),{status:200,headers:{'Content-Type':'application/json'}});
      return original(input,opts);
    };
@@ -72,7 +78,7 @@ try{
  await page.goto(base);
  const heading=async text=>page.waitForFunction(t=>document.querySelector('s-page')?.getAttribute('heading')===t,text,{timeout:15000});
  const action=async text=>{const target=page.locator('s-page s-button').filter({hasText:text}).first();assert.equal(await target.evaluate(el=>el.disabled),false,text+' must be enabled');return target.evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})))};
- const field=async(label,value)=>page.locator('[label="'+label+'"]').first().evaluate((el,v)=>{if(typeof v==='boolean')el.checked=v;else el.value=v;el.dispatchEvent(new Event(typeof v==='boolean'?'change':'input',{bubbles:true,composed:true}))},value);
+ const field=async(label,value)=>page.locator('[label="'+label+'"]').first().evaluate((el,v)=>{if(typeof v==='boolean')el.checked=v;else el.value=v;el.dispatchEvent(new Event(typeof v==='boolean'||el.localName==='s-select'?'change':'input',{bubbles:true,composed:true}))},value);
  const link=async text=>page.locator('s-page s-link').filter({hasText:text}).first().evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})));
  await heading('Migrations');await page.waitForFunction(()=>document.body.textContent.includes('Start your first migration'));
  await action('New migration');await heading('New migration');
@@ -91,7 +97,13 @@ try{
  assert.equal(await page.evaluate(()=>window.__writes.length),0);
  await field('I have permission to reuse this catalog and its images.',true);
  await field('I verified the source prices for USD; no conversion is applied.',true);
- await page.locator('s-modal#confirm-import s-button[slot="primary-action"]').evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})));
+ const confirmation=page.locator('s-modal#confirm-import');
+ const confirmImport=async()=>{await action('Import catalog');await confirmation.waitFor({state:'visible'});await confirmation.locator('s-button[slot="primary-action"]').click()};
+ await action('Import catalog');await confirmation.waitFor({state:'visible'});
+ assert.equal(await page.evaluate(()=>window.__writes.length),0);
+ await confirmation.locator('s-button[slot="secondary-actions"]').click();await confirmation.waitFor({state:'hidden'});
+ assert.equal(await page.evaluate(()=>window.__writes.length),0);
+ await confirmImport();
  await heading('Migration activity');
  await page.waitForFunction(()=>document.body.textContent.includes('2 of 2 records processed'));
  await page.waitForFunction(()=>window.__saved?.history?.[0]?.completed===true);
@@ -142,6 +154,22 @@ try{
  assert.ok(reportCsv.startsWith('\uFEFF'));assert.match(reportCsv,/customers/);
  assert.equal(await page.locator('s-text-area').count(),0);await action('Show CSV');
  assert.equal(await page.locator('s-text-area').evaluate(el=>el.value),reportCsv.slice(1));
+ await page.locator('s-app-nav s-link[href="/migrations"]').click();await heading('Migrations');
+ await action('New migration');await heading('New migration');await field('Source platform','woocommerce');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await page.locator('s-text-field[label="Consumer secret"]').count(),0);
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');await heading('Migration options');
+ await action('Scan catalog');await heading('https://source.example.com');
+ await action('Collections only');await action('Review migration');await heading('Review migration');
+ await field('I have permission to reuse this catalog and its images.',true);
+ await field('I verified USD → USD at multiplier 1.',true);
+ await action('Import catalog');await confirmation.waitFor({state:'visible'});
+ assert.match(await confirmation.textContent(),/0 new products and 1 new collections/);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[{customer:true}]);
+ await confirmation.locator('s-button[slot="primary-action"]').click();await heading('Migration activity');
+ await page.waitForFunction(()=>window.__saved?.active?.rows?.[0]?.state==='created');
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[{customer:true},{collection:'sample-catalog-category'}]);
  assert.deepEqual(errors,[]);
- console.log('PASS: hosted compiled Preact routes, catalog journey and unified WooCommerce customer migration (mocked Shopify host).');
+ console.log('PASS: catalog confirmation and cancel, WooCommerce connection reuse and collection-only submission (mocked Shopify host).');
 }finally{await browser.close();await new Promise(r=>server.close(r))}

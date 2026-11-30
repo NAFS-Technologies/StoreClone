@@ -48,7 +48,7 @@ export function WooConnect({disabled,source,setSource,resume,session,setSession,
     return work(async()=>{
       const input = source.trim();
       const conn = reuse ? unlocked : connection(/^https:\/\//i.test(input)?input:'https://'+input,key.trim(),secret.trim());
-      if (!conn || resume && conn.url!==source) throw Error(translate('zA9'));
+      if (!conn || resume && conn.url!==source.replace(/\/+$/,'')) throw Error(translate('zA9'));
       if (!reuse && remember && snapshot && !snapshot.value) {
         if (passphrase!==confirm) throw Error(translate('zAa'));
         const encrypted = await sealWooConnection(snapshot.ownerId,conn,passphrase);

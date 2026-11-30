@@ -1,5 +1,5 @@
 import {translate} from './i18n.js';
-import {useEffect,useMemo,useState} from 'preact/hooks';
+import {useEffect,useMemo,useRef,useState} from 'preact/hooks';
 import {checkHistoricalOrders} from './additional.js';
 import {migrationPath,resourceStatus,filterResources,pageRows} from './workspace.js';
 
@@ -59,17 +59,15 @@ export function SourceCatalogs({history,activeId,activePlan,beginNew}){
     {history.length?<Table rows={sources} columns={[{label:'Source',slot:'primary'},{label:translate('r13'),slot:'inline'},{label:translate('r1e'),numeric:true,slot:'labeled'},{label:translate('r15'),slot:'secondary'},{label:'Action',slot:'labeled'}]} filters={<Filters query={q} setQuery={setQ} label={translate('yy1')}/>} renderRow={r=>[<s-link href={migrationPath(r.id)}>{r.source}</s-link>,platformName(r.platform),fmt(r.sourceProductCount),when(r.updated),activePlan&&r.id===activeId?<s-link href={linkTo(activeId,'products')}>{translate('r1v')}</s-link>:<s-button onClick={()=>beginNew(r)}>{translate('r1w')}</s-button>]}/>:<Empty heading={translate('yy2')} action={<s-button onClick={()=>beginNew()} variant="primary">{translate('qk')}</s-button>}>{translate('y5')}</Empty>}
   </s-page>
 }
-export function SourceForm({go,platform,source,consumerKey,secret,setKey,setSecret,error,choosePlatform,setSource,next,restoring,presets,loadPreset,deletePreset}){
+export function SourceForm({platform,source,wooConnect,error,choosePlatform,setSource,next,restoring,presets,loadPreset,deletePreset}){
   return <s-page heading={translate('q2')} inlineSize="small">
-    <Back href="/migrations">Migrations</Back><s-button slot="primary-action" variant="primary" disabled={!source.trim()||platform==='woocommerce'&&(!consumerKey.trim()||!secret.trim())} onClick={next}>{translate('r1x')}</s-button>
+    <Back href="/migrations">Migrations</Back>{platform==='shopify'&&<s-button slot="primary-action" variant="primary" disabled={!source.trim()} onClick={next}>{translate('r1x')}</s-button>}
     <Notice error={error}/>
     {!restoring&&!!presets?.length&&<s-section heading={translate('yy3')}><s-stack gap="small">{presets.map(p=><s-stack key={p.name} direction="inline" gap="small"><s-text>{p.name}</s-text><s-button onClick={()=>loadPreset(p.settings)}>{translate('r1y')}</s-button><s-button onClick={()=>deletePreset(p.name)}>Remove</s-button></s-stack>)}</s-stack></s-section>}
     <s-section heading={translate('r10')}>
       <s-stack gap="base">
         <s-select label={translate('q3')} disabled={restoring} value={platform} onChange={e=>choosePlatform(inputValue(e))}><s-option value="shopify">Shopify</s-option><s-option value="woocommerce">{translate('r1z')}</s-option></s-select>
-        <s-text-field label={platform==='woocommerce'?translate('y6'):translate('y7')} placeholder={translate('yy4')} disabled={restoring} value={source} onInput={e=>setSource(inputValue(e))}/>
-        {platform==='woocommerce'&&<><s-text-field label={translate('r11')} type="password" value={consumerKey} onInput={e=>setKey(inputValue(e))}/><s-text-field label={translate('q4')} type="password" value={secret} onInput={e=>setSecret(inputValue(e))}/><s-paragraph>{translate('y8')}</s-paragraph></>}
-        {platform==='shopify'&&<s-paragraph>{translate('y9')}</s-paragraph>}
+        {platform==='woocommerce'?wooConnect:<><s-text-field label={translate('y7')} placeholder={translate('yy4')} disabled={restoring} value={source} onInput={e=>setSource(inputValue(e))}/><s-paragraph>{translate('y9')}</s-paragraph></>}
       </s-stack>
     </s-section>
   </s-page>
@@ -161,17 +159,19 @@ export function ResourceDetail({kind,handle,plan,activePlan,activeId,excluded,ex
   </s-page>
 }
 export function Review({activePlan:p,activeId,permission,currency,setPermission,setCurrency,runImport,busy,error,headerWarning,blocked,restoring}){
+  const confirmation=useRef(null);
   const counts=countsFor(p),newProducts=p.products.filter(r=>r.input).length,newCollections=p.collections.filter(r=>r.input).length;
   const skipped=p.products.length+p.collections.length-newProducts-newCollections,overLimit=p.products.length+p.collections.length>500;
+  const cannotImport=!permission||!currency||!!busy||blocked||overLimit||(!restoring&&newProducts+newCollections===0);
   return <s-page heading={translate('qd')}>
     <Back href={migrationPath(activeId)}>Migration</Back>
-    <s-button slot="primary-action" variant="primary" commandFor="confirm-import" command="--show" disabled={!permission||!currency||!!busy||blocked||overLimit||(!restoring&&newProducts+newCollections===0)}>{translate('qt')}</s-button>
+    <s-button slot="primary-action" variant="primary" disabled={cannotImport} onClick={()=>confirmation.current?.showOverlay()}>{translate('qt')}</s-button>
     {headerWarning}<Notice error={error}/>{overLimit&&<s-banner tone="warning">{translate('yv')}</s-banner>}
     <s-section heading={translate('qe')}><s-stack gap="base"><Info label="Source">{p.origin}</Info><Info label={translate('r19')}>{p.target.name||p.target.domain}</Info><s-divider/><Info label={translate('yy14')}>{fmt(newProducts)}</Info><Info label={translate('yw')}>{fmt(newCollections)}</Info><Info label={translate('qf')}>{fmt(skipped)}</Info><Info label="Images">{fmt(counts.images)}</Info><s-link href={linkTo(activeId,'products')}>{translate('yx')}</s-link><s-link href={linkTo(activeId,'collections')}>{translate('yy')}</s-link></s-stack></s-section>
     {skipped>0&&<s-banner tone="warning">{fmt(skipped)}{translate('yz')}</s-banner>}
     <s-section heading={translate('r1g')}><s-stack gap="base"><s-checkbox label={translate('y10')} checked={permission} onChange={e=>setPermission(checkedValue(e))}/><s-checkbox label={p.sourceCurrency?'I verified '+p.sourceCurrency+' → '+p.target.currency+translate('t9')+p.fx+'.':translate('y11')+p.target.currency+translate('y12')} checked={currency} onChange={e=>setCurrency(checkedValue(e))}/></s-stack></s-section>
     <s-section slot="aside" heading={translate('qg')}><s-stack gap="small"><Info label={translate('r1e')}>Create as draft</Info><Info label={translate('qh')}>Skip matching handles</Info><Info label={translate('r1h')}>Keep StoreClone open</Info></s-stack></s-section>
-    <s-modal id="confirm-import" heading={translate('y13')}><s-paragraph>This will submit {fmt(newProducts)} new products and {fmt(newCollections)} new collections to {p.target.domain}{translate('y14')}</s-paragraph><s-button slot="secondary-actions" commandFor="confirm-import" command="--hide">Cancel</s-button><s-button slot="primary-action" variant="primary" commandFor="confirm-import" command="--hide" disabled={!permission||!currency||!!busy||blocked||overLimit} onClick={runImport}>{translate('qt')}</s-button></s-modal>
+    <s-modal id="confirm-import" ref={confirmation} heading={translate('y13')}><s-paragraph>This will submit {fmt(newProducts)} new products and {fmt(newCollections)} new collections to {p.target.domain}{translate('y14')}</s-paragraph><s-button slot="secondary-actions" onClick={()=>confirmation.current?.hideOverlay()}>Cancel</s-button><s-button slot="primary-action" variant="primary" disabled={cannotImport} onClick={()=>{confirmation.current?.hideOverlay();void runImport()}}>{translate('qt')}</s-button></s-modal>
   </s-page>
 }
 export function Activity({activePlan:p,activeId,phase,results,busy,progress,error,headerWarning,stop,runImport,permission,currency,beginNew}){
