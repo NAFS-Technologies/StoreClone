@@ -12,7 +12,8 @@
     "check": "node --check src/server.mjs && node --check public/app.js && npm test",
     "preflight:shopify": "node scripts/shopify-preflight.mjs",
     "preflight:hosted": "node scripts/hosted-preflight.mjs",
-    "test:ui": "node scripts/test-ui.mjs"
+    "test:ui": "node scripts/test-ui.mjs",
+    "benchmark:hosted": "node --expose-gc --max-old-space-size=256 --import ./test/helpers/hosted-runtime.mjs scripts/benchmark-hosted-history.mjs"
   },
   "dependencies": {
     "cheerio": "1.1.2",

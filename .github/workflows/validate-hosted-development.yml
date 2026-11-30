@@ -1,0 +1,25 @@
+name: Validate hosted development-store API
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: storeclone-development-preflight
+  cancel-in-progress: false
+jobs:
+  preflight:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: storeclone-development
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - name: Validate API version, store plan, scopes and GraphQL schema (read-only)
+        env:
+          STORECLONE_HOSTED_TEST_SHOP: ${{ vars.STORECLONE_HOSTED_TEST_SHOP }}
+          STORECLONE_HOSTED_TEST_TOKEN: ${{ secrets.STORECLONE_HOSTED_TEST_TOKEN }}
+        run: npm run preflight:hosted

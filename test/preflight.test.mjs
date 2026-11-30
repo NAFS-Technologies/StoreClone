@@ -33,3 +33,14 @@ test('preflight prohibits writes and verifies returned API version',async()=>{
   await assert.rejects(readOnlyGql(shop,'query Q { shop { name } }',{fetcher}),/Unexpected Shopify API version/);
   assert.equal(calls,1);
 });
+
+
+test('hosted live schema preflight refuses non-development or mismatched stores before schema introspection',async()=>{
+ const {verifyDevelopmentShop}=await import('../scripts/hosted-preflight.mjs');
+ const config={domain:'fixture.myshopify.com',token:'not-a-real-token'};
+ for(const [domain,partnerDevelopment,valid] of [['fixture.myshopify.com',true,true],['fixture.myshopify.com',false,false],['different.myshopify.com',true,false]]){
+  let calls=0;const options={fetcher:async(url,req)=>{calls++;assert.match(JSON.parse(req.body).query,/^query HostedDevelopmentGuard/);assert.equal(req.redirect,'error');return {ok:true,headers:{get:()=> '2026-10'},json:async()=>({data:{shop:{myshopifyDomain:domain,plan:{partnerDevelopment}}}})}}};
+  if(valid)assert.equal(await verifyDevelopmentShop(config,options),true);else await assert.rejects(verifyDevelopmentShop(config,options),/development store/);
+  assert.equal(calls,1);
+ }
+});

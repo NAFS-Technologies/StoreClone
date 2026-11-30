@@ -112,3 +112,7 @@ Only Preact ships as a runtime dependency. Shopify CLI, the extension SDK and es
 - [Optional server implementation](docs/LEGACY-SERVER.md) and [historical server gates](docs/LEGACY-SERVER-RELEASE-GATES.md)
 
 The original root Node/SQLite implementation is retained as a separate reference. Its Docker, queue, synchronization and billing setup is not part of the active Shopify-hosted deployment.
+
+### Migration verification
+
+The `hosted-scale` CI job runs `npm run benchmark:hosted` against generated synthetic pages and an in-memory Shopify checkpoint API. It covers 132k customers, 198k orders and a 100,001-row paused/resumed refund archive. Run the separate protected **Validate hosted development-store API** workflow using authorized development-store credentials, then complete the live fixture checks in [release gates](docs/RELEASE-GATES.md). Neither the scale job nor read-only preflight is a production throughput certification.
