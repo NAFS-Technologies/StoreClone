@@ -62,6 +62,32 @@ test('new orders require a verified payment ledger before their checkpoint is re
  assert.equal(valid.writes,1);assert.equal(valid.stored.pending,null);
 });
 
+test('development order writes retain rate-limit spacing across batches',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:1_700_000_000_000});
+ const d=destination({exists:false});
+ const query=async(q,v)=>{
+  if(q.startsWith('query HistoryPermissions')){
+   const permissions=await d.query(q,v);
+   return {...permissions,shop:{...shop,plan:{partnerDevelopment:true,displayName:'Development'}}};
+  }
+  if(q.startsWith('query OrderDuplicateIdentity'))return {orders:{nodes:[],pageInfo:{hasNextPage:false}}};
+  return d.query(q,v);
+ };
+ const first=await executeAdditional(plan(),{query,confirmed:true});
+ assert.equal(first[0].status,'created');
+ assert.equal(d.stored.orderAt,Date.now());
+ d.actual.id='gid://shopify/Order/2';
+ const next=plan();next.records[0].token='d'.repeat(64);
+ const second=executeAdditional(next,{query,confirmed:true});
+ await new Promise(resolve=>setImmediate(resolve));
+ t.mock.timers.tick(12_499);
+ assert.equal(d.writes,1);
+ t.mock.timers.tick(1);
+ assert.equal((await second)[0].status,'created');
+ assert.equal(d.writes,2);
+ assert.equal(d.stored.orderAt,Date.now());
+});
+
 test('invalid or inverted historical dates cannot silently change payment history',()=>{
  for(const patch of [
   {status:'processing',date_paid_gmt:'not-a-date'},

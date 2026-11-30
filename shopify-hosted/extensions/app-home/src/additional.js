@@ -26,7 +26,7 @@ function checked(data,key,record){
 }
 export async function verifyAccess(query,entity){
  if(!Object.hasOwn(access,entity))throw Error(translate('z2'));
- const {currentAppInstallation,shop}=await query('query HistoryPermissions{currentAppInstallation{id accessScopes{handle}} shop{myshopifyDomain currencyCode}}');
+ const {currentAppInstallation,shop}=await query('query HistoryPermissions{currentAppInstallation{id accessScopes{handle}} shop{myshopifyDomain currencyCode plan{partnerDevelopment displayName}}}');
  const granted=new Set(currentAppInstallation.accessScopes.map(s=>s.handle));
  const missing=access[entity].filter(s=>!granted.has(s)&&!(s.startsWith('read_')&&granted.has('write_'+s.slice(5))));
  if(missing.length)throw Error(translate('tt')+missing.join(', ')+translate('z3'));
@@ -256,15 +256,15 @@ async function historicalLines(plan,lines,query){
 const LOCK='history_pending_v1';
 export async function readHistoryLock(query=adminQuery){
  const {currentAppInstallation:a}=await query('query HistoryLock{currentAppInstallation{id metafield(namespace:"storeclone",key:"history_pending_v1"){value compareDigest}}}');
- const m=a.metafield;let pending=null,recent=[],cursor=null;
+ const m=a.metafield;let pending=null,recent=[],cursor=null,orderAt=0;
  if(!/^gid:\/\/shopify\/AppInstallation\/\d+$/.test(a?.id||'')||m&&typeof m.compareDigest!=='string')throw Error(translate('z12'));
- if(m){const v=JSON.parse(m.value);if(v.pending!==null&&(!/^[a-f0-9]{64}$/.test(v.pending?.token||'')||!Object.hasOwn(access,v.pending?.entity)))throw Error(translate('z13'));pending=v.pending;recent=v.recent||[];cursor=v.cursor||null;if(cursor&&(!/^[a-f0-9]{64}$/.test(cursor.key)||!/^[a-f0-9]{64}$/.test(cursor.fingerprint)||typeof cursor.outcomes!=='string'||!/^[csr]{0,100}$/.test(cursor.outcomes)))throw Error(translate('z14'));if(!Array.isArray(recent)||recent.length>500||recent.some(t=>! /^[a-f0-9]{64}$/.test(t)))throw Error(translate('z4u'));}
- return {ownerId:a.id,compareDigest:m?.compareDigest??null,pending,recent,cursor};
+ if(m){const v=JSON.parse(m.value);if(v.pending!==null&&(!/^[a-f0-9]{64}$/.test(v.pending?.token||'')||!Object.hasOwn(access,v.pending?.entity)))throw Error(translate('z13'));pending=v.pending;recent=v.recent||[];cursor=v.cursor||null;orderAt=v.orderAt??0;if(!Number.isSafeInteger(orderAt)||orderAt<0)throw Error(translate('z13'));if(cursor&&(!/^[a-f0-9]{64}$/.test(cursor.key)||!/^[a-f0-9]{64}$/.test(cursor.fingerprint)||typeof cursor.outcomes!=='string'||!/^[csr]{0,100}$/.test(cursor.outcomes)))throw Error(translate('z14'));if(!Array.isArray(recent)||recent.length>500||recent.some(t=>! /^[a-f0-9]{64}$/.test(t)))throw Error(translate('z4u'));}
+ return {ownerId:a.id,compareDigest:m?.compareDigest??null,pending,recent,cursor,orderAt};
 }
-async function writeLock(query,lock,pending,recent=lock.recent,cursor=lock.cursor){
- const {metafieldsSet:r}=await query('mutation HistoryCheckpoint($fields:[MetafieldsSetInput!]!){metafieldsSet(metafields:$fields){metafields{compareDigest} userErrors{code}}}',{fields:[{ownerId:lock.ownerId,namespace:'storeclone',key:LOCK,type:'json',value:JSON.stringify({pending,recent,cursor}),compareDigest:lock.compareDigest}]});
+async function writeLock(query,lock,pending,recent=lock.recent,cursor=lock.cursor,orderAt=lock.orderAt){
+ const {metafieldsSet:r}=await query('mutation HistoryCheckpoint($fields:[MetafieldsSetInput!]!){metafieldsSet(metafields:$fields){metafields{compareDigest} userErrors{code}}}',{fields:[{ownerId:lock.ownerId,namespace:'storeclone',key:LOCK,type:'json',value:JSON.stringify({pending,recent,cursor,...(orderAt?{orderAt}:{})}),compareDigest:lock.compareDigest}]});
  if(r?.userErrors?.length||!r?.metafields?.[0]?.compareDigest)throw Error(translate('z16'));
- return {...lock,compareDigest:r.metafields[0].compareDigest,pending,recent,cursor};
+ return {...lock,compareDigest:r.metafields[0].compareDigest,pending,recent,cursor,orderAt};
 }
 export async function clearHistoryLock(query=adminQuery,confirmed=false){
  if(!confirmed)throw Error(translate('z17'));
@@ -332,6 +332,7 @@ export async function executeAdditional(plan,{query=adminQuery,confirmed=false,s
  if(!confirmed||exportOnly(plan.entity))throw Error(translate('z1o'));
  const shop=await verifyAccess(query,plan.entity);
  if(shop.myshopifyDomain!==plan.shop.myshopifyDomain||shop.currencyCode!==plan.shop.currencyCode)throw Error(translate('z6h'));
+ const paceOrders=plan.entity==='orders'&&(shop.plan?.partnerDevelopment||/trial/i.test(shop.plan?.displayName||''));
  let lock=await readHistoryLock(query);if(lock.pending)throw Error(translate('z1q'));
  let cursor=null;
  if(resumeKey){
@@ -363,10 +364,12 @@ export async function executeAdditional(plan,{query=adminQuery,confirmed=false,s
    }
    let created;
    try{
+    // Shopify limits order creation to five per minute on development and trial stores.
+    if(write&&paceOrders&&lock.orderAt){const wait=12500-Math.max(0,Date.now()-lock.orderAt);if(wait>0)await new Promise(resolve=>setTimeout(resolve,wait));}
     created=write?await write():null;
     status=write?'created':'skipped';
     const next=advance(status);
-    lock=await writeLock(query,lock,null,[...lock.recent.filter(t=>t!==row.token),row.token].slice(-500),next);if(cursor)cursor=next;
+    lock=await writeLock(query,lock,null,[...lock.recent.filter(t=>t!==row.token),row.token].slice(-500),next,created&&paceOrders?Date.now():lock.orderAt);if(cursor)cursor=next;
    }catch{
     // Preserve pending claim, do not advance durable cursor or retry.
     results.push({position:row.position,status:'review'});progress([...results]);break;
