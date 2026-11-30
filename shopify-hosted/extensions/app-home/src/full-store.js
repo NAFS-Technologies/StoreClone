@@ -29,7 +29,7 @@ export function fullStoreConfig(input){
 async function totalFor(conn,entity,fetcher,window={}){
  const response=await sourcePage(conn,entity,1,fetcher,window,1);
  const total=Number(response.total);
- if(response.total==null||response.pages==null||!Number.isSafeInteger(total)||total<0||total>200000||Number(response.pages)!==total||!Array.isArray(response.body)||response.body.length!==Math.min(total,1))throw Error(translate('z3y'));
+ if(response.total==null||response.pages==null||!Number.isSafeInteger(total)||total<0||total>1000000||Number(response.pages)!==total||!Array.isArray(response.body)||response.body.length!==Math.min(total,1))throw Error(translate('z3y'));
  return total;
 }
 export async function previewFullStore(conn,input,{query=adminQuery,fetcher=fetch,progress=()=>{},stop=()=>false,authorized=false}={}){

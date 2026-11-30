@@ -173,3 +173,13 @@ export async function customerMergeAction(p,query){
   return {id:p.id};
  };
 }
+
+export function mappedGroups(p){
+ return [...Object.keys(p.scalar),...['prices','cost','stock','additions','images'].filter(k=>k==='prices'?p.patches.some(v=>'price' in v||'compareAtPrice' in v):k==='cost'?p.patches.some(v=>v.inventoryItem):k==='stock'?p.quantities.length:p[k]?.length)];
+}
+export function selectMappedGroups(p,accept){
+ const scalar=Object.fromEntries(Object.entries(p.scalar).filter(([k])=>accept(k)));
+ const patches=p.patches.map(({id,inventoryItem,...prices})=>({id,...(accept('prices')?prices:{}),...(inventoryItem&&accept('cost')?{inventoryItem}:{})})).filter(v=>Object.keys(v).length>1);
+ const quantities=accept('stock')?p.quantities:[],additions=accept('additions')?p.additions||[]:[],images=accept('images')?p.images||[]:[];
+ return {...p,scalar,patches,quantities,additions,images,changeCount:Object.keys(scalar).length+patches.length+quantities.length+additions.length+images.length};
+}

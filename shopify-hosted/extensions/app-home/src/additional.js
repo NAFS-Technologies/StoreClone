@@ -11,7 +11,7 @@ import {adminQuery,readDestination} from './admin.js';
 import {descriptionHtml,publicHttps} from './catalog.js';
 import {normalizeCustomer,normalizeOrder,normalizeCoupon,cents,reviewExport,refundExport,exportCsv} from './history-normalize.js';
 
-export const modules={customers:'Customers and addresses',orders:'Historical orders',reviews:'Product reviews (CSV)',refund_archive:'Refund archive (CSV)',coupons:'Discount coupons',pages:'WordPress pages',posts:'WordPress posts',redirects:'Product URL redirects',product_updates:'Update explicitly mapped products',customer_merge:'Fill missing customer details',orders_audit:'Order financial reconciliation (CSV)',category_menu:'Category hierarchy menu',media:'WordPress media files',configuration:'Shipping and tax configuration (CSV)'};
+export const modules={customers:translate('r2'),orders:translate('r3'),reviews:translate('r4'),refund_archive:translate('r5'),coupons:translate('r6'),pages:translate('r7'),posts:translate('r8'),redirects:translate('r9'),product_updates:translate('ra'),customer_merge:translate('rb'),orders_audit:translate('rc'),category_menu:translate('rd'),media:translate('re'),configuration:translate('rf')};
 const access={customers:['write_customers'],orders:['write_customers','write_orders','read_all_orders'],coupons:['write_discounts'],pages:['write_content'],posts:['write_content'],redirects:['write_online_store_navigation','read_products'],reviews:['read_products'],refund_archive:[],product_updates:['write_products'],customer_merge:['write_customers'],orders_audit:['read_orders','read_all_orders'],category_menu:['write_online_store_navigation','read_products'],media:['read_files','write_files'],configuration:[]};
 export const exportOnly=k=>['reviews','refund_archive','orders_audit','configuration'].includes(k);
 const quote=s=>'"'+String(s).replace(/\\/g,'\\\\').replace(/"/g,'\\"')+'"';
@@ -61,7 +61,7 @@ function pageCheck(r,page){
  if(!Array.isArray(r.body)||r.body.length>100||r.body.some((x,i)=>!Number.isSafeInteger(x.id)||x.id<=0||i&&r.body[i-1].id>=x.id))throw Error(translate('z6'));
  if(r.total==null||r.pages==null)throw Error(translate('z7'));
  const total=Number(r.total),pages=Number(r.pages);
- if(!Number.isSafeInteger(total)||total<0||total>200000||pages!==Math.ceil(total/100)||r.body.length!==Math.min(100,Math.max(0,total-(page-1)*100))||page>Math.max(1,pages))throw Error(translate('z8'));
+ if(!Number.isSafeInteger(total)||total<0||total>1000000||pages!==Math.ceil(total/100)||r.body.length!==Math.min(100,Math.max(0,total-(page-1)*100))||page>Math.max(1,pages))throw Error(translate('z8'));
  return {total,pages};
 }
 function contentInput(r,entity,blogId){
@@ -87,7 +87,7 @@ async function resolveBlog(query,handle){
 }
 export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=false,authorized=false,expectedTotal,previousLastId,mappedProducts,options={}},query=adminQuery,fetcher=fetch){
  if(!authorized)throw Error(translate('zf'));
- if(!Number.isSafeInteger(page)||page<1||page>2000)throw Error(translate('zg'));
+ if(!Number.isSafeInteger(page)||page<1||page>10000)throw Error(translate('zg'));
  const shop=await verifyAccess(query,entity);
  const params=cutoverWindow(options.modifiedAfter,options.modifiedBefore);
  if(params.modified_after&&!['orders','orders_audit','product_updates'].includes(entity))throw Error(translate('zh'));
