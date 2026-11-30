@@ -7,17 +7,20 @@ import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 const shop={myshopifyDomain:'target.myshopify.com',currencyCode:'BDT'};
 const conn=connection('https://source.example.com','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
 const sourceOrder={id:5,currency:'BDT',status:'completed',customer_id:0,date_created_gmt:'2020-01-01T12:00:00',date_paid_gmt:'2020-01-01T12:10:00',date_completed_gmt:'2020-01-02T12:10:00',billing:{},total:'105.00',total_tax:'5.00',discount_total:'0.00',shipping_total:'0.00',line_items:[{name:'Product',quantity:1,total:'100.00',subtotal:'100.00',total_tax:'5.00'}],shipping_lines:[],fee_lines:[],refunds:[]};
-const payload=()=>normalizeOrder(sourceOrder,'scwoo-test','BDT');
+const orderTag='scwoo-'+'a'.repeat(48);
+const payload=()=>normalizeOrder(sourceOrder,orderTag,'BDT');
 const plan=()=>({entity:'orders',shop,origin:conn.url,mapping:new Map(),records:[{token:'c'.repeat(64),position:1,payload:payload()}]});
 const money=amount=>({shopMoney:{amount,currencyCode:'BDT'}});
 function destination({exists=true,patch={}}={}){
  let stored=null,revision=0,writes=0,reads=0;
- const actual={id:'gid://shopify/Order/1',tags:['scwoo-test'],processedAt:'2020-01-01T12:00:00.000Z',cancelledAt:null,totalPriceSet:money('105.00'),totalTaxSet:money('5.00'),totalReceivedSet:money('105.00'),totalRefundedSet:money('0.00'),netPaymentSet:money('105.00'),displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED',transactions:[{kind:'SALE',status:'SUCCESS'}],...patch};
+ const actual={id:'gid://shopify/Order/1',tags:[orderTag],processedAt:'2020-01-01T12:00:00.000Z',cancelledAt:null,totalPriceSet:money('105.00'),totalTaxSet:money('5.00'),totalReceivedSet:money('105.00'),totalRefundedSet:money('0.00'),netPaymentSet:money('105.00'),displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED',transactions:[{kind:'SALE',status:'SUCCESS'}],...patch};
  const query=async(q,v)=>{
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:['write_customers','write_orders','read_all_orders'].map(handle=>({handle}))}};
   if(q.startsWith('query HistoryLock'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:stored?{value:JSON.stringify(stored),compareDigest:String(revision)}:null}};
   if(q.startsWith('mutation HistoryCheckpoint')){assert.equal(v.fields[0].compareDigest,stored?String(revision):null);stored=JSON.parse(v.fields[0].value);return {metafieldsSet:{metafields:[{compareDigest:String(++revision)}],userErrors:[]}}}
-  if(q.startsWith('query HistoryOrder'))return {orders:{nodes:exists?[actual]:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query OrderDuplicateIdentity'))return {orders:{nodes:exists?[actual]:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query OrderDuplicateLegacy'))return {orders:{nodes:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query CutoverMatchedOrder')){reads++;return {order:actual}}
   if(q.startsWith('query CutoverOrderAudit')){reads++;return {orders:{nodes:[actual],pageInfo:{hasNextPage:false}}}}
   if(q.startsWith('query ImportedOrderMoney')){reads++;return {order:actual}}
   if(q.startsWith('mutation HistoryOrderCreate')){writes++;exists=true;return {orderCreate:{order:actual,userErrors:[]}}}
@@ -77,7 +80,7 @@ test('invalid or inverted historical dates cannot silently change payment histor
 test('historical addresses cannot replace an existing customer default or alter marketing consent',async()=>{
  const email='customer@example.com',id='gid://shopify/Customer/1';
  const billing={email,first_name:'Current',last_name:'Customer',address_1:'Old Road',country:'BD',city:'Dhaka'};
- const p=plan();p.records[0].payload=normalizeOrder({...sourceOrder,billing},'scwoo-test','BDT');
+ const p=plan();p.records[0].payload=normalizeOrder({...sourceOrder,billing},orderTag,'BDT');
  assert.equal(Object.hasOwn(p.records[0].payload.input,'buyerAcceptsMarketing'),false);
  for(const same of [false,true]){
   const d=destination({exists:false});
@@ -130,7 +133,7 @@ test('opt-in manual historical payment only records a fully outstanding matching
  const pending={totalReceivedSet:money('0.00'),netPaymentSet:money('0.00'),displayFinancialStatus:'PENDING',transactions:[],currentTotalPriceSet:money('105.00'),totalOutstandingSet:money('105.00')};
  for(const invalid of [null,{transactions:[{kind:'AUTHORIZATION',status:'SUCCESS'}]},{totalOutstandingSet:money('104.00')},{sourceIdentifier:'different'},{lineItems:{nodes:[],pageInfo:{hasNextPage:false}}},{production:true}]){
   const line={id:'line',sku:null,quantity:1,currentQuantity:1,originalUnitPriceSet:money('100.00'),customAttributes:[{key:'WooCommerce product ID',value:''},{key:'WooCommerce variation ID',value:''}]};
-  const d=destination({patch:{...pending,sourceIdentifier:'scwoo-test',lineItems:{nodes:[line],pageInfo:{hasNextPage:false}},...invalid}});let writes=0;
+  const d=destination({patch:{...pending,sourceIdentifier:orderTag,lineItems:{nodes:[line],pageInfo:{hasNextPage:false}},...invalid}});let writes=0;
   const query=async(q,v)=>{
    if(q.startsWith('query LifecyclePermissions'))return {shop:{plan:{partnerDevelopment:!invalid?.production}},currentAppInstallation:{accessScopes:[]}};
    if(q.startsWith('query LifecycleOrder'))return {order:d.actual};

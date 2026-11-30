@@ -29,7 +29,9 @@ function mock({failWrite=false,allow=true}={}){
   }
   if(q.startsWith('query HistoryCustomer'))return {customers:{nodes:[],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('mutation HistoryCustomerCreate')){writes++;variables=v;if(failWrite)throw Error('network disconnected');return {customerCreate:{customer:{id:'gid://shopify/Customer/1'},userErrors:[]}}}
-  if(q.startsWith('query HistoryOrder')||q.startsWith('query CutoverOrderAudit'))return {orders:{nodes:variables?.order?[orderRecord()]:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query OrderDuplicateIdentity')||q.startsWith('query CutoverOrderAudit'))return {orders:{nodes:variables?.order?[orderRecord()]:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query OrderDuplicateLegacy'))return {orders:{nodes:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query CutoverMatchedOrder'))return {order:orderRecord()};
   if(q.startsWith('query ImportedOrderMoney'))return {order:orderRecord()};
   if(q.startsWith('mutation HistoryOrderCreate')){
    writes++;variables=v;
@@ -46,7 +48,7 @@ test('customer scan is read-only, requires authorization and verifies destinatio
  const plan=await scanAdditional(conn,{entity:'customers',authorized:true},m.query,source([customer]));
  assert.equal(plan.total,1);assert.equal(plan.records[0].payload.addresses[0].city,'Dhaka');assert.equal(m.writes,0);
  assert.ok(!JSON.stringify(plan).includes(conn.secret));await assert.rejects(executeAdditional(plan,{query:m.query}),/confirmation/);
- assert.deepEqual(await executeAdditional(plan,{query:m.query,confirmed:true}),[{position:1,status:'created'}]);
+ assert.deepEqual(await executeAdditional(plan,{query:m.query,confirmed:true}),[{position:1,status:'created',id:'gid://shopify/Customer/1'}]);
  assert.equal(m.variables.input.addresses[0].address1,'123 Demo');
  assert.deepEqual(await executeAdditional(plan,{query:m.query,confirmed:true}),[{position:1,status:'skipped'}]);assert.equal(m.writes,1);
 });
@@ -57,6 +59,16 @@ test('uncertain write stops and cannot be replayed or prematurely unlocked',asyn
  await assert.rejects(executeAdditional(plan,{query:m.query,confirmed:true}),/reconciliation/);
  await assert.rejects(clearHistoryLock(m.query,true),/15 minutes/);
 });
+test('customer preview holds phone matches even when WooCommerce has a different email',async()=>{
+ const m=mock(),query=async(q,v)=>{
+  if(!q.startsWith('query HistoryCustomer'))return m.query(q,v);
+  assert.ok(v.q.includes('email:'));assert.ok(v.q.includes('phone:'));assert.ok(v.q.includes('tag:'));
+  return {customers:{nodes:[{id:'gid://shopify/Customer/42',tags:[],defaultEmailAddress:{emailAddress:'older@example.com'},defaultPhoneNumber:{phoneNumber:'+8801712345678'}}],pageInfo:{hasNextPage:false}}};
+ };
+ const plan=await scanAdditional(conn,{entity:'customers',authorized:true,crossCheck:true},query,source([{...customer,billing:{...customer.billing,phone:'01712345678'}}]));
+ assert.match(plan.records[0].issue,/identity conflict/);
+ assert.equal(m.writes,0);
+});
 test('historical order normalization preserves totals, dates and excludes refunds or unsupported totals',()=>{
  const p=normalizeOrder(order,'scwoo-demo','BDT');
  assert.equal(p.expectedTotal,10500);assert.equal(p.expectedTax,500);assert.equal(p.input.processedAt,'2020-01-01T12:00:00.000Z');assert.equal(p.input.financialStatus,'PAID');
@@ -64,7 +76,7 @@ test('historical order normalization preserves totals, dates and excludes refund
  assert.throws(()=>normalizeOrder({...order,total:'101.00'},'scwoo-demo','BDT'),/reconcile/);
 });
 test('historical order writes bypass inventory and receipts, preserve historical transactions and avoid repeated writes',async()=>{
- const m=mock(),payload=normalizeOrder({...order,customer_id:0,billing:{}},'scwoo-demo','BDT');
+ const m=mock(),payload=normalizeOrder({...order,customer_id:0,billing:{}},'scwoo-'+'a'.repeat(48),'BDT');
  const plan={entity:'orders',shop,origin:conn.url,mapping:new Map(),records:[{token:'a'.repeat(64),position:1,payload}]};
  const result=await executeAdditional(plan,{query:m.query,confirmed:true});
  assert.equal(result[0].status,'created');assert.deepEqual(m.variables.options,{inventoryBehaviour:'BYPASS',sendReceipt:false,sendFulfillmentReceipt:false});

@@ -5,10 +5,6 @@ import {parse} from 'graphql';
 import {checkShop,requiredScopes,readOnlyGql} from './shopify-preflight.mjs';
 
 const DYNAMIC={
- HistoryContent:[
-  'query HistoryContent($q:String!){pages(first:10,query:$q){nodes{id handle} pageInfo{hasNextPage}}}',
-  'query HistoryContent($q:String!){articles(first:10,query:$q){nodes{id handle blog{id}} pageInfo{hasNextPage}}}'
- ],
  HistoryContentCreate:[
   'mutation HistoryContentCreate($input:PageCreateInput!){pageCreate(page:$input){page{id isPublished} userErrors{field}}}',
   'mutation HistoryContentCreate($input:ArticleCreateInput!){articleCreate(article:$input){article{id isPublished} userErrors{field}}}'

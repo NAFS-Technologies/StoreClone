@@ -46,7 +46,7 @@
 "z1c":"Media filename match ambiguous.","z1d":"Media submission not confirmed.",
 "z1e":"Order differs from WooCommerce. Review the reconciliation CSV. No order action taken.",
 "z1f":"Order duplicate lookup ambiguous.","z1g":"Reconcile order totals or statuses.",
-"z1h":"Reconcile the recorded payment ledger.","z1i":"Content handle ambiguous.",
+"z1h":"Reconcile the recorded payment ledger.","z1i":"Content match uncertain.",
 "z1j":"Publication status not verified.","z1l":"Existing redirect conflict.",
 "z1m":"Redirect target not verified.","z1n":"Unsupported write module.",
 "z1o":"Explicit write confirmation is required.","z1q":"An earlier write requires reconciliation.",

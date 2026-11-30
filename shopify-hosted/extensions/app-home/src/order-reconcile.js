@@ -1,0 +1,58 @@
+import {translate} from './i18n.js';
+import {cents,normalizedPhone} from './history-normalize.js';
+
+const EXACT = `query OrderDuplicateIdentity($q:String!){orders(first:2,query:$q){nodes{id tags sourceIdentifier} pageInfo{hasNextPage}}}`;
+const LEGACY = `query OrderDuplicateLegacy($q:String!){orders(first:100,sortKey:PROCESSED_AT,query:$q){nodes{id name sourceIdentifier processedAt totalPriceSet{shopMoney{amount currencyCode}} email phone customer{id}} pageInfo{hasNextPage}}}`;
+const DAY=24*60*60*1000;
+const ownTag=/^scwoo-[a-f0-9]{48}$/;
+const orderId=/^gid:\/\/shopify\/Order\/\d+$/;
+const customerGid=/^gid:\/\/shopify\/Customer\/\d+$/;
+const quote=value=>'"'+value.replace(/[\\":()]/g,'\\$&')+'"';
+const emailKey=value=>typeof value==='string'?value.trim().toLowerCase():'';
+const numberKey=value=>typeof value==='string'?value.trim().replace(/^#/,'').toLowerCase():'';
+const review=()=>({status:'review'});
+
+async function orderSearch(query,document,q){
+  const {orders}=await query(document,{q});
+  if(!Array.isArray(orders?.nodes)||typeof orders.pageInfo?.hasNextPage!=='boolean')throw Error();
+  if(orders.nodes.some(row=>typeof row?.id!=='string'||!orderId.test(row.id))||new Set(orders.nodes.map(row=>row.id)).size!==orders.nodes.length)throw Error();
+  return orders;
+}
+
+// Exact StoreClone provenance can be reconciled by ID. Legacy hints only hold a write.
+export async function reconcileHistoricalOrder(query,{tag,orderNumber,sourceId,processedAt,expectedTotal,currency,email,phone,customerId}={}){
+  try{
+    if(typeof tag!=='string'||!ownTag.test(tag))throw Error();
+    const exact=await orderSearch(query,EXACT,'tag:'+quote(tag)+' OR source_identifier:'+quote(tag));
+    if(exact.nodes.some(row=>!Array.isArray(row.tags)||!(row.tags.includes(tag)||row.sourceIdentifier===tag)))throw Error();
+    if(exact.pageInfo.hasNextPage||exact.nodes.length>1)return review();
+    if(exact.nodes.length){
+      const {id,tags,sourceIdentifier}=exact.nodes[0];
+      if([...tags,sourceIdentifier].some(value=>typeof value==='string'&&ownTag.test(value)&&value!==tag))return review();
+      return {status:'matched',id};
+    }
+
+    const timestamp=Date.parse(processedAt),start=Math.floor(timestamp/DAY)*DAY,end=start+DAY;
+    if(!Number.isFinite(timestamp)||!Number.isSafeInteger(expectedTotal)||expectedTotal<0||!/^[A-Z]{3}$/.test(currency||''))throw Error();
+    const number=String(orderNumber??sourceId??'').trim().replace(/^#/,'');
+    if(!number||number.length>255||/[\p{Cc}\p{Cs}]/u.test(number))throw Error();
+    const sourceNumbers=[...new Set([number,...(/^\d+$/.test(String(sourceId??''))?[String(sourceId)]:[])])];
+    const byNumber=[...sourceNumbers.map(value=>'source_identifier:'+quote(value)),'name:'+quote(number),'name:'+quote('#'+number)];
+    const window='(processed_at:>="'+new Date(start).toISOString()+'" AND processed_at:<"'+new Date(end).toISOString()+'")';
+    const legacy=await orderSearch(query,LEGACY,byNumber.join(' OR ')+' OR '+window);
+    if(legacy.pageInfo.hasNextPage)return review();
+    const expectedEmail=emailKey(email),expectedPhone=normalizedPhone(phone),expectedCustomer=customerGid.test(customerId||'')?customerId:null;
+    let possible=false;
+    for(const row of legacy.nodes){
+      if(numberKey(row.name)===numberKey(number)||sourceNumbers.some(value=>numberKey(row.sourceIdentifier)===numberKey(value))){possible=true;continue;}
+      const actualTime=Date.parse(row.processedAt),money=row.totalPriceSet?.shopMoney;
+      if(!Number.isFinite(actualTime)||actualTime<start||actualTime>=end||!/^[A-Z]{3}$/.test(money?.currencyCode||''))throw Error();
+      if(money.currencyCode!==currency||cents(money.amount)!==expectedTotal)continue;
+      const actualEmail=emailKey(row.email),actualPhone=normalizedPhone(row.phone),actualCustomer=row.customer?.id;
+      if(expectedEmail&&expectedEmail===actualEmail||expectedPhone&&expectedPhone===actualPhone||expectedCustomer&&expectedCustomer===actualCustomer||actualTime===timestamp||(!expectedEmail&&!expectedPhone&&!expectedCustomer)||(!actualEmail&&!actualPhone&&!actualCustomer))possible=true;
+    }
+    return possible?review():{status:'new'};
+  }catch{
+    throw Error(translate('zx'));
+  }
+}
