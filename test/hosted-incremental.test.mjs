@@ -8,6 +8,7 @@ const module={entity:'orders',state:'complete',processed:10,total:10,review:0,au
 const report={origin,startedAt:start,state:'complete',modules:[module]};
 test('incremental checkpoints advance only fully reconciled contiguous source windows',()=>{
  assert.deepEqual(advanceWatermarks({},report),{orders:start});
+ assert.deepEqual(advanceWatermarks({},report,{modified_after:start,modified_before:end}),{});
  const old={orders:start};
  assert.deepEqual(advanceWatermarks(old,report,{modified_after:start,modified_before:end}),{orders:end});
  assert.deepEqual(advanceWatermarks(old,report,{modified_after:end,modified_before:later}),old);
