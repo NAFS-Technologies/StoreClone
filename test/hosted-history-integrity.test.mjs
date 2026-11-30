@@ -136,6 +136,7 @@ test('opt-in manual historical payment only records a fully outstanding matching
    if(q.startsWith('query LifecycleOrder'))return {order:d.actual};
    if(q.startsWith('mutation RecordImportedPayment')){
     writes++;assert.equal(v.date,'2020-01-01T12:10:00.000Z');assert.equal(Object.hasOwn(v,'amount'),false);
+    assert.doesNotMatch(q,/paymentMethodName/);
     Object.assign(d.actual,{displayFinancialStatus:'PAID',totalReceivedSet:money('105.00'),netPaymentSet:money('105.00'),totalOutstandingSet:money('0.00'),transactions:[{kind:'SALE',status:'SUCCESS',processedAt:v.date,manualPaymentGateway:true,amountSet:money('105.00')}]});
     return {orderCreateManualPayment:{order:{id:d.actual.id},userErrors:[]}};
    }

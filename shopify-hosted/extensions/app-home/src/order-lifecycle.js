@@ -32,7 +32,8 @@ export async function lifecycleAction(p,existing,query,matches,cancel,{manual=fa
  if(manual&&!p.cancellation&&!p.expectedRefund&&p.expectedTotal>0&&p.expectedReceived===p.expectedTotal&&saleInput?.kind==='SALE'&&ready(before)){
   return async()=>{
    if(!ready(await read()))throw fail();
-   const {orderCreateManualPayment:r}=await query('mutation RecordImportedPayment($id:ID!,$date:DateTime,$method:String){orderCreateManualPayment(id:$id,processedAt:$date,paymentMethodName:$method){order{id} userErrors{field code}}}',{id,date:saleInput.processedAt,method:saleInput.gateway});
+   // The source method is already in the order attributes. Shopify uses its default offline method.
+   const {orderCreateManualPayment:r}=await query('mutation RecordImportedPayment($id:ID!,$date:DateTime){orderCreateManualPayment(id:$id,processedAt:$date){order{id} userErrors{field code}}}',{id,date:saleInput.processedAt});
    const after=await read(),t=after?.transactions?.[0];
    if(r?.order?.id!==id||r.userErrors?.length||!verified(after)||!matches(p,after)||after.transactions.length!==1||t.kind!=='SALE'||t.status!=='SUCCESS'||t.manualPaymentGateway!==true||!equal(t.amountSet,p.expectedTotal,currency)||Date.parse(t.processedAt)!==Date.parse(saleInput.processedAt))throw fail();return {id};
   };
