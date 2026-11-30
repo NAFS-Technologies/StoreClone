@@ -5,7 +5,7 @@ import {auditProduct,auditCollection} from './catalog-audit.js';
 import {prepareWooImport,wooRead} from './woo.js';
 import {adminQuery,readDestination,importCatalog} from './admin.js';
 import {readState,beginSession,unfinished,releaseFullRunBatch} from './state.js';
-import {scanAdditional,executeAdditional,additionalCsv,exportOnly,modules,sourcePage,verifyAccess,readHistoryLock} from './additional.js';
+import {scanAdditional,executeAdditional,additionalCsv,exportOnly,modules,sourcePage,sourcePageFingerprint,verifyAccess,readHistoryLock} from './additional.js';
 
 export const storeModules={products:translate('products_variants_images'),collections:'Categories and brands',...modules};
 export const initialModules=['products','collections','customers','orders','coupons','pages','posts','media','category_menu','redirects','reviews','refund_archive','configuration','orders_audit'];
@@ -142,7 +142,7 @@ async function runCatalogRows(plan,entity,config,summary,query,stop,progress,sav
 async function previousPage(conn,entity,page,summary,fetcher,window){
  if(page===1||special.has(entity))return;
  const r=await sourcePage(conn,entity,page-1,fetcher,['orders','orders_audit','product_updates'].includes(entity)?window:{});
- if(!summary.previousPageFingerprint||!Array.isArray(r.body)||await fingerprint(r.body)!==summary.previousPageFingerprint)throw Error(translate('source_page_changed'));
+ if(!summary.previousPageFingerprint||!Array.isArray(r.body)||await sourcePageFingerprint(entity,r.body)!==summary.previousPageFingerprint)throw Error(translate('source_page_changed'));
  return r.body.at(-1)?.id;
 }
 async function runDurablePages(first,conn,summary,config,{query,fetcher,stop,progress,onExport,save,runId}){

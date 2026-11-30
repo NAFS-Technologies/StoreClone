@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
+import {sourcePageFingerprint} from '../shopify-hosted/extensions/app-home/src/additional.js';
 import {fullStoreConfig,previewFullStore,executeFullStore} from '../shopify-hosted/extensions/app-home/src/full-store.js';
 import {readRunLedger,previewFingerprint} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
 import {beginSession,readState,releaseFullRunBatch} from '../shopify-hosted/extensions/app-home/src/state.js';
@@ -62,6 +63,16 @@ test('same-count source shifts cannot skip records when a full migration resumes
  let exports=0;
  const r=await executeFullStore(await preview(m),conn,{...m,confirmed:true,resume:true,onExport:async()=>{exports++;return true}});
  assert.equal(r.state,'interrupted');assert.equal(exports,0);assert.equal(r.modules[0].exported,100);
+});
+
+test('WooCommerce recommendations do not invalidate a product page checkpoint', async () => {
+  const product = {id: 1, permalink: 'https://source.example.com/product/item', price: '20.00', related_ids: [2, 3]};
+  for (const entity of ['redirects', 'product_updates']) {
+    const original = await sourcePageFingerprint(entity, [product]);
+    assert.equal(await sourcePageFingerprint(entity, [{...product, related_ids: [5, 4]}]), original);
+    assert.notEqual(await sourcePageFingerprint(entity, [{...product, permalink: 'https://source.example.com/product/new-item'}]), original);
+    assert.notEqual(await sourcePageFingerprint(entity, [{...product, price: '21.00'}]), original);
+  }
 });
 
 test('unacknowledged export page detects changed source contents before offering a different CSV',async()=>{

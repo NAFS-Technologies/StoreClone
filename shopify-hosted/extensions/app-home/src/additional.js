@@ -47,6 +47,13 @@ export async function sourcePage(conn,entity,page,fetcher,params={},perPage=100)
  }
  return wooRead(conn,fetcher)(path,{page,per_page:perPage,orderby:'id',order:'asc',...params});
 }
+export function sourcePageFingerprint(entity, rows) {
+  // WooCommerce can return different product recommendations on each read.
+  if (entity === 'redirects' || entity === 'product_updates') {
+    return fingerprint(rows.map(({related_ids, ...product}) => product));
+  }
+  return fingerprint(rows);
+}
 function pageCheck(r,page){
  if(!Array.isArray(r.body)||r.body.length>100||r.body.some((x,i)=>!Number.isSafeInteger(x.id)||x.id<=0||i&&r.body[i-1].id>=x.id))throw Error('Source pagination is invalid.');
  if(r.total==null||r.pages==null)throw Error(translate('expose_x_wp'));
@@ -139,7 +146,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
   }catch(e){record.issue=e.message}
   records.push(record);
  }
- return {entity,shop,origin:conn.url,page,...counts,records,mapping,demo,options,sourceFingerprint:await fingerprint(response.body),lastSourceId:response.body.at(-1)?.id??null};
+ return {entity,shop,origin:conn.url,page,...counts,records,mapping,demo,options,sourceFingerprint:await sourcePageFingerprint(entity,response.body),lastSourceId:response.body.at(-1)?.id??null};
 }
 async function normalizeHistorical(r,tag,currency,read,options){
  const terminal=options.terminalOrders===true;
