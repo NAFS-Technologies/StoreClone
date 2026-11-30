@@ -16,8 +16,7 @@ export function connection(source,key,secret){
   if(!/^ck_[a-f0-9]{40}$/i.test(key)||!/^cs_[a-f0-9]{40}$/i.test(secret))throw Error(translate('z77'));
   return {url:u.origin+u.pathname.replace(/\/+$/,''),key,secret};
 }
-// Runs in Shopify's hosted extension worker. Never use query-string credentials,
-// persistent storage, a proxy, cookies or automatic authenticated redirects.
+// Send credentials only in HTTPS authorization headers to the selected source.
 export function wooRead(conn,fetcher=fetch){
   const basic='Basic '+btoa(conn.key+':'+conn.secret);
   return async(path,params={})=>{

@@ -44,6 +44,8 @@ try{
        const {query,variables}=JSON.parse(opts.body);let data;
        if(query.startsWith('query HostedIdentity')||query.startsWith('query Destination')||query.startsWith('query FullStoreIdentity'))data={shop};
        else if(query.startsWith('query StoreCloneState'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:saved?{value:JSON.stringify(saved),compareDigest:digest}:null}};
+       else if(query.startsWith('query WooSavedConnection'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:JSON.parse(localStorage.getItem('mock-woo-connection'))}};
+       else if(query.startsWith('mutation WooSaveConnection')){const {value,compareDigest}=variables.fields[0];if(compareDigest!==(JSON.parse(localStorage.getItem('mock-woo-connection'))?.compareDigest??null))throw Error('Woo digest mismatch');const metafield={value,compareDigest:value};localStorage.setItem('mock-woo-connection',JSON.stringify(metafield));data={metafieldsSet:{metafields:[metafield],userErrors:[]}}}
        else if(query.startsWith('mutation StoreCloneSave')){const f=variables.fields[0];if(f.compareDigest!==digest)throw Error('Checkpoint digest mismatch');saved=JSON.parse(f.value);window.__saved=saved;digest='r'+(++rev);data={metafieldsSet:{metafields:[{compareDigest:digest}],userErrors:[]}}}
        else if(query.startsWith('query HistoryPermissions'))data={shop,currentAppInstallation:{accessScopes:[{handle:'write_customers'}]}};
        else if(query.startsWith('query FullRunLedger'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:fullRun?{value:JSON.stringify(fullRun),compareDigest:fullDigest}:null}};
@@ -102,6 +104,25 @@ try{
  await field('WooCommerce installation URL','https://source.example.com');
  await field('Consumer key','ck_'+'a'.repeat(40));
  await field('Consumer secret','cs_'+'b'.repeat(40));
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await field('Remember WooCommerce connection',true);
+ const phrase='Unique browser test passphrase';
+ await field('Passphrase (16–256 characters)',phrase);
+ await field('Confirm passphrase',phrase);
+ await action('Continue to data selection');
+ await page.locator('s-section[heading="Data to migrate"]').waitFor({state:'attached'});
+ const savedKey=await page.evaluate(()=>localStorage.getItem('mock-woo-connection'));
+ for(const value of ['ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40),phrase,'https://source.example.com'])assert.ok(!savedKey.includes(value));
+ await page.locator('s-app-nav s-link[href="/incremental"]').evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})));
+ await heading('WooCommerce incremental migration');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await page.locator('s-text-field[label="Consumer secret"]').count(),0);
+ await page.goto(base+'/full-migration');await heading('WooCommerce full-store migration');
+ await field('Passphrase (16–256 characters)','Incorrect attempt at unlock');await action('Unlock saved connection');
+ await page.getByText('Check your passphrase or reconnect.',{exact:true}).waitFor({state:'attached'});
+ await field('Passphrase (16–256 characters)',phrase);await action('Unlock saved connection');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await page.locator('s-page s-button').filter({hasText:'Continue to data selection'}).evaluate(el=>el.disabled),true);
  await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
  await action('Continue to data selection');
  await page.locator('s-section[heading="Data to migrate"]').waitFor({state:'attached'});

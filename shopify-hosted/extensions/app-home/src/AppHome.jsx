@@ -38,6 +38,7 @@ function StoreClone(){
   const [route,go]=useRoute();
   const [identity,setIdentity]=useState(null),[history,setHistory]=useState([]),[identityError,setIdentityError]=useState('');
   const [locations,setLocations]=useState([]),[locationError,setLocationError]=useState('');
+  const [wooSession,setWooSession]=useState(null);
   const [platform,setPlatform]=useState('shopify'),[source,setSource]=useState(''),[key,setKey]=useState(''),[secret,setSecret]=useState('');
   const [percentage,setPercentage]=useState('100'),[fx,setFx]=useState('1'),[stock,setStock]=useState(''),[demo,setDemo]=useState(false),[fields,setFields]=useState({...defaultFields});
   const [plan,setPlan]=useState(null),[activeId,setActiveId]=useState(null),[excluded,setExcluded]=useState(new Set()),[excludedCollections,setExcludedCollections]=useState(new Set());
@@ -171,13 +172,14 @@ function StoreClone(){
   const onlyCollections=()=>{if(!plan||busy||phase!=='draft'||restoring)return;setCollectionOnly(true);setExcludedCollections(new Set());resetConsent()};
   const safety={saved,pending,archive:handle=>manage(()=>archiveDraft(adminQuery,handle)),clearBlock:r=>manage(()=>resolveBlocked(adminQuery,...r))};
   const context={go,beginNew,history,identity,plan,activePlan,activeId,phase,results,busy,progress,error,scanProgress,storageWarning,headerWarning,selectionLocked,excluded,excludedCollections,selectRows,saveSelection,permission,currency,setPermission,setCurrency,runImport,stop:()=>{stop.current=true},inspectDestination,newBatch,onlyCollections,collectionOnly,resetCollectionMode:()=>{setCollectionOnly(false);resetConsent()},blocked:!!stateError||!!pending&&!restoring,restoring,...safety};
+  const wooProps={wooSession,setWooSession};
   let page;
   if(identityError)page=<s-page heading="StoreClone"><s-banner tone="critical" heading={translate('y25')}>{identityError}</s-banner><s-button slot="primary-action" variant="primary" onClick={boot}>Retry</s-button></s-page>;
   else if(!identity)page=<s-page heading="Migrations"><s-section><s-spinner accessibilityLabel={translate('yy23')}/></s-section></s-page>;
   else if(route.page==='index')page=<Migrations {...context}/>;
   else if(route.page==='catalogs')page=<SourceCatalogs {...context}/>;
-  else if(['full-migration','incremental','cutover','migration-history'].includes(route.page))page=<FullMigration key={route.page} incremental={['incremental','cutover'].includes(route.page)} cutover={route.page==='cutover'} historyOnly={route.page==='migration-history'} identity={identity} locations={locations} onSettled={refreshState} catalogPending={!!pending} disabled={!!stateError||!!busy}/>;
-  else if(route.page==='additional')page=<FullMigration key="targeted" targeted identity={identity} locations={locations} disabled={!!pending||!!stateError||!!busy}/>;
+  else if(['full-migration','incremental','cutover','migration-history'].includes(route.page))page=<FullMigration key={route.page} incremental={['incremental','cutover'].includes(route.page)} cutover={route.page==='cutover'} historyOnly={route.page==='migration-history'} identity={identity} locations={locations} onSettled={refreshState} catalogPending={!!pending} disabled={!!stateError||!!busy} {...wooProps}/>;
+  else if(route.page==='additional')page=<FullMigration key="targeted" targeted identity={identity} locations={locations} disabled={!!pending||!!stateError||!!busy} {...wooProps}/>;
   else if(route.page==='settings')page=<Settings identity={identity} prefs={prefs} save={savePrefs} {...safety} busy={busy} error={error}/>;
   else if(route.page==='new')page=<SourceForm {...{go,platform,source,secret,setKey,setSecret,error}} consumerKey={key} choosePlatform={choosePlatform} setSource={sourceChanged} next={nextSource} restoring={restoring} {...presetProps}/>;
   else if(route.page==='options'&&(!source||platform==='woocommerce'&&(!key||!secret)&&busy!=='scan'))page=<SourceForm {...{go,platform,source,secret,setKey,setSecret,error}} consumerKey={key} choosePlatform={choosePlatform} setSource={sourceChanged} next={nextSource} restoring={restoring} {...presetProps}/>;
