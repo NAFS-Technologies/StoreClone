@@ -10,7 +10,7 @@ import {reviewExtras,orderArchive,cutoverWindow,assertWindow,categoryMenu,public
 import {sourceConfiguration} from './configuration.js';
 import {previewMappedProduct,mappedProductAction,previewCustomerMerge,customerMergeAction} from './mapped-updates.js';
 import {adminQuery,readDestination} from './admin.js';
-import {descriptionHtml,publicHttps} from './catalog.js';
+import {descriptionHtml,normalizedCatalogTitle,publicHttps} from './catalog.js';
 import {normalizeCustomer,normalizeOrder,normalizeCoupon,normalizedPhone,cents,reviewExport,refundExport,exportCsv} from './history-normalize.js';
 
 export const modules={customers:translate('r2'),orders:translate('r3'),reviews:translate('r4'),refund_archive:translate('r5'),coupons:translate('r6'),pages:translate('r7'),posts:translate('r8'),redirects:translate('r9'),product_updates:translate('ra'),customer_merge:translate('rb'),orders_audit:translate('rc'),category_menu:translate('rd'),media:translate('re'),configuration:translate('rf')};
@@ -19,6 +19,7 @@ export const exportOnly=k=>['reviews','refund_archive','orders_audit','configura
 const quote=s=>'"'+String(s).replace(/\\/g,'\\\\').replace(/"/g,'\\"')+'"';
 const list=x=>Array.isArray(x)?x:[];
 const CUSTOMER_REVIEW=translate('z0');
+const ORDER_VARIANT_REVIEW=translate('zc');
 const matchIssue={customers:'zz',orders:'zx',coupons:'y3a',pages:'z1i',posts:'z1i',media:'z1c'};
 function checked(data,key,record){
  const result=data?.[key];if(!result||result.userErrors?.length||!result[record]?.id)throw Error(translate('z1'));
@@ -112,8 +113,8 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  assertWindow(response.body,params);
  if(expectedTotal!=null&&expectedTotal!==counts.total)throw Error(translate('zl'));
  if(previousLastId!=null&&response.body.length&&response.body[0].id<=previousLastId)throw Error(translate('zm'));
- const catalog=['coupons'].includes(entity)?await readDestination(query):null;
- const mapping=['orders','reviews','redirects','product_updates','coupons'].includes(entity)?(mappedProducts??catalog?.productMappings??(await readDestination(query)).productMappings):null;
+ const catalog=['coupons','orders'].includes(entity)?await readDestination(query):null;
+ const mapping=entity==='orders'?await orderProductMappings(conn.url,response.body,catalog,read,stop):['reviews','redirects','product_updates','coupons'].includes(entity)?(mappedProducts??catalog?.productMappings??(await readDestination(query)).productMappings):null;
  const sourceCurrency=['coupons','product_updates'].includes(entity)?(await read('settings/general/woocommerce_currency')).body.value:null;
  if(entity==='product_updates'&&sourceCurrency!==shop.currencyCode)throw Error(translate('zn'));
  const blogId=entity==='posts'?await resolveBlog(query,blogHandle):null;
@@ -149,7 +150,10 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
     const matches=await readOrderAudit(query,tag);
     const a=matches.length===1?matches[0]:null;
     const expected=normalized&&a&&orderMatches(normalized,a);
-    record.payload={...orderArchive(r,reason||(!a?translate('tv'):expected?translate('tw'):translate('zr'))),destination_order_id:a?.id||'',destination_total:a?.totalPriceSet?.shopMoney?.amount||'',destination_tax:a?.totalTaxSet?.shopMoney?.amount||'',destination_financial_status:a?.displayFinancialStatus||'',destination_fulfillment_status:a?.displayFulfillmentStatus||'',destination_received:a?.totalReceivedSet?.shopMoney?.amount||'',destination_refunded:a?.totalRefundedSet?.shopMoney?.amount||'',destination_net_payment:a?.netPaymentSet?.shopMoney?.amount||'',match:expected?'matched':matches.length>1?'ambiguous':'review'};
+    const catalogLines=list(r.line_items).filter(line=>line.product_id).length;
+    const linkedLines=a?.lineItems?.pageInfo.hasNextPage?'':list(a?.lineItems?.nodes).filter(line=>line.variant?.id).length;
+    const catalogMatch=linkedLines===catalogLines;
+    record.payload={...orderArchive(r,reason||(!a?translate('tv'):expected?(catalogMatch?translate('tw'):ORDER_VARIANT_REVIEW):translate('zr'))),destination_order_id:a?.id||'',destination_total:a?.totalPriceSet?.shopMoney?.amount||'',destination_tax:a?.totalTaxSet?.shopMoney?.amount||'',destination_financial_status:a?.displayFinancialStatus||'',destination_fulfillment_status:a?.displayFulfillmentStatus||'',destination_received:a?.totalReceivedSet?.shopMoney?.amount||'',destination_refunded:a?.totalRefundedSet?.shopMoney?.amount||'',destination_net_payment:a?.netPaymentSet?.shopMoney?.amount||'',source_catalog_lines:catalogLines,destination_variant_links:a?linkedLines:'',destination_customer_link:a?.customer?.id?'yes':'',match:expected&&catalogMatch?'matched':matches.length>1?'ambiguous':'review'};
    }
    else if(entity==='media')record.payload={...publicMedia(r,conn.url),filename:'storeclone-'+token.slice(0,32)+'.'+new URL(r.source_url).pathname.split('.').at(-1).toLowerCase(),duplicateResolutionMode:'RAISE_ERROR'};
    else if(entity==='pages'||entity==='posts'){record.payload={input:contentInput(r,entity,blogId)};record.label=record.payload.input.title;}
@@ -177,7 +181,7 @@ async function normalizeHistorical(r,tag,currency,read,options){
  return normalizeOrder(r,tag,currency,{terminal,refundDetails});
 }
 async function orderMoneyCheck(query,id){
- const {order}=await query('query ImportedOrderMoney($id:ID!){order(id:$id){id cancelledAt displayFinancialStatus totalReceivedSet{shopMoney{amount currencyCode}} totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}} transactions{kind status}}}',{id});
+ const {order}=await query('query ImportedOrderMoney($id:ID!){order(id:$id){id cancelledAt displayFinancialStatus totalReceivedSet{shopMoney{amount currencyCode}} totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}} transactions{kind status} customer{id} lineItems(first:250){nodes{quantity requiresShipping variant{id}} pageInfo{hasNextPage}}}}',{id});
  if(!order||order.id!==id)throw Error(translate('zs'));
  return order;
 }
@@ -196,10 +200,11 @@ async function cancelImportedUnpaid(query,id){
  throw Error(translate('zw'));
 }
 async function readOrderAudit(query,tag){
- const {orders}=await query('query CutoverOrderAudit($q:String!){orders(first:3,query:$q){nodes{id tags totalPriceSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} displayFinancialStatus displayFulfillmentStatus processedAt cancelledAt totalReceivedSet{shopMoney{amount currencyCode}} totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}}} pageInfo{hasNextPage}}}',{q:'tag:'+quote(tag)});
+ const {orders}=await query('query CutoverOrderAudit($q:String!){orders(first:3,query:$q){nodes{id tags totalPriceSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} displayFinancialStatus displayFulfillmentStatus processedAt cancelledAt totalReceivedSet{shopMoney{amount currencyCode}} totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}} customer{id}} pageInfo{hasNextPage}}}',{q:'tag:'+quote(tag)});
  const matches=orders.nodes.filter(o=>o.tags.includes(tag));
  if(orders.pageInfo.hasNextPage||matches.length!==orders.nodes.length)throw Error(translate('zx'));
- return matches;
+ if(matches.length!==1)return matches;
+ return [{...matches[0],lineItems:(await orderMoneyCheck(query,matches[0].id)).lineItems}];
 }
 async function readMatchedOrder(query,id){
  const {order}=await query('query CutoverMatchedOrder($id:ID!){order(id:$id){id tags sourceIdentifier totalPriceSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} displayFinancialStatus displayFulfillmentStatus processedAt cancelledAt totalReceivedSet{shopMoney{amount currencyCode}} totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}}}}',{id});
@@ -233,23 +238,52 @@ async function historicalCustomer(p,origin,query){
  }
  return id;
 }
+async function orderProductMappings(origin,orders,catalog,read,stop){
+ const mappings=new Map(catalog.productMappings),key=id=>JSON.stringify([origin,'woo:'+id]);
+ const ids=[...new Set(orders.flatMap(order=>list(order.line_items).map(line=>line.product_id)).filter(id=>Number.isSafeInteger(id)&&id>0&&!mappings.has(key(id))))].slice(0,1000);
+ for(let i=0;i<ids.length;i+=100){
+  if(stop())throw Error(translate('y1t'));
+  const group=ids.slice(i,i+100);
+  try{
+   const products=await wooPages(read,'products',{cap:100,params:{include:group.join(',')},stop});
+   for(const p of products){
+    if(!group.includes(p.id)||!normalizedCatalogTitle(p.name))continue;
+    const id=catalog.products.get(p.slug);
+    if(id)mappings.set(key(p.id),{id,handle:p.slug,legacyTitle:normalizedCatalogTitle(p.name),sku:p.sku,variations:list(p.variations)});
+   }
+  }catch{if(stop())throw Error(translate('y1t'));}
+ }
+ return mappings;
+}
 async function historicalLines(plan,lines,query){
  const cache=new Map(),out=[];
  for(const line of lines){
   const {sourceProductId,sourceVariationId,originalSubtotal,...input}=line;
   const map=plan.mapping?.get(JSON.stringify([plan.origin,'woo:'+sourceProductId]));
-  if(map?.id){
+  if(sourceProductId){
+   const unresolved=()=>Object.assign(Error(ORDER_VARIANT_REVIEW),{reviewReason:ORDER_VARIANT_REVIEW});
+   if(!map?.id||map.legacyTitle&&(!input.sku||(sourceVariationId?!map.variations.includes(sourceVariationId):input.sku!==map.sku)))throw unresolved();
    if(!cache.has(map.id)){
-    const {product}=await query('query HistoryVariants($id:ID!){product(id:$id){variants(first:250){nodes{id sku} pageInfo{hasNextPage}}}}',{id:map.id});
+    const {product}=await query('query HistoryVariants($id:ID!){product(id:$id){id handle title variants(first:250){nodes{id sku inventoryItem{requiresShipping}} pageInfo{hasNextPage}}}}',{id:map.id});
+    if(map.legacyTitle&&(product?.id!==map.id||product.handle!==map.handle||normalizedCatalogTitle(product.title)!==map.legacyTitle))throw unresolved();
     cache.set(map.id,product?.variants&&!product.variants.pageInfo.hasNextPage?product.variants.nodes:[]);
    }
    const vars=cache.get(map.id),matches=input.sku?vars.filter(v=>v.sku===input.sku):!sourceVariationId&&vars.length===1?vars:[];
-   if(matches.length===1)input.variantId=matches[0].id;
+   if(matches.length!==1||typeof matches[0].inventoryItem?.requiresShipping!=='boolean')throw unresolved();
+   input.variantId=matches[0].id;
+   input.requiresShipping=matches[0].inventoryItem.requiresShipping;
   }
   input.properties=[{name:'WooCommerce product ID',value:String(sourceProductId||'')},{name:'WooCommerce variation ID',value:String(sourceVariationId||'')},{name:'Original subtotal',value:originalSubtotal}];
   out.push(input);
  }
  return out;
+}
+function orderLineLinksMatch(input,actual){
+ const expected=input.filter(line=>line.variantId);
+ if(!expected.length)return true;
+ if(!actual||actual.pageInfo.hasNextPage)return false;
+ const keys=(lines,id)=>lines.map(line=>JSON.stringify([id(line),line.quantity,line.requiresShipping])).sort().join();
+ return keys(expected,line=>line.variantId)===keys(actual.nodes.filter(line=>line.variant?.id),line=>line.variant.id);
 }
 // A shop-scoped compare-and-set lock persists only a hashed record token, no PII.
 // Any uncertain mutation leaves the lock in place; a merchant must reconcile before continuing.
@@ -294,7 +328,11 @@ async function action(plan,row,query){
  if(entity==='orders'){
   const tag=p.input.sourceIdentifier||p.input.tags[0],match=await reconcileHistoricalOrder(query,{tag,sourceId:row.sourceId,orderNumber:p.input.customAttributes?.find(a=>a.key==='WooCommerce order number')?.value,processedAt:p.input.processedAt,expectedTotal:p.expectedTotal,currency:p.input.currency,email:p.mail,phone:p.input.billingAddress?.phone||p.input.shippingAddress?.phone});
   if(match.status==='matched'){const actual=await readMatchedOrder(query,match.id);if(actual&&(actual.sourceIdentifier===tag||list(actual.tags).includes(tag))){
-   if(orderMatches(p,actual))return null;
+   if(orderMatches(p,actual)){
+    const lines=await historicalLines(plan,p.lineItems,query);
+    if(orderLineLinksMatch(lines,lines.some(line=>line.variantId)?(await orderMoneyCheck(query,actual.id)).lineItems:null))return null;
+    throw Object.assign(Error(ORDER_VARIANT_REVIEW),{reviewReason:ORDER_VARIANT_REVIEW});
+   }
    if(plan.options?.recordManualPayments||plan.options?.recordLifecycle){const action=await lifecycleAction(p,actual,query,orderMatches,cancelImportedUnpaid,{manual:plan.options.recordManualPayments,terminal:!!plan.options.recordLifecycle});if(action)return action}
   }throw Object.assign(Error(translate('z1e')),{reviewReason:translate('z1e')});}
   if(match.status==='review')throw Object.assign(Error(translate('z1f')),{reviewReason:translate('z1f')});
@@ -305,6 +343,8 @@ async function action(plan,row,query){
    const result=checked(await query('mutation HistoryOrderCreate($order:OrderCreateOrderInput!,$options:OrderCreateOptionsInput){orderCreate(order:$order,options:$options){order{id totalPriceSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} displayFinancialStatus displayFulfillmentStatus} userErrors{field}}}',{order,options:{inventoryBehaviour:'BYPASS',sendReceipt:false,sendFulfillmentReceipt:false}}),'orderCreate','order');
    if(cents(result.totalPriceSet.shopMoney.amount)!==p.expectedTotal||cents(result.totalTaxSet.shopMoney.amount)!==p.expectedTax||result.totalPriceSet.shopMoney.currencyCode!==order.currency||result.displayFinancialStatus!==p.financialStatus||order.fulfillmentStatus==='FULFILLED'&&result.displayFulfillmentStatus!=='FULFILLED')throw Error(translate('z1g'));
    const actual=await orderMoneyCheck(query,result.id);if(!paymentsMatch(p,actual)||actual.displayFinancialStatus!==p.financialStatus||actual.cancelledAt)throw Error(translate('z1h'));
+   if(customer&&actual.customer?.id!==customer)throw Error(translate('z1g'));
+   if(!orderLineLinksMatch(order.lineItems,actual.lineItems))throw Error(ORDER_VARIANT_REVIEW);
    if(p.cancellation)await cancelImportedUnpaid(query,result.id);
    return result;
   };

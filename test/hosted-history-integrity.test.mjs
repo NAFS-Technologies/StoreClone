@@ -62,6 +62,32 @@ test('new orders require a verified payment ledger before their checkpoint is re
  assert.equal(valid.writes,1);assert.equal(valid.stored.pending,null);
 });
 
+test('known WooCommerce product lines require a native variant and verify the Shopify relationship',async()=>{
+ const product='gid://shopify/Product/5',variant='gid://shopify/ProductVariant/6';
+ for(const mode of ['unmapped','ambiguous','linked','missingLink']){
+  const p=plan(),d=destination({exists:false});
+  Object.assign(p.records[0].payload.lineItems[0],{sku:'SAMPLE-SKU',sourceProductId:5,sourceVariationId:6});
+  if(mode!=='unmapped')p.mapping.set(JSON.stringify([conn.url,'woo:5']),{id:product});
+  const item={id:variant,sku:'SAMPLE-SKU',inventoryItem:{requiresShipping:true}};
+  d.actual.lineItems={pageInfo:{hasNextPage:false},nodes:[{quantity:1,requiresShipping:true,variant:mode==='linked'?{id:variant}:null}]};
+  const query=async(q,v)=>{
+   if(q.startsWith('query HistoryVariants')){
+    assert.equal(v.id,product);
+    return {product:{variants:{nodes:mode==='ambiguous'?[item,{...item,id:'gid://shopify/ProductVariant/7'}]:[item],pageInfo:{hasNextPage:false}}}};
+   }
+   if(q.startsWith('mutation HistoryOrderCreate')){
+    assert.equal(v.order.lineItems[0].variantId,variant);
+    assert.equal(v.order.lineItems[0].requiresShipping,true);
+   }
+   return d.query(q,v);
+  };
+  const [result]=await executeAdditional(p,{confirmed:true,query});
+  assert.equal(result.status,mode==='linked'?'created':'review');
+  assert.equal(d.writes,['linked','missingLink'].includes(mode)?1:0);
+  assert.equal(Boolean(d.stored.pending),mode==='missingLink');
+ }
+});
+
 test('development order writes retain rate-limit spacing across batches',async t=>{
  t.mock.timers.enable({apis:['Date','setTimeout'],now:1_700_000_000_000});
  const d=destination({exists:false});
@@ -109,7 +135,7 @@ test('historical addresses cannot replace an existing customer default or alter 
  const p=plan();p.records[0].payload=normalizeOrder({...sourceOrder,billing},orderTag,'BDT');
  assert.equal(Object.hasOwn(p.records[0].payload.input,'buyerAcceptsMarketing'),false);
  for(const same of [false,true]){
-  const d=destination({exists:false});
+  const d=destination({exists:false,patch:{customer:{id}}});
   const query=async(q,v)=>{
    if(q.startsWith('query HistoryCustomerProfile'))return {customer:{id,firstName:'Current',lastName:'Customer',defaultAddress:{firstName:'Current',lastName:'Customer',address1:same?'Old Road':'Current Road',countryCodeV2:'BD',city:'Dhaka'}}};
    if(q.startsWith('query HistoryCustomer'))return {customers:{nodes:[{id,tags:[],defaultEmailAddress:{emailAddress:email}}],pageInfo:{hasNextPage:false}}};

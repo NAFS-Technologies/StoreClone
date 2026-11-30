@@ -17,7 +17,7 @@ function source(rows){
 function mock({failWrite=false,allow=true}={}){
  let stored=null,revision=0,writes=0,variables;
  const bag=amount=>({shopMoney:{amount,currencyCode:'BDT'}});
- const orderRecord=()=>({id:'gid://shopify/Order/1',tags:variables.order.tags,processedAt:variables.order.processedAt,cancelledAt:null,totalPriceSet:bag('105.00'),totalTaxSet:bag('5.00'),totalReceivedSet:bag('105.00'),totalRefundedSet:bag('0.00'),netPaymentSet:bag('105.00'),displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED',transactions:[{kind:'SALE',status:'SUCCESS'}]});
+ const orderRecord=()=>({id:'gid://shopify/Order/1',tags:variables.order.tags,processedAt:variables.order.processedAt,cancelledAt:null,totalPriceSet:bag('105.00'),totalTaxSet:bag('5.00'),totalReceivedSet:bag('105.00'),totalRefundedSet:bag('0.00'),netPaymentSet:bag('105.00'),displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED',transactions:[{kind:'SALE',status:'SUCCESS'}],lineItems:{nodes:[{quantity:1,requiresShipping:true,variant:{id:'gid://shopify/ProductVariant/1'}}],pageInfo:{hasNextPage:false}}});
  const query=async(q,v)=>{
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{id:'gid://shopify/AppInstallation/1',accessScopes:allow?['write_customers','write_orders','read_all_orders','write_discounts'].map(handle=>({handle})):[]}};
   if(q.startsWith('query HistoryLock'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:stored?{value:JSON.stringify(stored),compareDigest:'r'+revision}:null}};
@@ -33,6 +33,7 @@ function mock({failWrite=false,allow=true}={}){
   if(q.startsWith('query OrderDuplicateLegacy'))return {orders:{nodes:[],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('query CutoverMatchedOrder'))return {order:orderRecord()};
   if(q.startsWith('query ImportedOrderMoney'))return {order:orderRecord()};
+  if(q.startsWith('query HistoryVariants'))return {product:{variants:{nodes:[{id:'gid://shopify/ProductVariant/1',sku:'S1',inventoryItem:{requiresShipping:true}}],pageInfo:{hasNextPage:false}}}};
   if(q.startsWith('mutation HistoryOrderCreate')){
    writes++;variables=v;
    return {orderCreate:{order:{id:'gid://shopify/Order/1',totalPriceSet:{shopMoney:{amount:'105.00',currencyCode:'BDT'}},totalTaxSet:{shopMoney:{amount:'5.00',currencyCode:'BDT'}},displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED'},userErrors:[]}};
@@ -77,12 +78,44 @@ test('historical order normalization preserves totals, dates and excludes refund
 });
 test('historical order writes bypass inventory and receipts, preserve historical transactions and avoid repeated writes',async()=>{
  const m=mock(),payload=normalizeOrder({...order,customer_id:0,billing:{}},'scwoo-'+'a'.repeat(48),'BDT');
- const plan={entity:'orders',shop,origin:conn.url,mapping:new Map(),records:[{token:'a'.repeat(64),position:1,payload}]};
+ const plan={entity:'orders',shop,origin:conn.url,mapping:new Map([[JSON.stringify([conn.url,'woo:1']),{id:'gid://shopify/Product/1'}]]),records:[{token:'a'.repeat(64),position:1,payload}]};
  const result=await executeAdditional(plan,{query:m.query,confirmed:true});
  assert.equal(result[0].status,'created');assert.deepEqual(m.variables.options,{inventoryBehaviour:'BYPASS',sendReceipt:false,sendFulfillmentReceipt:false});
  assert.equal(m.variables.order.transactions[0].amountSet.shopMoney.amount,'105.00');
  assert.equal(m.variables.order.lineItems[0].priceSet.shopMoney.amount,'100.00');
  await executeAdditional(plan,{query:m.query,confirmed:true});assert.equal(m.writes,1);
+});
+test('historical preview reuses an exact legacy catalog product and holds conflicting titles',async()=>{
+ for(const sameTitle of [true,false]){
+  const m=mock(),productId='gid://shopify/Product/1';
+  const query=async(q,v)=>{
+   if(q.startsWith('query Destination'))return {shop};
+   if(q.startsWith('query ProductHandles'))return {products:{nodes:[{id:productId,handle:'sample'}],pageInfo:{hasNextPage:false}}};
+   if(q.startsWith('query CollectionHandles'))return {collections:{nodes:[],pageInfo:{hasNextPage:false}}};
+   if(q.startsWith('query HistoryVariants')){
+    const {product}=await m.query(q,v);
+    return {product:{...product,id:productId,handle:'sample',title:sameTitle?'Sample Product':'Unrelated'}};
+   }
+   return m.query(q,v);
+  };
+  const fetcher=(url,options)=>{
+   const u=new URL(url);
+   if(u.pathname.endsWith('/products')){
+    assert.equal(u.searchParams.get('include'),'1');
+    return source([{id:1,name:'Sample  Product',slug:'sample',sku:'S1'}])(url,options);
+   }
+   return source([{...order,customer_id:0,billing:{}}])(url,options);
+  };
+  const p=await scanAdditional(conn,{entity:'orders',authorized:true,crossCheck:true},query,fetcher);
+  if(sameTitle){
+   assert.ifError(p.records[0].issue);
+   assert.equal((await executeAdditional(p,{query,confirmed:true}))[0].status,'created');
+   assert.equal(m.variables.order.lineItems[0].variantId,'gid://shopify/ProductVariant/1');
+  }else{
+   assert.match(p.records[0].issue,/mapping is missing or ambiguous/);
+   assert.equal(m.writes,0);
+  }
+ }
 });
 test('review and refund CSV are exports only, anonymized and spreadsheet-safe',()=>{
  const row=reviewExport({status:'approved',rating:5,review:'=1+1',date_created_gmt:'2020-01-02T00:00:00',reviewer_email:'private@example.com'},'product');
