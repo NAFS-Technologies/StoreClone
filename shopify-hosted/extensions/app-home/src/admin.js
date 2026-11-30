@@ -1,4 +1,5 @@
 import {translate} from './i18n.js';
+import {normalizedCatalogTitle} from './catalog.js';
 import {bulkCatalog} from './bulk-read.js';
 import {sharedImages} from './media.js';
 const DESTINATION = `query Destination {
@@ -6,13 +7,19 @@ const DESTINATION = `query Destination {
 }`;
 const PRODUCTS = `query ProductHandles($after: String) {
   products(first: 250, after: $after) {
-    nodes { id handle vendor productType metafield(namespace:"$app",key:"storeclone_source_identity"){value} }
+    nodes { id handle title vendor productType metafield(namespace:"$app",key:"storeclone_source_identity"){value} }
     pageInfo { hasNextPage endCursor }
   }
 }`;
 const COLLECTIONS = `query CollectionHandles($after: String) {
   collections(first: 250, after: $after) {
-    nodes { id handle metafield(namespace:"$app",key:"storeclone_source_identity"){value} }
+    nodes { id handle title metafield(namespace:"$app",key:"storeclone_source_identity"){value} }
+    pageInfo { hasNextPage endCursor }
+  }
+}`;
+const VARIANT_IDENTIFIERS = `query WooDuplicateVariants($after: String) {
+  productVariants(first: 250, after: $after, sortKey: ID) {
+    nodes { id sku barcode }
     pageInfo { hasNextPage endCursor }
   }
 }`;
@@ -57,29 +64,81 @@ export async function adminQuery(query, variables) {
   throw new Error(translate('y28'));
 }
 
-async function destinationHandles(query, operation, key) {
-  const handles = new Map();const ids=new Set(),vendors=new Set(),types=new Set(),identities=new Map();let pages=0;
+async function destinationHandles(query, operation, key, collectTitles) {
+  const handles = new Map();const ids=new Set(),vendors=new Set(),types=new Set(),identities=new Map(),titles=new Set();let pages=0;
   let after = null;
   do {
     const {[key]: connection} = await query(operation, {after});
     if(++pages>2000)throw Error(translate('y29'));
     for (const record of connection.nodes){if(handles.has(record.handle)||ids.has(record.id))throw Error(translate('y2a'));ids.add(record.id);handles.set(record.handle,record.id);if(record.vendor)vendors.add(record.vendor);if(record.productType)types.add(record.productType);let marker;try{const value=JSON.parse(record.metafield?.value);if(Array.isArray(value)&&value.length===2)marker=JSON.stringify(value)}catch{}if(marker){if(identities.has(marker))identities.set(marker,null);else identities.set(marker,{id:record.id,handle:record.handle});}}
+    if(collectTitles)for(const record of connection.nodes)if(record.title)titles.add(normalizedCatalogTitle(record.title));
     const next = connection.pageInfo.hasNextPage ? connection.pageInfo.endCursor : null;
     if (connection.pageInfo.hasNextPage && (!next || next === after)) throw new Error(`Shopify pagination stalled for ${key}.`);
     after = next;
   } while (after);
-  return {handles,vendors:[...vendors],types:[...types],identities};
+  return {handles,vendors:[...vendors],types:[...types],identities,titles};
 }
 
-export async function readDestination(query = adminQuery, {inventory=false,bulk=false,bulkOptions={}}={}) {
-  const read=async(kind,operation)=>{if(bulk){try{return await bulkCatalog(kind,query,bulkOptions)}catch{if(bulkOptions.stop?.())throw Error(translate('q2b'));bulkOptions.onFallback?.(kind)}}return destinationHandles(query,operation,kind)};
-  const [{shop}, products, collections] = await Promise.all([
+const variantIdentifier = value => typeof value==='string'?value.trim():'';
+async function readVariantIdentifiers(query,stop) {
+  const skus=new Set(),barcodes=new Set(),ids=new Set(),cursors=new Set();
+  let after=null;
+  do {
+    if(stop?.())throw Error(translate('q2b'));
+    const {productVariants:{nodes,pageInfo}}=await query(VARIANT_IDENTIFIERS,{after});
+    if(!Array.isArray(nodes)||typeof pageInfo?.hasNextPage!=='boolean'||pageInfo.hasNextPage&&!nodes.length)throw Error(translate('y2a'));
+    for(const {id,sku,barcode} of nodes){
+      if(!id||ids.has(id))throw Error(translate('y2a'));
+      ids.add(id);
+      const skuKey=variantIdentifier(sku),barcodeKey=variantIdentifier(barcode);
+      if(skuKey)skus.add(skuKey);
+      if(barcodeKey)barcodes.add(barcodeKey);
+    }
+    after=pageInfo.hasNextPage?pageInfo.endCursor:null;
+    if(pageInfo.hasNextPage&&(!after||cursors.has(after)||cursors.size>=2000))throw Error(translate('y2a'));
+    if(after)cursors.add(after);
+  }while(after);
+  return {skus,barcodes};
+}
+
+function* wooDuplicateKeys(kind,row) {
+  const title=normalizedCatalogTitle(row.title);
+  if(title)yield [kind==='product'?'productTitles':'collectionTitles',title];
+  if(kind==='product')for(const variant of row.input?.variants||[]){
+    const sku=variantIdentifier(variant.inventoryItem?.sku),barcode=variantIdentifier(variant.barcode);
+    if(sku)yield ['skus',sku];
+    if(barcode)yield ['barcodes',barcode];
+  }
+}
+
+export function wooDuplicateMatch(index,kind,row) {
+  if(index)for(const [group,value] of wooDuplicateKeys(kind,row))if(index[group]?.has(value))return true;
+  return false;
+}
+
+export function wooSourceConflicts(rows,kind) {
+  const first=new Map(),conflicts=new Set();
+  for(const row of rows){
+    if(!row.input||row.existingId||row.issue)continue;
+    for(const [group,value] of wooDuplicateKeys(kind,row)){
+      const key=group+':'+value,existing=first.get(key);
+      if(!existing)first.set(key,row);
+      else if(existing!==row){conflicts.add(existing);conflicts.add(row);}
+    }
+  }
+  return conflicts;
+}
+
+export async function readDestination(query = adminQuery, {inventory=false,bulk=false,bulkOptions={},wooDuplicates=false}={}) {
+  const read=async(kind,operation)=>{if(bulk){try{return await bulkCatalog(kind,query,{...bulkOptions,collectTitles:!!wooDuplicates})}catch{if(bulkOptions.stop?.())throw Error(translate('q2b'));bulkOptions.onFallback?.(kind)}}return destinationHandles(query,operation,kind,!!wooDuplicates)};
+  const [{shop}, products, collections, variantIdentifiers] = await Promise.all([
     query(DESTINATION),
     read('products', PRODUCTS),
     read('collections', COLLECTIONS),
+    wooDuplicates&&wooDuplicates!=='collections'?readVariantIdentifiers(query,bulkOptions.stop):null,
   ]);
   const locations=inventory?await destinationLocations(query):[];
-  return {name: shop.name, domain: shop.myshopifyDomain, primaryUrl: shop.primaryDomain?.url, currency: shop.currencyCode, products:products.handles,collections:collections.handles,vendors:products.vendors,types:products.types,productMappings:products.identities,collectionMappings:collections.identities,locations};
+  return {name: shop.name, domain: shop.myshopifyDomain, primaryUrl: shop.primaryDomain?.url, currency: shop.currencyCode, products:products.handles,collections:collections.handles,vendors:products.vendors,types:products.types,productMappings:products.identities,collectionMappings:collections.identities,locations,...(wooDuplicates?{wooDuplicates:{productTitles:products.titles,collectionTitles:collections.titles,...variantIdentifiers}}:{})};
 }
 
 function checked(payload, key) {
@@ -107,7 +166,7 @@ export async function mergeCollectionMembers(row,origin,ids,query){
  return {id:row.existingId,handle:row.handle};
 }
 
-export async function importCatalog(plan, progress, query = adminQuery, {stop=()=>false,prior=[],checkpoint=()=>{},claim=()=>{},persistent=false,deduplicate=false,adaptive=false}={}) {
+export async function importCatalog(plan, progress, query = adminQuery, {stop=()=>false,prior=[],checkpoint=()=>{},claim=()=>{},persistent=false,deduplicate=false,adaptive=false,latestTarget}={}) {
   const {shop} = await query(DESTINATION);
   if (shop.myshopifyDomain !== plan.target.domain || shop.currencyCode !== plan.target.currency) {
     throw new Error(translate('y2g'));
@@ -116,6 +175,9 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
   for(const d of plan.dependencies||[])if(d.existingId)productIds.set(d.handle,d.existingId);
   const results = [...prior];
   const priorByKey=new Map(prior.map(r=>[r.kind+':'+r.handle,r]));
+  const newProducts=plan.products.some(r=>r.input&&!r.existingId&&!priorByKey.has('product:'+r.handle));
+  const newCollections=plan.collections.some(r=>r.input&&!r.existingId&&!priorByKey.has('collection:'+r.handle));
+  const current=latestTarget??(!stop()&&plan.target.wooDuplicates&&(newProducts||newCollections)?await readDestination(query,{wooDuplicates:newProducts?true:'collections',bulkOptions:{stop}}):null);
   for(const r of prior)if(r.kind==='product'&&r.id&&['created','verified','skipped'].includes(r.status)&&!plan.products.find(p=>p.handle===r.handle)?.issue)productIds.set(r.handle,r.id);
   const total = plan.products.length + plan.collections.length;
   const reuse=deduplicate?sharedImages(plan,query):async input=>input;
@@ -125,6 +187,7 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
     const lookup = kind === 'product' ? PRODUCT : COLLECTION;
     const key = `${kind}ByIdentifier`;
     const pending=rows.filter(row=>!priorByKey.has(kind+':'+row.handle));
+    const conflicts=plan.platform==='woocommerce'?wooSourceConflicts(rows,kind):null;
     let width=4;
     for (let offset = 0; offset < pending.length;) {
       if(stop())return false;
@@ -133,6 +196,7 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
       const batch = await Promise.all(chunk.map(async row => {
         const item = {kind, title: row.title, handle: row.handle};
         if (row.issue) return {...item, status: row.needsReview?'review':'skipped', detail: row.issue};
+        if (conflicts?.has(row)) return {...item, status:'review', detail:translate('z7y')};
         let attempted=false;
         try {
           const {[key]: existing} = await query(lookup, {handle: row.destinationHandle||row.handle});
@@ -142,6 +206,9 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
             return {...item, status: 'skipped', id:existing.id, detail:translate('q2c')};
           }
           if (existing || row.existingId) return {...item,status:'review',detail:translate('y2h')};
+          const mappings=kind==='product'?current?.productMappings:current?.collectionMappings;
+          if(mappings?.has(JSON.stringify([plan.origin,row.sourceId??row.handle])))return {...item,status:'review',detail:translate('y2h')};
+          if(wooDuplicateMatch(current?.wooDuplicates,kind,row))return {...item,status:'review',detail:translate('woo_duplicate')};
           attempted=true;
           const created = await create(row);
           if (created.handle !== row.handle) throw new Error(`Shopify created handle ${created.handle}. Inspect the catalog before retrying.`);

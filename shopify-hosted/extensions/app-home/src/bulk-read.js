@@ -1,9 +1,10 @@
 import {translate} from './i18n.js';
+import {normalizedCatalogTitle} from './catalog.js';
 // Optional read-only Shopify Bulk API acceleration. The returned signed URL
 // is never retained or logged. No customer/order data and no bulk writes.
 const docs={
- products:'query BulkCatalogProducts{products{edges{node{id handle vendor productType metafield(namespace:"$app",key:"storeclone_source_identity"){value}}}}}',
- collections:'query BulkCatalogCollections{collections{edges{node{id handle metafield(namespace:"$app",key:"storeclone_source_identity"){value}}}}}'
+ products:'query BulkCatalogProducts{products{edges{node{id handle title vendor productType metafield(namespace:"$app",key:"storeclone_source_identity"){value}}}}}',
+ collections:'query BulkCatalogCollections{collections{edges{node{id handle title metafield(namespace:"$app",key:"storeclone_source_identity"){value}}}}}'
 };
 const MAX=250000,MAX_BYTES=64*1024*1024;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -30,7 +31,7 @@ export async function readBulkRows(response,consume,{expected,maxRows=MAX,maxByt
   return count;
  }finally{await reader.cancel().catch(()=>{});}
 }
-export async function bulkCatalog(kind,query,{fetcher=fetch,stop=()=>false,progress=()=>{},delay=sleep,polls=120}={}){
+export async function bulkCatalog(kind,query,{fetcher=fetch,stop=()=>false,progress=()=>{},delay=sleep,polls=120,collectTitles=false}={}){
  if(!Object.hasOwn(docs,kind))throw Error(translate('e_bulk_84'));
  if(stop())throw Error(translate('q2b'));
  const {bulkOperationRunQuery:r}=await query('mutation CatalogBulkRead($document:String!){bulkOperationRunQuery(query:$document){bulkOperation{id status} userErrors{field code}}}',{document:docs[kind]});
@@ -47,10 +48,11 @@ export async function bulkCatalog(kind,query,{fetcher=fetch,stop=()=>false,progr
  }
  const count=Number(op?.rootObjectCount),objects=Number(op?.objectCount);
  if(op?.status!=='COMPLETED'||!Number.isSafeInteger(count)||count<0||count>MAX||objects!==count)throw Error(translate('bulk_result_size'));
- const handles=new Map(),identities=new Map(),vendors=new Set(),types=new Set();
+ const handles=new Map(),identities=new Map(),vendors=new Set(),types=new Set(),titles=new Set();
  const consume=row=>{
   if(!new RegExp('^gid://shopify/'+(kind==='products'?'Product':'Collection')+'/\\d+$').test(row.id)||typeof row.handle!=='string'||!row.handle||handles.has(row.handle))throw Error(translate('duplicate_or_invalid'));
   handles.set(row.handle,row.id);if(row.vendor)vendors.add(row.vendor);if(row.productType)types.add(row.productType);
+  if(collectTitles&&row.title)titles.add(normalizedCatalogTitle(row.title));
   let marker;try{const value=JSON.parse(row.metafield?.value);if(Array.isArray(value)&&value.length===2)marker=JSON.stringify(value)}catch{}
   if(marker)identities.set(marker,identities.has(marker)?null:{id:row.id,handle:row.handle});
  };
@@ -59,5 +61,5 @@ export async function bulkCatalog(kind,query,{fetcher=fetch,stop=()=>false,progr
   const res=await fetcher(url,{credentials:'omit',redirect:'error',signal:AbortSignal.timeout(120000)});
   await readBulkRows(res,consume,{expected:count,stop});
  }
- return {handles,identities,vendors:[...vendors],types:[...types]};
+ return {handles,identities,vendors:[...vendors],types:[...types],titles};
 }

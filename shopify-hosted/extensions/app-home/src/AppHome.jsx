@@ -106,7 +106,7 @@ function StoreClone(){
       const pct=Number(percentage);if(!Number.isInteger(pct)||pct<1||pct>100)throw Error(translate('y1r'));
       if(platform==='woocommerce'&&stock&&!locations.some(l=>l.id===stock))throw Error(translate('y1s'));
       const next=platform==='woocommerce'
-        ?await prepareWooImport(catalogConnection,{percentage:pct,fx:Number(fx),location:stock,demo,fields,onPage:(entity,n,total)=>setScanProgress(entity+': '+n+(total!=null?' / '+total:'')),stop:()=>stop.current},()=>readDestination(adminQuery,{inventory:!!stock}))
+        ?await prepareWooImport(catalogConnection,{percentage:pct,fx:Number(fx),location:stock,demo,fields,onPage:(entity,n,total)=>setScanProgress(entity+': '+n+(total!=null?' / '+total:'')),stop:()=>stop.current},()=>readDestination(adminQuery,{inventory:!!stock,wooDuplicates:true,bulkOptions:{stop:()=>stop.current}}))
         :await prepareImport(url,demo?Math.min(pct,10):pct,readDestination);
       if(stop.current)throw Error(translate('y1t'));
       if(platform==='shopify'&&demo){next.demo=true;next.products=next.products.slice(0,20);next.collections=[]}

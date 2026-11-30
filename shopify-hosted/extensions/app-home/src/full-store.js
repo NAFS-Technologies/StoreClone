@@ -4,7 +4,7 @@ import {openRunLedger,readRunLedger,fingerprint} from './run-ledger.js';
 import {cutoverWindow} from './fidelity.js';
 import {auditProduct,auditCollection} from './catalog-audit.js';
 import {prepareWooImport,wooRead} from './woo.js';
-import {adminQuery,readDestination,importCatalog} from './admin.js';
+import {adminQuery,readDestination,importCatalog,wooDuplicateMatch} from './admin.js';
 import {readState,beginSession,unfinished,releaseFullRunBatch} from './state.js';
 import {scanAdditional,executeAdditional,additionalCsv,exportOnly,modules,sourcePage,sourcePageFingerprint,verifyAccess,readHistoryLock} from './additional.js';
 
@@ -49,11 +49,11 @@ async function totalFor(conn,entity,fetcher,window={}){
 export async function previewFullStore(conn,input,{query=adminQuery,fetcher=fetch,progress=()=>{},stop=()=>false,authorized=false}={}){
  if(!authorized)throw Error(translate('zf'));
  const config=fullStoreConfig(input);
- const target=await readDestination(query,{inventory:!!config.stock,bulk:config.bulk,bulkOptions:{fetcher,stop,progress:(kind,n)=>progress('Shopify bulk '+kind+': '+n),onFallback:kind=>progress('Bulk '+kind+translate('z40'))}});
+ const selected=new Set(config.selected),counts=[],warnings=[];
+ const target=await readDestination(query,{inventory:!!config.stock,wooDuplicates:selected.has('products')||selected.has('collections'),bulk:config.bulk,bulkOptions:{fetcher,stop,progress:(kind,n)=>progress('Shopify bulk '+kind+': '+n),onFallback:kind=>progress('Bulk '+kind+translate('z40'))}});
  if(config.stock&&!target.locations.some(l=>l.id===config.stock))throw Error(translate('z41'));
  const read=wooRead(conn,fetcher),sourceCurrency=(await read('settings/general/woocommerce_currency')).body.value;
  if(!/^[A-Z]{3}$/.test(sourceCurrency||''))throw Error(translate('z42'));
- const selected=new Set(config.selected),counts=[],warnings=[];
  let catalog=null;
  if(selected.has('products')||selected.has('collections')){
   progress(translate('tq'));
@@ -126,7 +126,7 @@ async function verifyCatalogMappings(plan,query,summary,progress,stop){
 async function runCatalogRows(plan,entity,config,summary,query,stop,progress,save=async()=>{},runId){
  const rows=entity==='products'?plan.products:plan.collections;
  // Avoid linking existing handles that lack an explicit source mapping.
- const target=await readDestination(query,{inventory:false});
+ const target=await readDestination(query,{wooDuplicates:entity,bulkOptions:{stop}});
  const deps=new Map();
  if(entity==='collections'){
   for(const p of plan.products){
@@ -141,6 +141,7 @@ async function runCatalogRows(plan,entity,config,summary,query,stop,progress,sav
   if(m?.id){if(entity==='collections'&&config.mergeCollections&&row.expectedInput&&!row.handles.some(h=>!deps.has(h))){eligible.push({...row,existingId:m.id,destinationHandle:m.handle,input:row.expectedInput,mergeMembers:true});continue}summaryRecord(summary,{handle:row.handle},'skipped');continue}
   const existing=(entity==='products'?target.products:target.collections).get(row.handle);
   if(existing||row.existingId){summaryRecord(summary,{handle:row.handle,reason:translate('z4g')},'review');continue}
+  if(wooDuplicateMatch(target.wooDuplicates,entity==='products'?'product':'collection',row)){summaryRecord(summary,{handle:row.handle,reason:translate('woo_duplicate')},'review');continue}
   if(!row.input||entity==='collections'&&row.handles.some(h=>!deps.has(h))){summaryRecord(summary,{handle:row.handle,reason:translate('z4h')},'review');continue}
   eligible.push(row);
  }
@@ -148,7 +149,7 @@ async function runCatalogRows(plan,entity,config,summary,query,stop,progress,sav
   if(stop())return false;
   const sub={...plan,products:entity==='products'?batch:[],collections:entity==='collections'?batch:[],dependencies:entity==='collections'?[...deps.values()]:[]};
   const session=await beginSession(query,sub,{platform:'woocommerce',source:plan.origin,percentage:100,fx:config.fx,stock:config.stock,demo:config.demo,fields:config.fields,collectionOnly:entity==='collections'},{fullRunId:runId});
-  const results=await importCatalog(sub,()=>{},query,{persistent:true,deduplicate:true,adaptive:true,prior:session.prior,stop,claim:r=>session.claim(r),checkpoint:async(_all,batch)=>session.finish(batch)});
+  const results=await importCatalog(sub,()=>{},query,{persistent:true,deduplicate:true,adaptive:true,latestTarget:target,prior:session.prior,stop,claim:r=>session.claim(r),checkpoint:async(_all,batch)=>session.finish(batch)});
   for(const r of results)summaryRecord(summary,{handle:r.handle,reason:r.detail||translate('to')},r.status);
   progress({...summary});await save();
   // Review or retryable write results are never blindly followed by a new batch.

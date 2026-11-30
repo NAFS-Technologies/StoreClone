@@ -15,6 +15,7 @@ function fixture(count=101){
   if(q.startsWith('query Destination')||q.startsWith('query FullStoreIdentity'))return {shop};
   if(q.startsWith('query ProductHandles'))return {products:{nodes:[...created.values()],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('query CollectionHandles'))return {collections:{nodes:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query WooDuplicateVariants'))return {productVariants:{nodes:[],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[]}};
   const key=q.startsWith('query FullRunLedger')?'full_run_v2':q.startsWith('query StoreCloneState')?'workspace_v1':q.startsWith('query HistoryLock')?'history_pending_v1':null;
   if(key)return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:saved.get(key)||null}};

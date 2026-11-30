@@ -60,6 +60,7 @@ try{
        else if(query.startsWith('query StockLocations'))data={locations:{nodes:[],pageInfo:{hasNextPage:false}}};
        else if(query.startsWith('query ProductHandles'))data={products:{nodes:[],pageInfo:{hasNextPage:false}}};
        else if(query.startsWith('query CollectionHandles'))data={collections:{nodes:[],pageInfo:{hasNextPage:false}}};
+       else if(query.startsWith('query WooDuplicateVariants'))data={productVariants:{nodes:[],pageInfo:{hasNextPage:false}}};
        else if(query.startsWith('query ExistingProduct'))data={productByIdentifier:null};
        else if(query.startsWith('query ExistingCollection'))data={collectionByIdentifier:null};
        else if(query.startsWith('mutation CreateDraft')){if(saved.active.rows.find(r=>r.handle===variables.input.handle)?.state!=='started')throw Error('Missing pre-write claim');writes.push(variables);data={productSet:{product:{id:'gid://shopify/Product/'+(41+writes.length),handle:variables.input.handle,updatedAt:'2026-11-29T00:00:00Z'},userErrors:[]}}}

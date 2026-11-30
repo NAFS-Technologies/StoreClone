@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {connection,wooRead,prepareWooImport} from '../shopify-hosted/extensions/app-home/src/woo.js';
 import {selectionPlan,summarize,catalogDelta,saveHistory,readHistory} from '../shopify-hosted/extensions/app-home/src/workspace.js';
-import {importCatalog} from '../shopify-hosted/extensions/app-home/src/admin.js';
+import {importCatalog,readDestination} from '../shopify-hosted/extensions/app-home/src/admin.js';
 const conn=connection('https://example.com/wp/','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
 const item={id:1,type:'simple',slug:'cleanser',name:'Cleanser',description:'<p>Clean</p>',price:'80',regular_price:'100',sku:'CL',manage_stock:true,stock_quantity:7,categories:[{id:4,name:'Skincare'}],brands:[{id:5,name:'Brand',slug:'brand'}],images:[{id:1,src:'https://example.com/a.jpg'}]};
 const dest=()=>({domain:'target.myshopify.com',currency:'BDT',products:new Map(),collections:new Map(),locations:[{id:'gid://shopify/Location/1',name:'Main'}]});
@@ -12,6 +12,82 @@ test('hosted WooCommerce direct REST preview maps product, category, stock and s
  assert.equal(plan.platform,'woocommerce');assert.equal(plan.products[0].input.status,'DRAFT');assert.equal(plan.products[0].input.variants[0].price,'80.00');assert.equal(plan.products[0].input.variants[0].compareAtPrice,'100.00');assert.equal(plan.products[0].input.variants[0].inventoryQuantities[0].quantity,7);
  assert.deepEqual(plan.collections.map(c=>c.handle),['skin','brand-brand']);
  assert.equal(JSON.stringify(plan).includes(conn.secret),false);
+});
+test('WooCommerce flags legacy title, SKU and barcode matches without taking over mappings',async()=>{
+ const sourceRows=[
+  item,
+  {...item,id:2,slug:'moisturizer',name:'Moisturizer',sku:'MT'},
+  {...item,id:3,slug:'serum',name:'Serum',sku:'SE',global_unique_id:'001234'},
+  {...item,id:4,slug:'toner',name:'Toner',sku:'TN'},
+  {...item,id:5,slug:'balm',name:'Balm',sku:'BL'},
+ ];
+ const fetch=async(url,opts)=>new URL(url).pathname.endsWith('/products')?new Response(JSON.stringify(sourceRows),{headers:{'X-WP-Total':'5','X-WP-TotalPages':'1'}}):fetcher(url,opts);
+ const pages=[];
+ const query=async(q,v)=>{
+  if(q.startsWith('query WooDuplicateVariants')){
+   pages.push(v.after);
+   return {productVariants:v.after?{nodes:[{id:'variant-2',sku:'MT'}],pageInfo:{hasNextPage:false}}:{nodes:[{id:'variant-1',barcode:'001234'}],pageInfo:{hasNextPage:true,endCursor:'next'}}};
+  }
+  if(q.startsWith('query ProductHandles'))return {products:{nodes:[{id:'p-1',handle:'renamed-cleanser',title:'ＣＬＥＡＮＳＥＲ'},{id:'p-2',handle:'toner',title:'Toner'},{id:'p-3',handle:'renamed-balm',title:'Balm',metafield:{value:JSON.stringify([conn.url,'woo:5'])}}],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query CollectionHandles'))return {collections:{nodes:[{id:'c-1',handle:'renamed-skin',title:' Skincare '}],pageInfo:{hasNextPage:false}}};
+  return {shop:{myshopifyDomain:'target.myshopify.com',currencyCode:'BDT'}};
+ };
+ const plan=await prepareWooImport(conn,{},()=>readDestination(query,{wooDuplicates:true}),fetch);
+ assert.deepEqual(pages,[null,'next']);
+ assert.deepEqual(plan.products.map(r=>[r.handle,r.needsReview,r.existingId,r.destinationHandle]),[
+  ['cleanser',true,undefined,undefined],['moisturizer',true,undefined,undefined],['serum',true,undefined,undefined],['toner',undefined,'p-2',undefined],['balm',undefined,'p-3','renamed-balm'],
+ ]);
+ assert.ok(plan.products.slice(0,3).every(r=>!r.input&&/Possible Shopify duplicate/.test(r.issue)));
+ assert.equal(plan.collections.find(r=>r.handle==='skin').needsReview,true);
+});
+
+test('WooCommerce checks refreshed variant identifiers before a catalog write',async()=>{
+ let sku=null,writes=0;
+ const query=async(q)=>{
+  if(q.startsWith('query WooDuplicateVariants'))return {productVariants:{nodes:[{id:'variant-1',sku}],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query ProductHandles'))return {products:{nodes:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query CollectionHandles'))return {collections:{nodes:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query ExistingProduct'))return {productByIdentifier:null};
+  if(q.startsWith('mutation')){writes++;throw Error('Unexpected write');}
+  return {shop:{myshopifyDomain:'target.myshopify.com',currencyCode:'BDT'}};
+ };
+ const plan=await prepareWooImport(conn,{demo:true},()=>readDestination(query,{wooDuplicates:true}),fetcher);
+ assert.ok(plan.products[0].input);
+ sku='CL';
+ const [row]=await importCatalog(plan,()=>{},query);
+ assert.equal(row.status,'review');
+ assert.match(row.detail,/Possible Shopify duplicate/);
+ assert.equal(writes,0);
+});
+test('WooCommerce holds both new source records when catalog identities collide',async()=>{
+ const sourceRows=[
+  item,
+  {...item,id:2,slug:'another-cleanser',name:' Ｃｌｅａｎｓｅｒ ',sku:'CL2'},
+  {...item,id:3,slug:'toner',name:'Toner',sku:' TN '},
+  {...item,id:4,slug:'another-toner',name:'Different toner',sku:'TN'},
+  {...item,id:5,slug:'balm',name:'Balm',sku:'BL',global_unique_id:'00123'},
+  {...item,id:6,slug:'oil',name:'Oil',sku:'O',global_unique_id:'00123'},
+  {...item,id:7,slug:'cream',name:'Cream',sku:'00123'},
+ ];
+ const categories=[{id:4,slug:'skin',name:'Skincare'},{id:8,slug:'skin-alt',name:'skinCARE'}];
+ const fetch=async(url,opts)=>{
+  const path=new URL(url).pathname;
+  const rows=path.endsWith('/products')?sourceRows:path.endsWith('/categories')?categories:null;
+  return rows?new Response(JSON.stringify(rows),{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':'1'}}):fetcher(url,opts);
+ };
+ const plan=await prepareWooImport(conn,{},dest,fetch);
+ const held=row=>row.needsReview===true&&!row.input&&/Duplicate source records/.test(row.issue);
+ assert.equal(plan.products.filter(held).length,6);
+ assert.ok(plan.products.find(row=>row.handle==='cream').input);
+ assert.equal(plan.collections.filter(row=>['skin','skin-alt'].includes(row.handle)&&held(row)).length,2);
+
+ const first={handle:'first',title:'Same Name',input:{title:'Same Name'}};
+ const second={handle:'second',title:' same name ',input:{title:' same name '}};
+ const results=await importCatalog({...plan,products:[first,second],collections:[]},()=>{},async q=>{
+  assert.ok(q.startsWith('query Destination'),'source collisions must stop before write lookups');
+  return {shop:{myshopifyDomain:plan.target.domain,currencyCode:plan.target.currency}};
+ });
+ assert.deepEqual(results.map(row=>row.status),['review','review']);
 });
 test('hosted demo is bounded and never creates collections',async()=>{
  const plan=await prepareWooImport(conn,{demo:true,fields:{images:false}},dest,fetcher);assert.equal(plan.collections.length,0);assert.equal(plan.products[0].input.files,undefined);

@@ -4,6 +4,8 @@ const MAX_PAGES = 200;
 const handlePattern = /^[a-z0-9][a-z0-9_-]{0,254}$/i;
 const sourceHandlePattern = /^(?!\.{1,2}$)[^/\\?#%\s\p{Cc}\p{Cs}]{1,255}$/u;
 
+export const normalizedCatalogTitle = value => typeof value==='string' ? value.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase() : '';
+
 function destinationHandle(record, kind, reserved) {
   if (handlePattern.test(record.handle)) return record.handle;
   const id = String(record.id ?? '');

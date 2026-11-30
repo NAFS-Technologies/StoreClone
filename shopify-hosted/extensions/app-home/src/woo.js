@@ -1,4 +1,5 @@
 import {translate} from './i18n.js';
+import {wooDuplicateMatch,wooSourceConflicts} from './admin.js';
 import {sourceSeo,shippingMetadata,metadata} from './fidelity.js';
 import {publicHttps,toProduct,selectProducts,descriptionHtml} from './catalog.js';
 
@@ -122,6 +123,14 @@ function productMetadata(p,variants,input,fx,units){
  }
 }
 
+function flagWooDuplicates(rows,kind,index){
+ const conflicts=wooSourceConflicts(rows,kind);
+ return rows.map(row=>{
+   const issue=conflicts.has(row)?translate('z7y'):row.input&&!row.existingId&&!row.issue&&wooDuplicateMatch(index,kind,row)?translate('woo_duplicate'):null;
+   return issue?{...row,input:undefined,issue,needsReview:true}:row;
+ });
+}
+
 export async function prepareWooImport(conn,{percentage=100,fx=1,location='',demo=false,fields={},auditExisting=false,onPage=()=>{},stop=()=>false}={},destination,fetcher=fetch){
   if(!Number.isInteger(percentage)||percentage<1||percentage>100)throw Error(translate('y1r'));
   if(!Number.isFinite(fx)||fx<=0||fx>1000000)throw Error(translate('z7u'));
@@ -159,7 +168,8 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
         if(fields.vendor===false)delete input.vendor;
         if(fields.tags===false)delete input.tags;
         if(location)for(let i=0;i<input.variants.length;i++){const v=input.variants[i],s=stock[i];if(s.quantity!==null){v.inventoryItem.tracked=true;v.inventoryQuantities=[{locationId:location,name:'available',quantity:s.quantity}];v.inventoryPolicy=s.policy}}
-        if(existingId){const {status,...expectedInput}=input;products.push({...row,existingId,destinationHandle:mapped.handle,expectedInput});}else products.push({...row,input});
+        if(existingId){const {status,...expectedInput}=input;products.push({...row,existingId,destinationHandle:mapped.handle,expectedInput});}
+        else products.push({...row,input});
       }
       for(const c of arr(p.categories)){const a=byCategory.get(c.id)||[];a.push(handle);byCategory.set(c.id,a);}
       for(const b of arr(p.brands)){if(!isId(b.id)||!str(b.name))continue;const a=brands.get(b.id)||{...b,name:b.name,slug:b.slug,handles:[]};a.handles.push(handle);brands.set(b.id,a)}
@@ -180,12 +190,13 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
       if(handles.length>2500){collections.push({...row,issue:translate('y2x')});continue}
       let image;try{if(c.image?.src&&fields.images!==false)image={src:publicHttps(c.image.src,conn.url).href,altText:str(c.image.alt)}}catch{}
       const input={handle,title:c.name,descriptionHtml:descriptionHtml(c.description),...(fields.metadata!==false&&sourceSeo(c)?{seo:sourceSeo(c)}:{}),...(image?{image}:{})};
-      if(existingId)collections.push({...row,existingId,destinationHandle:mapped.handle,handles,expectedInput:input});else collections.push({...row,handles,input});
+      if(existingId)collections.push({...row,existingId,destinationHandle:mapped.handle,handles,expectedInput:input});
+      else collections.push({...row,handles,input});
     }
   }
   warnings.push(translate('z83'));
   warnings.push(translate('z84'));
   if(!location)warnings.push(translate('z85'));
   if(sourceCurrency!==target.currency)warnings.push('Source '+sourceCurrency+translate('t12')+target.currency+translate('z86'));
-  return {platform:'woocommerce',origin:conn.url,target,products,collections,warnings,sourceCurrency,fx,demo,sourceProductCount:raw.length};
+  return {platform:'woocommerce',origin:conn.url,target,products:flagWooDuplicates(products,'product',target.wooDuplicates),collections:flagWooDuplicates(collections,'collection',target.wooDuplicates),warnings,sourceCurrency,fx,demo,sourceProductCount:raw.length};
 }
