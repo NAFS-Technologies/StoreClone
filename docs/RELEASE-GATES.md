@@ -29,6 +29,8 @@ These gates apply to the active `shopify-hosted/` App Home extension. The [optio
 - Simulate lost responses and stale claims. Uncertain writes remain blocked and completed records are not recreated.
 - Test old checkpoints: reports remain readable, unsafe legacy resume is rejected, and closing a reconciled checkpoint preserves destination data.
 
+- Test opt-in manual payment recording on an imported unpaid order with matching source/destination financial and fulfillment state, exact outstanding balance and no authorizations/transactions; confirm historical processed date, no charge or receipt, and lost-response handling. Test rejected partial, refunded, changed, fulfilled-mismatch and ambiguous records. Keep this option off until live development-store verification passes.
+- Verify missing-source product reports without deletion, customer notes and destination received/refunded/net totals in order reconciliation CSVs.
 - Test incremental change-window overlap, no advancement on gaps/review/demo/interruption, source switching, and phone-only identity conflicts. Verify review source IDs in the selected destination review app before deduplicating or importing repeated exports.
 
 ## Scale and cutover

@@ -348,5 +348,8 @@
   "incremental_saved_window": "Use last reconciled change window",
   "incremental_no_window": "No common reconciled change window for the selected modules and source. Enter both UTC boundaries manually or leave them blank for a full scan.",
   "incremental_existing_order": "Existing order differs from WooCommerce. Inspect the financial reconciliation CSV; no payment, refund or fulfillment was triggered.",
-  "incremental_phone_conflict": "Phone-only customer matches an existing record without the same source identity. Review before linking."
+  "incremental_phone_conflict": "Phone-only customer matches an existing record without the same source identity. Review before linking.",
+  "incremental_manual_payments": "Experimental: record missing historical manual payments on matching imported orders. Enable only after development-store verification and disabling external order automations. Does not capture a payment or issue a refund.",
+  "incremental_missing_source": "Mapped Shopify product is absent from the complete authorized source scan. No deletion performed.",
+  "incremental_manual_reconcile": "Historical manual payment could not be verified. Inspect the order before continuing."
 }
