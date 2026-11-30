@@ -62,9 +62,9 @@ function StoreClone(){
       const {shop}=await adminQuery('query HostedIdentity{shop{name myshopifyDomain currencyCode}}');
       setIdentity(shop);setHistory(normalizeHistory(await readHistory(runtime()?.storage,shop.myshopifyDomain)));await refreshState();
       try{const p=await runtime()?.storage?.get('storeclone:prefs:v1:'+shop.myshopifyDomain);if(p&&typeof p==='object')setPrefs({demo:p.demo===true,percentage:String(p.percentage||100),fields:{...defaultFields,...p.fields}})}catch{}
-    }catch(e){setIdentityError(e.message||translate('unable_to_read'))}
+    }catch(e){setIdentityError(e.message||translate('y1n'))}
     finally{loading(false)}
-    try{setLocations(await destinationLocations());setLocationError('')}catch(e){setLocationError(translate('inventory_locations_could'))}
+    try{setLocations(await destinationLocations());setLocationError('')}catch(e){setLocationError(translate('y1o'))}
   }
   useEffect(()=>{void boot()},[]);
   // A new route does not recreate the migration engine or discard the scanned plan.
@@ -84,7 +84,7 @@ function StoreClone(){
   function nextSource(){
     try{
       const input=source.trim(),u=new URL(/^https?:\/\//i.test(input)?input:'https://'+input);
-      if(u.protocol!=='https:'||u.username||u.password)throw Error(translate('enter_a_public'));
+      if(u.protocol!=='https:'||u.username||u.password)throw Error(translate('y1p'));
       if(platform==='woocommerce')connection(u.href,key.trim(),secret.trim());
       setError('');go('/migrations/new/options');
     }catch(e){setError(e.message)}
@@ -100,23 +100,23 @@ function StoreClone(){
     running.current=true;stop.current=false;setBusy('scan');setError('');setScanProgress('');loading(true);
     try{
       const input=source.trim(),url=/^https?:\/\//i.test(input)?input:'https://'+input;
-      const config=settings(),current=await refreshState();if(!current)throw Error(translate('shopify_migration_state'));
-      const pct=Number(percentage);if(!Number.isInteger(pct)||pct<1||pct>100)throw Error(translate('enter_a_whole'));
-      if(platform==='woocommerce'&&stock&&!locations.some(l=>l.id===stock))throw Error(translate('select_an_active'));
+      const config=settings(),current=await refreshState();if(!current)throw Error(translate('y1q'));
+      const pct=Number(percentage);if(!Number.isInteger(pct)||pct<1||pct>100)throw Error(translate('y1r'));
+      if(platform==='woocommerce'&&stock&&!locations.some(l=>l.id===stock))throw Error(translate('y1s'));
       const next=platform==='woocommerce'
         ?await prepareWooImport(connection(url,key.trim(),secret.trim()),{percentage:pct,fx:Number(fx),location:stock,demo,fields,onPage:(entity,n,total)=>setScanProgress(entity+': '+n+(total!=null?' / '+total:'')),stop:()=>stop.current},()=>readDestination(adminQuery,{inventory:!!stock}))
         :await prepareImport(url,demo?Math.min(pct,10):pct,readDestination);
-      if(stop.current)throw Error(translate('scan_stopped_reconnect'));
+      if(stop.current)throw Error(translate('y1t'));
       if(platform==='shopify'&&demo){next.demo=true;next.products=next.products.slice(0,20);next.collections=[]}
       const transformed={...transformPlan(next,config),mappingHints:mappingSuggestions(next)};
       const restore=restoring&&current.active;
-      if(restoring&&!restore)throw Error(translate('saved_migration_no'));
+      if(restoring&&!restore)throw Error(translate('y1u'));
       const scanned=restore?await recoveryPlan(current.active.settings.collectionOnly?collectionsOnly(transformed,{all:true}):transformed,current.active):transformed;
       const id=restore?current.active.id:migrationId();
       setPlan(scanned);setActiveId(id);setPhase('draft');setExcluded(new Set());setExcludedCollections(new Set());setResults([]);resetConsent();
       await storeRecord(migrationSummary(scanned,id,'draft',restore?journalResults(current.active):[]));
       go(migrationPath(id),true);toast('Source catalog scanned');
-    }catch(e){setError(e instanceof TypeError?translate('could_not_read'):e.message||'Scan failed');toast(translate('source_scan_did'),true)}
+    }catch(e){setError(e instanceof TypeError?translate('y1v'):e.message||'Scan failed');toast(translate('y1w'),true)}
     finally{running.current=false;setBusy('');setKey('');setSecret('');setScanProgress('');loading(false)}
   }
   function selectRows(kind,rows,include){
@@ -144,36 +144,36 @@ function StoreClone(){
       const state=paused?'paused':finished.some(x=>x.status==='review')?'review':'complete';
       setPhase(state);await storeRecord(migrationSummary(immutable,id,state,finished));toast(paused?'Migration paused':state==='review'?'Migration needs review':'Migration completed',state==='review');
     }catch(e){
-      setError(e.message||translate('migration_stopped_generate'));setPhase('interrupted');
+      setError(e.message||translate('y1x'));setPhase('interrupted');
       // Keep previously checkpointed results, but never allow an uncertain batch to be replayed.
-      setResults(checkpointed.current);await refreshState();await storeRecord(migrationSummary(immutable,id,'interrupted',checkpointed.current));toast(translate('migration_interrupted_review'),true)
+      setResults(checkpointed.current);await refreshState();await storeRecord(migrationSummary(immutable,id,'interrupted',checkpointed.current));toast(translate('y1y'),true)
     }finally{running.current=false;setBusy('');setProgress(null);loading(false)}
   }
   async function savePrefs(value){
     if(!identity)return;
     const pct=Number(value.percentage);
-    if(!Number.isInteger(pct)||pct<1||pct>100){toast(translate('enter_a_percentage'),true);return false}
-    try{const storage=runtime()?.storage;if(!storage?.set)throw Error('Storage unavailable');await storage.set('storeclone:prefs:v1:'+identity.myshopifyDomain,value);setPrefs(value);toast('Preferences saved');return true}catch{toast(translate('preferences_could_not'),true);return false}
+    if(!Number.isInteger(pct)||pct<1||pct>100){toast(translate('y1z'),true);return false}
+    try{const storage=runtime()?.storage;if(!storage?.set)throw Error('Storage unavailable');await storage.set('storeclone:prefs:v1:'+identity.myshopifyDomain,value);setPrefs(value);toast('Preferences saved');return true}catch{toast(translate('y20'),true);return false}
   }
   async function inspectDestination(kind,id){
     try{
       const picked=await runtime()?.resourcePicker({type:kind,action:'select',multiple:false,selectionIds:id?[{id}]:[],...(kind==='product'?{filter:{variants:false}}:{})});
       if(!picked?.length)return;
       const match=picked[0];if(match?.id)window.open('shopify:admin/'+(kind==='product'?'products':'collections')+'/'+match.id.split('/').at(-1),'_blank');
-    }catch(e){toast(translate('unable_to_open'),true)}
+    }catch(e){toast(translate('y21'),true)}
   }
   const viewRecord=history.find(r=>r.id===route.id);
   const isActive=!!activePlan&&route.id===activeId;
   const pending=saved?.active&&unfinished(saved.active);
-  const headerWarning=<>{stateError&&<s-banner tone="critical">{stateError} <s-button disabled={!!busy} onClick={refreshState}>Refresh Shopify state</s-button></s-banner>}{pending&&busy!=='import'&&<s-banner tone="warning" heading="Unfinished migration"><s-text>{saved.active.origin} · {saved.active.rows.length}{translate('checkpointed_records_reconnect')}</s-text><s-stack direction="inline" gap="small"><s-button disabled={!!busy} onClick={()=>beginNew({id:saved.active.id})}>Load saved session</s-button><s-button disabled={!!busy} onClick={()=>manage(async()=>{const result=await abandonPending(adminQuery);clearPlan();setRestoring(false);go('/migrations');return result})}>{translate('close_pending_work')}</s-button></s-stack></s-banner>}{storageWarning&&<s-banner tone="warning">{translate('device_local_draft')}</s-banner>}</>;
+  const headerWarning=<>{stateError&&<s-banner tone="critical">{stateError} <s-button disabled={!!busy} onClick={refreshState}>Refresh Shopify state</s-button></s-banner>}{pending&&busy!=='import'&&<s-banner tone="warning" heading={translate('yy22')}><s-text>{saved.active.origin} · {saved.active.rows.length}{translate('y22')}</s-text><s-stack direction="inline" gap="small"><s-button disabled={!!busy} onClick={()=>beginNew({id:saved.active.id})}>Load saved session</s-button><s-button disabled={!!busy} onClick={()=>manage(async()=>{const result=await abandonPending(adminQuery);clearPlan();setRestoring(false);go('/migrations');return result})}>{translate('y23')}</s-button></s-stack></s-banner>}{storageWarning&&<s-banner tone="warning">{translate('y24')}</s-banner>}</>;
   const presetProps={presets:saved?.presets||[],loadPreset:c=>{applySettings(c);setRestoring(false);go('/migrations/new')},saveNamedPreset:name=>manage(()=>savePreset(adminQuery,name,settings())),deletePreset:name=>manage(()=>removePreset(adminQuery,name))};
   const newBatch=()=>{if(selectionLocked)return;setExcluded(nextBatch(plan,250,saved?.blocked||[]));setExcludedCollections(new Set(plan.collections.map(c=>c.handle)));setCollectionOnly(false);resetConsent()};
   const onlyCollections=()=>{if(!plan||busy||phase!=='draft'||restoring)return;setCollectionOnly(true);setExcludedCollections(new Set());resetConsent()};
   const safety={saved,pending,archive:handle=>manage(()=>archiveDraft(adminQuery,handle)),clearBlock:r=>manage(()=>resolveBlocked(adminQuery,...r))};
   const context={go,beginNew,history,identity,plan,activePlan,activeId,phase,results,busy,progress,error,scanProgress,storageWarning,headerWarning,selectionLocked,excluded,excludedCollections,selectRows,saveSelection,permission,currency,setPermission,setCurrency,runImport,stop:()=>{stop.current=true},inspectDestination,newBatch,onlyCollections,collectionOnly,resetCollectionMode:()=>{setCollectionOnly(false);resetConsent()},blocked:!!stateError||!!pending&&!restoring,restoring,...safety};
   let page;
-  if(identityError)page=<s-page heading="StoreClone"><s-banner tone="critical" heading={translate('store_access_unavailable')}>{identityError}</s-banner><s-button slot="primary-action" variant="primary" onClick={boot}>Retry</s-button></s-page>;
-  else if(!identity)page=<s-page heading="Migrations"><s-section><s-spinner accessibilityLabel="Loading migrations"/></s-section></s-page>;
+  if(identityError)page=<s-page heading="StoreClone"><s-banner tone="critical" heading={translate('y25')}>{identityError}</s-banner><s-button slot="primary-action" variant="primary" onClick={boot}>Retry</s-button></s-page>;
+  else if(!identity)page=<s-page heading="Migrations"><s-section><s-spinner accessibilityLabel={translate('yy23')}/></s-section></s-page>;
   else if(route.page==='index')page=<Migrations {...context}/>;
   else if(route.page==='catalogs')page=<SourceCatalogs {...context}/>;
   else if(['full-migration','incremental','cutover','migration-history'].includes(route.page))page=<FullMigration key={route.page} incremental={['incremental','cutover'].includes(route.page)} cutover={route.page==='cutover'} historyOnly={route.page==='migration-history'} identity={identity} locations={locations} onSettled={refreshState} catalogPending={!!pending} disabled={!!stateError||!!busy}/>;
@@ -190,5 +190,5 @@ function StoreClone(){
     else page=<MigrationDetail {...context}/>;
   }else if(route.id&&viewRecord)page=<MigrationDetail {...context} activePlan={null} record={viewRecord}/>;
   else page=<Unavailable go={go}/>;
-  return <><s-app-nav><s-link href="/migrations">Migrations</s-link><s-link href="/catalogs">Source catalogs</s-link><s-link href="/full-migration">Full migration</s-link><s-link href="/incremental">Incremental migration</s-link><s-link href="/migration-history">{translate('run_history_heading')}</s-link><s-link href="/cutover">{translate('cutover_heading')}</s-link><s-link href="/additional">Additional data</s-link><s-link href="/settings">Settings</s-link></s-app-nav>{page}</>;
+  return <><s-app-nav><s-link href="/migrations">Migrations</s-link><s-link href="/catalogs">Source catalogs</s-link><s-link href="/full-migration">Full migration</s-link><s-link href="/incremental">Incremental migration</s-link><s-link href="/migration-history">{translate('y26')}</s-link><s-link href="/cutover">{translate('y27')}</s-link><s-link href="/additional">Additional data</s-link><s-link href="/settings">Settings</s-link></s-app-nav>{page}</>;
 }
