@@ -1,3 +1,4 @@
+import {translate} from './i18n.js';
 import {render} from 'preact';
 import {useEffect,useMemo,useRef,useState} from 'preact/hooks';
 import {prepareImport} from './catalog.js';
@@ -61,9 +62,9 @@ function StoreClone(){
       const {shop}=await adminQuery('query HostedIdentity{shop{name myshopifyDomain currencyCode}}');
       setIdentity(shop);setHistory(normalizeHistory(await readHistory(runtime()?.storage,shop.myshopifyDomain)));await refreshState();
       try{const p=await runtime()?.storage?.get('storeclone:prefs:v1:'+shop.myshopifyDomain);if(p&&typeof p==='object')setPrefs({demo:p.demo===true,percentage:String(p.percentage||100),fields:{...defaultFields,...p.fields}})}catch{}
-    }catch(e){setIdentityError(e.message||'Unable to read current store')}
+    }catch(e){setIdentityError(e.message||translate('unable_to_read'))}
     finally{loading(false)}
-    try{setLocations(await destinationLocations());setLocationError('')}catch(e){setLocationError('Inventory locations could not be loaded. Stock import is unavailable.')}
+    try{setLocations(await destinationLocations());setLocationError('')}catch(e){setLocationError(translate('inventory_locations_could'))}
   }
   useEffect(()=>{void boot()},[]);
   // A new route does not recreate the migration engine or discard the scanned plan.
@@ -83,7 +84,7 @@ function StoreClone(){
   function nextSource(){
     try{
       const input=source.trim(),u=new URL(/^https?:\/\//i.test(input)?input:'https://'+input);
-      if(u.protocol!=='https:'||u.username||u.password)throw Error('Enter a public HTTPS source URL.');
+      if(u.protocol!=='https:'||u.username||u.password)throw Error(translate('enter_a_public'));
       if(platform==='woocommerce')connection(u.href,key.trim(),secret.trim());
       setError('');go('/migrations/new/options');
     }catch(e){setError(e.message)}
@@ -99,23 +100,23 @@ function StoreClone(){
     running.current=true;stop.current=false;setBusy('scan');setError('');setScanProgress('');loading(true);
     try{
       const input=source.trim(),url=/^https?:\/\//i.test(input)?input:'https://'+input;
-      const config=settings(),current=await refreshState();if(!current)throw Error('Shopify migration state unavailable. Resolve access before scanning.');
-      const pct=Number(percentage);if(!Number.isInteger(pct)||pct<1||pct>100)throw Error('Enter a whole percentage from 1 to 100.');
-      if(platform==='woocommerce'&&stock&&!locations.some(l=>l.id===stock))throw Error('Select an active destination location.');
+      const config=settings(),current=await refreshState();if(!current)throw Error(translate('shopify_migration_state'));
+      const pct=Number(percentage);if(!Number.isInteger(pct)||pct<1||pct>100)throw Error(translate('enter_a_whole'));
+      if(platform==='woocommerce'&&stock&&!locations.some(l=>l.id===stock))throw Error(translate('select_an_active'));
       const next=platform==='woocommerce'
         ?await prepareWooImport(connection(url,key.trim(),secret.trim()),{percentage:pct,fx:Number(fx),location:stock,demo,fields,onPage:(entity,n,total)=>setScanProgress(entity+': '+n+(total!=null?' / '+total:'')),stop:()=>stop.current},()=>readDestination(adminQuery,{inventory:!!stock}))
         :await prepareImport(url,demo?Math.min(pct,10):pct,readDestination);
-      if(stop.current)throw Error('Scan stopped. Reconnect to scan again.');
+      if(stop.current)throw Error(translate('scan_stopped_reconnect'));
       if(platform==='shopify'&&demo){next.demo=true;next.products=next.products.slice(0,20);next.collections=[]}
       const transformed={...transformPlan(next,config),mappingHints:mappingSuggestions(next)};
       const restore=restoring&&current.active;
-      if(restoring&&!restore)throw Error('Saved migration no longer exists.');
+      if(restoring&&!restore)throw Error(translate('saved_migration_no'));
       const scanned=restore?await recoveryPlan(current.active.settings.collectionOnly?collectionsOnly(transformed,{all:true}):transformed,current.active):transformed;
       const id=restore?current.active.id:migrationId();
       setPlan(scanned);setActiveId(id);setPhase('draft');setExcluded(new Set());setExcludedCollections(new Set());setResults([]);resetConsent();
       await storeRecord(migrationSummary(scanned,id,'draft',restore?journalResults(current.active):[]));
       go(migrationPath(id),true);toast('Source catalog scanned');
-    }catch(e){setError(e instanceof TypeError?'Could not read the source. Check the URL and source access settings.':e.message||'Scan failed');toast('Source scan did not complete',true)}
+    }catch(e){setError(e instanceof TypeError?translate('could_not_read'):e.message||'Scan failed');toast(translate('source_scan_did'),true)}
     finally{running.current=false;setBusy('');setKey('');setSecret('');setScanProgress('');loading(false)}
   }
   function selectRows(kind,rows,include){
@@ -143,39 +144,39 @@ function StoreClone(){
       const state=paused?'paused':finished.some(x=>x.status==='review')?'review':'complete';
       setPhase(state);await storeRecord(migrationSummary(immutable,id,state,finished));toast(paused?'Migration paused':state==='review'?'Migration needs review':'Migration completed',state==='review');
     }catch(e){
-      setError(e.message||'Migration stopped. Generate a fresh preview before attempting further writes.');setPhase('interrupted');
+      setError(e.message||translate('migration_stopped_generate'));setPhase('interrupted');
       // Keep previously checkpointed results, but never allow an uncertain batch to be replayed.
-      setResults(checkpointed.current);await refreshState();await storeRecord(migrationSummary(immutable,id,'interrupted',checkpointed.current));toast('Migration interrupted. Review the destination before continuing.',true)
+      setResults(checkpointed.current);await refreshState();await storeRecord(migrationSummary(immutable,id,'interrupted',checkpointed.current));toast(translate('migration_interrupted_review'),true)
     }finally{running.current=false;setBusy('');setProgress(null);loading(false)}
   }
   async function savePrefs(value){
     if(!identity)return;
     const pct=Number(value.percentage);
-    if(!Number.isInteger(pct)||pct<1||pct>100){toast('Enter a percentage from 1 to 100',true);return false}
-    try{const storage=runtime()?.storage;if(!storage?.set)throw Error('Storage unavailable');await storage.set('storeclone:prefs:v1:'+identity.myshopifyDomain,value);setPrefs(value);toast('Preferences saved');return true}catch{toast('Preferences could not be saved',true);return false}
+    if(!Number.isInteger(pct)||pct<1||pct>100){toast(translate('enter_a_percentage'),true);return false}
+    try{const storage=runtime()?.storage;if(!storage?.set)throw Error('Storage unavailable');await storage.set('storeclone:prefs:v1:'+identity.myshopifyDomain,value);setPrefs(value);toast('Preferences saved');return true}catch{toast(translate('preferences_could_not'),true);return false}
   }
   async function inspectDestination(kind,id){
     try{
       const picked=await runtime()?.resourcePicker({type:kind,action:'select',multiple:false,selectionIds:id?[{id}]:[],...(kind==='product'?{filter:{variants:false}}:{})});
       if(!picked?.length)return;
       const match=picked[0];if(match?.id)window.open('shopify:admin/'+(kind==='product'?'products':'collections')+'/'+match.id.split('/').at(-1),'_blank');
-    }catch(e){toast('Unable to open Shopify resource picker',true)}
+    }catch(e){toast(translate('unable_to_open'),true)}
   }
   const viewRecord=history.find(r=>r.id===route.id);
   const isActive=!!activePlan&&route.id===activeId;
   const pending=saved?.active&&unfinished(saved.active);
-  const headerWarning=<>{stateError&&<s-banner tone="critical">{stateError} <s-button disabled={!!busy} onClick={refreshState}>Refresh Shopify state</s-button></s-banner>}{pending&&busy!=='import'&&<s-banner tone="warning" heading="Unfinished migration"><s-text>{saved.active.origin} · {saved.active.rows.length} checkpointed records. Reconnect and review a fresh preview.</s-text><s-stack direction="inline" gap="small"><s-button disabled={!!busy} onClick={()=>beginNew({id:saved.active.id})}>Load saved session</s-button><s-button disabled={!!busy} onClick={()=>manage(async()=>{const result=await abandonPending(adminQuery);clearPlan();setRestoring(false);go('/migrations');return result})}>Close pending work (no deletion)</s-button></s-stack></s-banner>}{storageWarning&&<s-banner tone="warning">Device-local draft summary unavailable. Import checkpoints are saved in Shopify.</s-banner>}</>;
+  const headerWarning=<>{stateError&&<s-banner tone="critical">{stateError} <s-button disabled={!!busy} onClick={refreshState}>Refresh Shopify state</s-button></s-banner>}{pending&&busy!=='import'&&<s-banner tone="warning" heading="Unfinished migration"><s-text>{saved.active.origin} · {saved.active.rows.length}{translate('checkpointed_records_reconnect')}</s-text><s-stack direction="inline" gap="small"><s-button disabled={!!busy} onClick={()=>beginNew({id:saved.active.id})}>Load saved session</s-button><s-button disabled={!!busy} onClick={()=>manage(async()=>{const result=await abandonPending(adminQuery);clearPlan();setRestoring(false);go('/migrations');return result})}>{translate('close_pending_work')}</s-button></s-stack></s-banner>}{storageWarning&&<s-banner tone="warning">{translate('device_local_draft')}</s-banner>}</>;
   const presetProps={presets:saved?.presets||[],loadPreset:c=>{applySettings(c);setRestoring(false);go('/migrations/new')},saveNamedPreset:name=>manage(()=>savePreset(adminQuery,name,settings())),deletePreset:name=>manage(()=>removePreset(adminQuery,name))};
   const newBatch=()=>{if(selectionLocked)return;setExcluded(nextBatch(plan,250,saved?.blocked||[]));setExcludedCollections(new Set(plan.collections.map(c=>c.handle)));setCollectionOnly(false);resetConsent()};
   const onlyCollections=()=>{if(!plan||busy||phase!=='draft'||restoring)return;setCollectionOnly(true);setExcludedCollections(new Set());resetConsent()};
   const safety={saved,pending,archive:handle=>manage(()=>archiveDraft(adminQuery,handle)),clearBlock:r=>manage(()=>resolveBlocked(adminQuery,...r))};
   const context={go,beginNew,history,identity,plan,activePlan,activeId,phase,results,busy,progress,error,scanProgress,storageWarning,headerWarning,selectionLocked,excluded,excludedCollections,selectRows,saveSelection,permission,currency,setPermission,setCurrency,runImport,stop:()=>{stop.current=true},inspectDestination,newBatch,onlyCollections,collectionOnly,resetCollectionMode:()=>{setCollectionOnly(false);resetConsent()},blocked:!!stateError||!!pending&&!restoring,restoring,...safety};
   let page;
-  if(identityError)page=<s-page heading="StoreClone"><s-banner tone="critical" heading="Store access unavailable">{identityError}</s-banner><s-button slot="primary-action" variant="primary" onClick={boot}>Retry</s-button></s-page>;
+  if(identityError)page=<s-page heading="StoreClone"><s-banner tone="critical" heading={translate('store_access_unavailable')}>{identityError}</s-banner><s-button slot="primary-action" variant="primary" onClick={boot}>Retry</s-button></s-page>;
   else if(!identity)page=<s-page heading="Migrations"><s-section><s-spinner accessibilityLabel="Loading migrations"/></s-section></s-page>;
   else if(route.page==='index')page=<Migrations {...context}/>;
   else if(route.page==='catalogs')page=<SourceCatalogs {...context}/>;
-  else if(route.page==='full-migration')page=<FullMigration key="full" identity={identity} locations={locations} disabled={!!pending||!!stateError||!!busy}/>;
+  else if(route.page==='full-migration')page=<FullMigration key="full" identity={identity} locations={locations} onSettled={refreshState} catalogPending={!!pending} disabled={!!stateError||!!busy}/>;
   else if(route.page==='additional')page=<FullMigration key="targeted" targeted identity={identity} locations={locations} disabled={!!pending||!!stateError||!!busy}/>;
   else if(route.page==='settings')page=<Settings identity={identity} prefs={prefs} save={savePrefs} {...safety} busy={busy} error={error}/>;
   else if(route.page==='new')page=<SourceForm {...{go,platform,source,secret,setKey,setSecret,error}} consumerKey={key} choosePlatform={choosePlatform} setSource={sourceChanged} next={nextSource} restoring={restoring} {...presetProps}/>;

@@ -1,5 +1,7 @@
+import {translate} from './i18n.js';
 // Shopify app-installation owned checkpoint: no credentials, raw records or
 // consent flags. A fresh preview and explicit authorization are always required.
+import {cutoverWindow} from './fidelity.js';
 const KEY='full_run_v2',MAX_BYTES=95000,LEASE=30*60*1000;
 const statuses=new Set(['running','paused','interrupted','complete','review','pending','demo_excluded']);
 const allowedEntities=new Set(['products','collections','product_updates','collection_merge','customers','customer_merge','orders','coupons','pages','posts','media','category_menu','redirects','reviews','refund_archive','configuration','orders_audit']);
@@ -8,6 +10,11 @@ const hash=v=>/^[a-f0-9]{64}$/.test(v||'');
 const clip=(v,n)=>String(v??'').slice(0,n);
 const n=v=>Number.isSafeInteger(v)&&v>=0?v:0;
 const keyPattern=/(?:ck_|cs_)[a-f0-9]{40}/i;
+function resumeSettings(c){
+ const fx=Number(c.fx??1),stock=c.stock||'',blogHandle=c.blogHandle||'';
+ if(!Number.isFinite(fx)||fx<=0||fx>1e6||stock&&!/^gid:\/\/shopify\/Location\/\d+$/.test(stock)||blogHandle&&!/^[a-z0-9][a-z0-9-]{0,254}$/.test(blogHandle))throw Error('Saved migration settings are invalid.');
+ return {selected:[...new Set((c.selected||[]).filter(k=>allowedEntities.has(k)))],fx,stock,blogHandle,window:cutoverWindow(c.window?.modified_after,c.window?.modified_before),...Object.fromEntries(['demo','bulk','addVariants','fillImages','mergeCollections'].map(k=>[k,c[k]===true])),fields:Object.fromEntries(['images','description','vendor','tags','collections','metadata'].map(k=>[k,c.fields?.[k]!==false])),updateFields:Object.fromEntries(['title','descriptionHtml','vendor','productType','seo','prices','cost'].map(k=>[k,c.updateFields?.[k]!==false]))};
+}
 export async function fingerprint(value){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value)))),b=>b.toString(16).padStart(2,'0')).join('')}
 export async function previewFingerprint(p){
  // Stable source identities, selected settings and source totals. Catalog
@@ -18,41 +25,43 @@ export function compactReport(r){
  const out={origin:r.origin,destination:r.destination,startedAt:r.startedAt,finishedAt:r.finishedAt,demo:r.demo===true,state:r.state,modules:r.modules.map(m=>{
   const row={entity:m.entity,total:m.total??null,state:m.state};
   for(const k of ['processed','created','skipped','review','exported','verified','mapped','auditMissing','nextPage','omittedExceptions'])row[k]=n(m[k]);
-  row.exceptions=(m.exceptions||[]).slice(0,25).map(x=>({...(x.handle?{handle:clip(x.handle,255)}:{}),...(x.page?{page:n(x.page)}:{}),...(x.position?{position:n(x.position)}:{}),reason:'Review source and destination.'}));
+  row.exceptions=(m.exceptions||[]).slice(0,25).map(x=>({...(x.handle?{handle:clip(x.handle,255)}:{}),...(x.page?{page:n(x.page)}:{}),...(x.position?{position:n(x.position)}:{}),reason:x.reason===translate('historical_order_address')?x.reason:'Review source and destination.'}));
   row.omittedExceptions+=Math.max(0,(m.exceptions||[]).length-row.exceptions.length);
   if(m.pageBase)row.pageBase=Object.fromEntries(['processed','created','skipped','review','verified','exported','omittedExceptions'].map(k=>[k,n(m.pageBase[k])]));
+  for(const k of ['pageFingerprint','previousPageFingerprint'])if(m[k]!==undefined){if(!hash(m[k]))throw Error('Invalid source page checkpoint.');row[k]=m[k]}
   return row;
  })};
- if(keyPattern.test(JSON.stringify(out)))throw Error('Checkpoint may contain source credentials; not saved.');
+ if(keyPattern.test(JSON.stringify(out)))throw Error(translate('checkpoint_may_contain'));
  return out;
 }
 function validate(value){
- if(!value||value.version!==2||!safeId(value.id)||!hash(value.fingerprint)||!statuses.has(value.report?.state)||!Array.isArray(value.report.modules)||value.report.modules.length>20||value.report.modules.some(m=>!allowedEntities.has(m.entity)||!statuses.has(m.state)||!Array.isArray(m.exceptions)||m.exceptions.length>25)||value.lease!==null&&(!safeId(value.lease?.id)||!Number.isSafeInteger(value.lease?.updated)))throw Error('Stored full migration checkpoint is invalid. Inspect before replacing it.');
- const raw=JSON.stringify(value);if(keyPattern.test(raw)||new TextEncoder().encode(raw).byteLength>MAX_BYTES)throw Error('Full migration checkpoint exceeds safe limits.');
- return value;
+ if(!value||value.version!==2||!safeId(value.id)||!hash(value.fingerprint)||!statuses.has(value.report?.state)||!Array.isArray(value.report.modules)||value.report.modules.length>20||value.report.modules.some(m=>!allowedEntities.has(m.entity)||!statuses.has(m.state)||!Array.isArray(m.exceptions)||m.exceptions.length>25)||value.lease!==null&&(!safeId(value.lease?.id)||!Number.isSafeInteger(value.lease?.updated)))throw Error(translate('stored_full_migration'));
+ const raw=JSON.stringify(value);if(keyPattern.test(raw)||new TextEncoder().encode(raw).byteLength>MAX_BYTES)throw Error(translate('full_migration_checkpoint'));
+ return value.settings?{...value,settings:resumeSettings(value.settings)}:value;
 }
 export async function readRunLedger(query){
  const {currentAppInstallation:a}=await query('query FullRunLedger{currentAppInstallation{id metafield(namespace:"storeclone",key:"full_run_v2"){value compareDigest}}}');
- if(!/^gid:\/\/shopify\/AppInstallation\/\d+$/.test(a?.id||'')||a.metafield&&typeof a.metafield.compareDigest!=='string')throw Error('Shopify full-run checkpoint unavailable.');
+ if(!/^gid:\/\/shopify\/AppInstallation\/\d+$/.test(a?.id||'')||a.metafield&&typeof a.metafield.compareDigest!=='string')throw Error(translate('shopify_full_run'));
  return {ownerId:a.id,digest:a.metafield?.compareDigest??null,value:a.metafield?validate(JSON.parse(a.metafield.value)):null};
 }
 async function save(query,snapshot,value){
  const raw=JSON.stringify(validate(value));
  const {metafieldsSet:r}=await query('mutation FullRunSave($fields:[MetafieldsSetInput!]!){metafieldsSet(metafields:$fields){metafields{compareDigest} userErrors{code field}}}',{fields:[{ownerId:snapshot.ownerId,namespace:'storeclone',key:KEY,type:'json',value:raw,compareDigest:snapshot.digest}]});
- if(r?.userErrors?.length||typeof r?.metafields?.[0]?.compareDigest!=='string')throw Error('Another session changed the full migration. Stop and reconnect.');
+ if(r?.userErrors?.length||typeof r?.metafields?.[0]?.compareDigest!=='string')throw Error(translate('another_session_changed'));
  return {ownerId:snapshot.ownerId,digest:r.metafields[0].compareDigest,value};
 }
 export async function openRunLedger(query,preview,report,{resume=false,now=Date.now()}={}){
  let snapshot=await readRunLedger(query);const previous=snapshot.value,signature=await previewFingerprint(preview);
  const lease={id:crypto.randomUUID(),updated:now};
- if(previous?.lease&&now-previous.lease.updated<LEASE)throw Error('Another full migration may be running. Pause it or wait until its checkpoint is stale.');
+ if(previous?.lease&&now-previous.lease.updated<LEASE)throw Error(translate('another_full_migration'));
  let value;
  if(resume){
-  if(!previous||previous.fingerprint!==signature||!['running','paused','interrupted'].includes(previous.report.state))throw Error('Resume requires the same source, destination, selected options and source identities/counts. Rescan or start a new migration.');
+  if(previous&&!previous.settings)throw Error(translate('older_checkpoint'));
+  if(!previous||previous.fingerprint!==signature||!['running','paused','interrupted'].includes(previous.report.state))throw Error(translate('resume_requires_the'));
   value={...previous,lease,report:{...previous.report,state:'running'}};
  }else{
-  if(previous&&['running','paused','interrupted'].includes(previous.report.state))throw Error('An unfinished full migration exists. Resume it or explicitly close it first.');
-  value={version:2,id:crypto.randomUUID(),fingerprint:signature,lease,report:compactReport(report)};
+  if(previous&&['running','paused','interrupted'].includes(previous.report.state))throw Error(translate('an_unfinished_full'));
+  value={version:2,id:crypto.randomUUID(),fingerprint:signature,lease,settings:resumeSettings(preview.config),report:compactReport(report)};
  }
  snapshot=await save(query,snapshot,value);
  return {id:value.id,get report(){return structuredClone(snapshot.value.report)},async checkpoint(next,{finish=false}={}){
@@ -61,10 +70,10 @@ export async function openRunLedger(query,preview,report,{resume=false,now=Date.
  }};
 }
 export async function closeRunLedger(query,confirmed=false,now=Date.now()){
- if(!confirmed)throw Error('Confirm closing the full-run checkpoint without deleting Shopify records.');
+ if(!confirmed)throw Error(translate('confirm_closing_the'));
  const s=await readRunLedger(query);
  if(!s.value)return;
- if(s.value.lease&&now-s.value.lease.updated<LEASE)throw Error('A full migration may still be running.');
+ if(s.value.lease&&now-s.value.lease.updated<LEASE)throw Error(translate('a_full_migration'));
  await save(query,s,{...s.value,lease:null,report:{...s.value.report,state:'review'}});
 }
 export function reportRows(report){

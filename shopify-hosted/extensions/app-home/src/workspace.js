@@ -91,3 +91,9 @@ export function pageRows(rows,page,size=25){
   const last=Math.max(0,Math.ceil(rows.length/size)-1),index=Math.max(0,Math.min(last,Number(page)||0));
   return {rows:rows.slice(index*size,(index+1)*size),index,hasNext:index<last,hasPrevious:index>0};
 }
+export function csvDownloadUrl(csv){
+  // Source truncation can split a surrogate pair. Replace invalid UTF-16 before
+  // URI encoding so one damaged character cannot crash the whole export page.
+  const text=new TextDecoder().decode(new TextEncoder().encode(String(csv)));
+  return 'data:text/csv;charset=utf-8,'+encodeURIComponent('\uFEFF'+text);
+}

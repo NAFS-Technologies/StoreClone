@@ -2,30 +2,32 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
+import {readFileSync} from 'node:fs';
 import {chromium} from 'playwright';
 const require=createRequire(resolve('shopify-hosted/package.json'));
 const {build}=require('esbuild');
 const compiled=await build({entryPoints:['shopify-hosted/extensions/app-home/src/AppHome.jsx'],bundle:true,write:false,format:'esm',platform:'browser',target:'es2020',jsx:'automatic',jsxImportSource:'preact',footer:{js:''}});
 const source=compiled.outputFiles[0].text;
+const translations=JSON.parse(readFileSync('shopify-hosted/extensions/app-home/locales/en.default.json','utf8'));
 const server=createServer((req,res)=>{
  if(req.url==='/bundle.js'){res.writeHead(200,{'Content-Type':'text/javascript'});return res.end(source)}
  res.writeHead(200,{'Content-Type':'text/html'});
  res.end('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><script type="module">import start from "/bundle.js"; start();</script></body></html>');
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const base='http://127.0.0.1:'+server.address().port,browser=await chromium.launch({headless:true});
+const base='http://127.0.0.1:'+server.address().port,browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})});
 try{
  const page=await browser.newPage();
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
- await page.addInitScript(()=>{
+ await page.addInitScript(messages=>{
    // This tests the compiled Preact flow with mocked Shopify host services, not
    // the visual appearance of the real extension-native Admin renderer.
    const store=new Map(),writes=[];let saved=null,digest=null,rev=0,history=null,historyDigest=null,historyRev=0,fullRun=null,fullDigest=null,fullRev=0;
    window.__writes=writes;
-   window.shopify={storage:{get:async k=>store.get(k),set:async(k,v)=>store.set(k,v)},loading(){},toast:{show(){}},resourcePicker:async()=>undefined};
+   window.shopify={i18n:{translate(key){if(typeof messages[key]!=='string')throw Error('Missing translation: '+key);return messages[key]}},storage:{get:async k=>store.get(k),set:async(k,v)=>store.set(k,v)},loading(){},toast:{show(){}},resourcePicker:async()=>undefined};
    // Custom-element hosts expose the same public value/checked props. No native UI
    // rendering is claimed here; page and table events are exercised on their hosts.
-   for(const name of ['s-page','s-section','s-stack','s-box','s-heading','s-text','s-paragraph','s-button','s-link','s-select','s-option','s-text-field','s-number-field','s-checkbox','s-banner','s-badge','s-table','s-table-header-row','s-table-header','s-table-body','s-table-row','s-table-cell','s-thumbnail','s-search-field','s-divider','s-app-nav','s-spinner','s-modal']){
+   for(const name of ['s-page','s-section','s-stack','s-box','s-heading','s-text','s-paragraph','s-button','s-link','s-select','s-option','s-text-field','s-text-area','s-number-field','s-checkbox','s-banner','s-badge','s-table','s-table-header-row','s-table-header','s-table-body','s-table-row','s-table-cell','s-thumbnail','s-search-field','s-divider','s-app-nav','s-spinner','s-modal']){
      if(customElements.get(name))continue;
      customElements.define(name,class extends HTMLElement{
        get value(){return this.getAttribute('value')||''}set value(v){this.setAttribute('value',String(v))}
@@ -64,10 +66,10 @@ try{
      if(url.startsWith('https://source.example.com/'))return new Response(JSON.stringify(new URL(url).pathname==='/collections.json'?{collections:[]}:{products}),{status:200,headers:{'Content-Type':'application/json'}});
      return original(input,opts);
    };
- });
+ },translations);
  await page.goto(base);
  const heading=async text=>page.waitForFunction(t=>document.querySelector('s-page')?.getAttribute('heading')===t,text,{timeout:15000});
- const action=async text=>page.locator('s-page s-button').filter({hasText:text}).first().evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})));
+ const action=async text=>{const target=page.locator('s-page s-button').filter({hasText:text}).first();assert.equal(await target.evaluate(el=>el.disabled),false,text+' must be enabled');return target.evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})))};
  const field=async(label,value)=>page.locator('[label="'+label+'"]').first().evaluate((el,v)=>{if(typeof v==='boolean')el.checked=v;else el.value=v;el.dispatchEvent(new Event(typeof v==='boolean'?'change':'input',{bubbles:true,composed:true}))},value);
  const link=async text=>page.locator('s-page s-link').filter({hasText:text}).first().evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})));
  await heading('Migrations');await page.waitForFunction(()=>document.body.textContent.includes('Start your first migration'));
@@ -113,6 +115,12 @@ try{
  await page.waitForFunction(()=>document.body.textContent.includes('1 processed · 1 submitted'));
  await page.waitForFunction(()=>document.body.textContent.includes('Start a fresh preview'));
  assert.equal(await page.evaluate(()=>window.__writes.filter(w=>w.customer).length),1);
+ await action('Prepare consolidated CSV');
+ const download=page.locator('s-button[download="storeclone-report.csv"]');
+ const reportCsv=decodeURIComponent((await download.getAttribute('href')).split(',').slice(1).join(','));
+ assert.ok(reportCsv.startsWith('\uFEFF'));assert.match(reportCsv,/customers/);
+ assert.equal(await page.locator('s-text-area').count(),0);await action('Show CSV');
+ assert.equal(await page.locator('s-text-area').evaluate(el=>el.value),reportCsv.slice(1));
  assert.deepEqual(errors,[]);
  console.log('PASS: hosted compiled Preact routes, catalog journey and unified WooCommerce customer migration (mocked Shopify host).');
 }finally{await browser.close();await new Promise(r=>server.close(r))}

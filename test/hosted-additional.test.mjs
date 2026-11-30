@@ -16,6 +16,8 @@ function source(rows){
 }
 function mock({failWrite=false,allow=true}={}){
  let stored=null,revision=0,writes=0,variables;
+ const bag=amount=>({shopMoney:{amount,currencyCode:'BDT'}});
+ const orderRecord=()=>({id:'gid://shopify/Order/1',tags:variables.order.tags,processedAt:variables.order.processedAt,cancelledAt:null,totalPriceSet:bag('105.00'),totalTaxSet:bag('5.00'),totalReceivedSet:bag('105.00'),totalRefundedSet:bag('0.00'),netPaymentSet:bag('105.00'),displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED',transactions:[{kind:'SALE',status:'SUCCESS'}]});
  const query=async(q,v)=>{
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{id:'gid://shopify/AppInstallation/1',accessScopes:allow?['write_customers','write_orders','read_all_orders','write_discounts'].map(handle=>({handle})):[]}};
   if(q.startsWith('query HistoryLock'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:stored?{value:JSON.stringify(stored),compareDigest:'r'+revision}:null}};
@@ -27,7 +29,8 @@ function mock({failWrite=false,allow=true}={}){
   }
   if(q.startsWith('query HistoryCustomer'))return {customers:{nodes:[],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('mutation HistoryCustomerCreate')){writes++;variables=v;if(failWrite)throw Error('network disconnected');return {customerCreate:{customer:{id:'gid://shopify/Customer/1'},userErrors:[]}}}
-  if(q.startsWith('query HistoryOrder'))return {orders:{nodes:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query HistoryOrder')||q.startsWith('query CutoverOrderAudit'))return {orders:{nodes:variables?.order?[orderRecord()]:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query ImportedOrderMoney'))return {order:orderRecord()};
   if(q.startsWith('mutation HistoryOrderCreate')){
    writes++;variables=v;
    return {orderCreate:{order:{id:'gid://shopify/Order/1',totalPriceSet:{shopMoney:{amount:'105.00',currencyCode:'BDT'}},totalTaxSet:{shopMoney:{amount:'5.00',currencyCode:'BDT'}},displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED'},userErrors:[]}};

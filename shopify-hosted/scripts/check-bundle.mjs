@@ -1,9 +1,19 @@
 import {build} from 'esbuild';
 import {gzipSync} from 'node:zlib';
-import {readFile} from 'node:fs/promises';
+import {readFile,readdir} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 const base=new URL('../',import.meta.url);
+const messages=JSON.parse(await readFile(new URL('extensions/app-home/locales/en.default.json',base),'utf8'));
+const sourceRoot=new URL('extensions/app-home/src/',base);
+const keys=new Set();
+for(const name of (await readdir(sourceRoot)).filter(f=>/\.(?:js|jsx)$/.test(f))){
+ const source=await readFile(new URL(name,sourceRoot),'utf8');
+ for(const [,key] of source.matchAll(/\btranslate\(['"]([\w.]+)['"]/g)){
+  assert.ok(typeof messages[key]==='string'&&messages[key].trim(),'Missing native locale message: '+key);keys.add(key);
+ }
+}
+assert.ok(keys.size>100,'Expected native locale messages to be loaded separately from the bundle');
 const config=await readFile(new URL('extensions/app-home/shopify.extension.toml',base),'utf8');
 assert.match(config,/target\s*=\s*"admin\.app\.home\.render"/);
 for(const name of ['shopify.app.toml','shopify.app.gear-and-go.toml']){
@@ -19,5 +29,6 @@ for(const name of ['shopify.app.toml','shopify.app.gear-and-go.toml']){
 const result=await build({entryPoints:[fileURLToPath(new URL('extensions/app-home/src/AppHome.jsx',base))],bundle:true,write:false,format:'esm',platform:'browser',jsx:'automatic',jsxImportSource:'preact',target:'es2022',minify:true,logLevel:'warning'});
 const js=result.outputFiles[0].contents,compressed=gzipSync(js,{level:9}).length;
 console.log('Hosted App Home bundle: '+js.length+' bytes minified, '+compressed+' bytes gzip (64 KiB Shopify limit).');
+console.log(keys.size+' native locale messages validated; '+(64*1024-compressed)+' bytes of bundle headroom.');
 assert.ok(compressed<=64*1024,'Hosted bundle exceeds Shopify compressed limit');
 console.log('PASS: offline extension compilation and compressed size check; authenticated Shopify CLI build/deploy remain separate.');

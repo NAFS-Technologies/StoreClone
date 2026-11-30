@@ -1,3 +1,4 @@
+import {translate} from './i18n.js';
 // Same public URL AND alt text only. Never match by filename, replace merchant
 // files, or claim byte-identical content when a browser cannot read the bytes.
 export function sharedImages(plan,query){
@@ -8,14 +9,14 @@ export function sharedImages(plan,query){
    const k=key(f);if(!k||counts.get(k)<2)return f;
    if(!cache.has(k))cache.set(k,(async()=>{
      const {fileCreate:r}=await query('mutation StoreCloneSharedImage($files:[FileCreateInput!]!){fileCreate(files:$files){files{... on MediaImage{id fileStatus}} userErrors{field message}}}',{files:[{originalSource:f.originalSource,alt:f.alt||'',contentType:'IMAGE'}]});
-     if(r?.userErrors?.length||!r?.files?.[0]?.id)throw Error('Shared image submission not confirmed; check Shopify Files.');
+     if(r?.userErrors?.length||!r?.files?.[0]?.id)throw Error(translate('shared_image_submission'));
      let image=r.files[0];
      for(let i=0;i<8&&['UPLOADED','PROCESSING'].includes(image.fileStatus);i++){
        await new Promise(r=>setTimeout(r,Math.min(500*2**i,4000)));
        const result=await query('query StoreCloneSharedImageStatus($id:ID!){node(id:$id){... on MediaImage{id fileStatus}}}',{id:image.id});image=result.node;
        if(!image?.id)throw Error('Shared image is unavailable.');
      }
-     if(image.fileStatus!=='READY'||!/^gid:\/\/shopify\/MediaImage\/\d+$/.test(image.id))throw Error('Shared image not ready; inspect Shopify Files before retrying.');
+     if(image.fileStatus!=='READY'||!/^gid:\/\/shopify\/MediaImage\/\d+$/.test(image.id))throw Error(translate('shared_image_not'));
      return {id:image.id};
    })());
    return cache.get(k);
