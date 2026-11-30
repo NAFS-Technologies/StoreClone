@@ -69,7 +69,10 @@ try{
      }
      if(url.includes('/wp-json/wc/v3/settings/general/woocommerce_currency'))return new Response(JSON.stringify({value:'USD'}),{status:200});
      if(url.includes('/wp-json/wc/v3/customers'))return new Response(JSON.stringify([{id:1,email:'fixture@example.com',first_name:'Test',last_name:'Person',billing:{},shipping:{}}]),{status:200,headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
-     if(url.includes('/wp-json/wc/v3/products/categories'))return new Response(JSON.stringify([{id:1,name:'Sample catalog category',slug:'sample-catalog-category'}]),{status:200,headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+     if(url.includes('/wp-json/wc/v3/products/categories'))return new Response(JSON.stringify([
+       {id:1,name:'Sample catalog category',slug:'sample-catalog-category'},
+       {id:2,name:'Other catalog category',slug:'other-catalog-category'},
+     ]),{status:200,headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
      if(url.includes('/wp-json/wc/v3/products'))return new Response('[]',{status:200,headers:{'X-WP-Total':'0','X-WP-TotalPages':'0'}});
      if(url.startsWith('https://source.example.com/'))return new Response(JSON.stringify(new URL(url).pathname==='/collections.json'?{collections:[]}:{products}),{status:200,headers:{'Content-Type':'application/json'}});
      return original(input,opts);
@@ -161,6 +164,12 @@ try{
  await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
  await action('Continue to data selection');await heading('Migration options');
  await action('Scan catalog');await heading('https://source.example.com');
+ await link('View collections');await heading('Collections');
+ await action('Exclude results');
+ await field('Search collections','Sample catalog category');
+ await action('Include results');
+ assert.match(await page.locator('s-page').textContent(),/1 of 2 included/);
+ await link('Migration');await heading('https://source.example.com');
  await action('Collections only');await action('Review migration');await heading('Review migration');
  await field('I have permission to reuse this catalog and its images.',true);
  await field('I verified USD → USD at multiplier 1.',true);
