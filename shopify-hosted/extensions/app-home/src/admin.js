@@ -72,7 +72,7 @@ async function destinationHandles(query, operation, key) {
 }
 
 export async function readDestination(query = adminQuery, {inventory=false,bulk=false,bulkOptions={}}={}) {
-  const read=async(kind,operation)=>{if(bulk){try{return await bulkCatalog(kind,query,bulkOptions)}catch{if(bulkOptions.stop?.())throw Error('Scan stopped.');bulkOptions.onFallback?.(kind)}}return destinationHandles(query,operation,kind)};
+  const read=async(kind,operation)=>{if(bulk){try{return await bulkCatalog(kind,query,bulkOptions)}catch{if(bulkOptions.stop?.())throw Error(translate('q2b'));bulkOptions.onFallback?.(kind)}}return destinationHandles(query,operation,kind)};
   const [{shop}, products, collections] = await Promise.all([
     query(DESTINATION),
     read('products', PRODUCTS),
@@ -139,7 +139,7 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
           if (row.existingId && existing?.id === row.existingId) {
             if(kind==='product')productIds.set(row.handle, existing.id);
             if(kind==='collection'&&row.mergeMembers){attempted=true;const merged=await mergeCollectionMembers(row,plan.origin,row.handles.map(h=>productIds.get(h)),query);return {...item,id:merged.id,status:merged.unchanged?'skipped':'verified'};}
-            return {...item, status: 'skipped', id:existing.id, detail: 'Handle already exists.'};
+            return {...item, status: 'skipped', id:existing.id, detail:translate('q2c')};
           }
           if (existing || row.existingId) return {...item,status:'review',detail:translate('y2h')};
           attempted=true;

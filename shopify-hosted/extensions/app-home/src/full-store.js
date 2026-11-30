@@ -169,7 +169,7 @@ async function runDurablePages(first,conn,summary,config,{query,fetcher,stop,pro
    // No export is retained in app storage.
    const records=plan.records,valid=records.filter(r=>r.payload&&!r.issue&&!r.skip);
    const parts=chunks(valid,100);for(let i=0;i<parts.length;i++){if(stop())return false;const csv=additionalCsv({...plan,records:parts[i]},true);if(!await onExport({entity:first.entity,page,pages:first.pages,part:i+1,parts:parts.length,records:parts[i].length,csv,...(first.entity==='reviews'?{manifest:reviewManifest(parts[i])}:{})}))return false;}
-   for(const r of records){if(r.issue)summaryRecord(summary,{page,position:r.position,reason:r.issue===translate('y34')?r.issue:'Export exception'},'review');else if(r.skip)summaryRecord(summary,{page,position:r.position},'skipped');else {summary.processed++;summary.exported++;if(first.entity==='orders_audit'){if(r.payload.match==='matched')summary.verified++;else {summary.review++;addException(summary,{page,position:r.position,reason:'Order reconciliation exception'})}}}}
+   for(const r of records){if(r.issue)summaryRecord(summary,{page,position:r.position,reason:r.issue===translate('y34')?r.issue:'Export exception'},'review');else if(r.skip)summaryRecord(summary,{page,position:r.position},'skipped');else {summary.processed++;summary.exported++;if(first.entity==='orders_audit'){if(r.payload.match==='matched')summary.verified++;else {summary.review++;addException(summary,{page,position:r.position,reason:translate('q2h')})}}}}
   }else{
    const resumeKey=await fingerprint([runId,summary.entity,page]);
    const results=await executeAdditional(plan,{query,confirmed:true,stop,resumeKey,progress:r=>progress({...summary,current:{page,pageProcessed:r.length,pageTotal:plan.records.length}})});

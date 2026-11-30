@@ -55,7 +55,7 @@ function StoreClone(){
   function applySettings(c){setPlatform(c.platform);setSource(c.source);setPercentage(String(c.percentage));setFx(String(c.fx));setStock(c.stock||'');setDemo(c.demo);setFields({...defaultFields,...c.fields});setMarkup(String(c.markup||0));setVendor(c.vendor||'');setType(c.type||'');setSuggestions(!!c.suggestions);setCollectionOnly(!!c.collectionOnly);setKey('');setSecret('')}
   function showSaved(value){setSaved(value);setStateError('');setHistory(old=>{const records=value.history.map(r=>({...r,state:r.completed?(r.outcomes.review?'review':'complete'):'interrupted'}));const ids=new Set(records.map(r=>r.id));return [...records,...old.filter(r=>!ids.has(r.id))].sort((a,b)=>b.updated-a.updated).slice(0,30)})}
   async function refreshState(){try{const snapshot=await readState(adminQuery);showSaved(snapshot.value);return snapshot.value}catch(e){setStateError(e.message);return null}}
-  async function manage(fn){if(running.current)return;running.current=true;setBusy('settings');setError('');try{const response=await fn();if(response?.value)showSaved(response.value);toast('Saved in Shopify')}catch(e){setError(e.message);toast(e.message,true);await refreshState()}finally{running.current=false;setBusy('')}}
+  async function manage(fn){if(running.current)return;running.current=true;setBusy('settings');setError('');try{const response=await fn();if(response?.value)showSaved(response.value);toast(translate('qy'))}catch(e){setError(e.message);toast(e.message,true);await refreshState()}finally{running.current=false;setBusy('')}}
   async function boot(){
     setIdentityError('');loading(true);
     try{
@@ -115,7 +115,7 @@ function StoreClone(){
       const id=restore?current.active.id:migrationId();
       setPlan(scanned);setActiveId(id);setPhase('draft');setExcluded(new Set());setExcludedCollections(new Set());setResults([]);resetConsent();
       await storeRecord(migrationSummary(scanned,id,'draft',restore?journalResults(current.active):[]));
-      go(migrationPath(id),true);toast('Source catalog scanned');
+      go(migrationPath(id),true);toast(translate('qz'));
     }catch(e){setError(e instanceof TypeError?translate('y1v'):e.message||'Scan failed');toast(translate('y1w'),true)}
     finally{running.current=false;setBusy('');setKey('');setSecret('');setScanProgress('');loading(false)}
   }
@@ -126,7 +126,7 @@ function StoreClone(){
   }
   async function saveSelection(){
     if(!activePlan||selectionLocked)return;
-    if(await storeRecord(migrationSummary(activePlan,activeId,'draft')))toast('Migration summary saved');
+    if(await storeRecord(migrationSummary(activePlan,activeId,'draft')))toast(translate('q10'));
   }
   async function runImport(){
     if(running.current||!activePlan||!permission||!currency||!['draft','paused'].includes(phase)||activePlan.products.length+activePlan.collections.length>MAX_BATCH||(!restoring&&phase!=='paused'&&!activePlan.products.some(p=>p.input)&&!activePlan.collections.some(c=>c.input)))return;
@@ -153,7 +153,7 @@ function StoreClone(){
     if(!identity)return;
     const pct=Number(value.percentage);
     if(!Number.isInteger(pct)||pct<1||pct>100){toast(translate('y1z'),true);return false}
-    try{const storage=runtime()?.storage;if(!storage?.set)throw Error('Storage unavailable');await storage.set('storeclone:prefs:v1:'+identity.myshopifyDomain,value);setPrefs(value);toast('Preferences saved');return true}catch{toast(translate('y20'),true);return false}
+    try{const storage=runtime()?.storage;if(!storage?.set)throw Error(translate('q11'));await storage.set('storeclone:prefs:v1:'+identity.myshopifyDomain,value);setPrefs(value);toast(translate('q12'));return true}catch{toast(translate('y20'),true);return false}
   }
   async function inspectDestination(kind,id){
     try{
@@ -165,7 +165,7 @@ function StoreClone(){
   const viewRecord=history.find(r=>r.id===route.id);
   const isActive=!!activePlan&&route.id===activeId;
   const pending=saved?.active&&unfinished(saved.active);
-  const headerWarning=<>{stateError&&<s-banner tone="critical">{stateError} <s-button disabled={!!busy} onClick={refreshState}>Refresh Shopify state</s-button></s-banner>}{pending&&busy!=='import'&&<s-banner tone="warning" heading={translate('yy22')}><s-text>{saved.active.origin} · {saved.active.rows.length}{translate('y22')}</s-text><s-stack direction="inline" gap="small"><s-button disabled={!!busy} onClick={()=>beginNew({id:saved.active.id})}>Load saved session</s-button><s-button disabled={!!busy} onClick={()=>manage(async()=>{const result=await abandonPending(adminQuery);clearPlan();setRestoring(false);go('/migrations');return result})}>{translate('y23')}</s-button></s-stack></s-banner>}{storageWarning&&<s-banner tone="warning">{translate('y24')}</s-banner>}</>;
+  const headerWarning=<>{stateError&&<s-banner tone="critical">{stateError} <s-button disabled={!!busy} onClick={refreshState}>{translate('q13')}</s-button></s-banner>}{pending&&busy!=='import'&&<s-banner tone="warning" heading={translate('yy22')}><s-text>{saved.active.origin} · {saved.active.rows.length}{translate('y22')}</s-text><s-stack direction="inline" gap="small"><s-button disabled={!!busy} onClick={()=>beginNew({id:saved.active.id})}>{translate('q14')}</s-button><s-button disabled={!!busy} onClick={()=>manage(async()=>{const result=await abandonPending(adminQuery);clearPlan();setRestoring(false);go('/migrations');return result})}>{translate('y23')}</s-button></s-stack></s-banner>}{storageWarning&&<s-banner tone="warning">{translate('y24')}</s-banner>}</>;
   const presetProps={presets:saved?.presets||[],loadPreset:c=>{applySettings(c);setRestoring(false);go('/migrations/new')},saveNamedPreset:name=>manage(()=>savePreset(adminQuery,name,settings())),deletePreset:name=>manage(()=>removePreset(adminQuery,name))};
   const newBatch=()=>{if(selectionLocked)return;setExcluded(nextBatch(plan,250,saved?.blocked||[]));setExcludedCollections(new Set(plan.collections.map(c=>c.handle)));setCollectionOnly(false);resetConsent()};
   const onlyCollections=()=>{if(!plan||busy||phase!=='draft'||restoring)return;setCollectionOnly(true);setExcludedCollections(new Set());resetConsent()};
@@ -190,5 +190,5 @@ function StoreClone(){
     else page=<MigrationDetail {...context}/>;
   }else if(route.id&&viewRecord)page=<MigrationDetail {...context} activePlan={null} record={viewRecord}/>;
   else page=<Unavailable go={go}/>;
-  return <><s-app-nav><s-link href="/migrations">Migrations</s-link><s-link href="/catalogs">Source catalogs</s-link><s-link href="/full-migration">Full migration</s-link><s-link href="/incremental">Incremental migration</s-link><s-link href="/migration-history">{translate('y26')}</s-link><s-link href="/cutover">{translate('y27')}</s-link><s-link href="/additional">Additional data</s-link><s-link href="/settings">Settings</s-link></s-app-nav>{page}</>;
+  return <><s-app-nav><s-link href="/migrations">Migrations</s-link><s-link href="/catalogs">{translate('q1')}</s-link><s-link href="/full-migration">{translate('q15')}</s-link><s-link href="/incremental">{translate('q16')}</s-link><s-link href="/migration-history">{translate('y26')}</s-link><s-link href="/cutover">{translate('y27')}</s-link><s-link href="/additional">{translate('q17')}</s-link><s-link href="/settings">Settings</s-link></s-app-nav>{page}</>;
 }
