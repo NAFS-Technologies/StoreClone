@@ -275,7 +275,7 @@ async function action(plan,row,query){
   const matches=orders.nodes.filter(o=>o.tags.includes(tag));
   if(matches.length===1&&orders.nodes.length===1&&!orders.pageInfo.hasNextPage){const actual=await readOrderAudit(query,tag);if(actual.length===1){
    if(orderMatches(p,actual[0]))return null;
-   if(plan.options?.recordManualPayments||plan.options?.recordLifecycle){const action=await lifecycleAction(p,actual[0],query,orderMatches,cancelImportedUnpaid,{manual:plan.options.recordManualPayments,terminal:plan.options.recordLifecycle});if(action)return action}
+   if(plan.options?.recordManualPayments||plan.options?.recordLifecycle){const action=await lifecycleAction(p,actual[0],query,orderMatches,cancelImportedUnpaid,{manual:plan.options.recordManualPayments,terminal:!!plan.options.recordLifecycle});if(action)return action}
   }throw Object.assign(Error(translate('z1e')),{reviewReason:translate('z1e')});}
   if(orders.nodes.length||orders.pageInfo.hasNextPage)throw Error(translate('z1f'));
   const customer=await historicalCustomer(p,plan.origin,query);
