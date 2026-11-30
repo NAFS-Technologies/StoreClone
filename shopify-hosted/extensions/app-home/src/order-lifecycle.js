@@ -20,13 +20,24 @@ export function linesMatch(p,items){
 }
 // Development-store-only write path. No third-party fulfillment service,
 // payment gateway, restocking or customer notifications are used.
-export async function lifecycleAction(p,existing,query,matches,cancel){
+export async function lifecycleAction(p,existing,query,matches,cancel,{manual=false,terminal=true}={}){
  const {shop,currentAppInstallation}=await query('query LifecyclePermissions{shop{plan{partnerDevelopment}} currentAppInstallation{accessScopes{handle}}}');
  if(shop?.plan?.partnerDevelopment!==true)return null;
- const id=existing.id,currency=p.input.currency,read=async()=>{const {order}=await query('query LifecycleOrder($id:ID!){order(id:$id){id sourceIdentifier cancelledAt processedAt displayFinancialStatus displayFulfillmentStatus totalPriceSet{shopMoney{amount currencyCode}} currentTotalPriceSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} totalReceivedSet{shopMoney{amount currencyCode}} totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}} transactions{id kind status gateway manualPaymentGateway processedAt amountSet{shopMoney{amount currencyCode}}} lineItems(first:250){nodes{id sku quantity currentQuantity originalUnitPriceSet{shopMoney{amount currencyCode}} customAttributes{key value}} pageInfo{hasNextPage}}}}',{id});return order};
+ const id=existing.id,currency=p.input.currency,read=async()=>{const {order}=await query('query LifecycleOrder($id:ID!){order(id:$id){id sourceIdentifier cancelledAt processedAt displayFinancialStatus displayFulfillmentStatus totalPriceSet{shopMoney{amount currencyCode}} currentTotalPriceSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} totalOutstandingSet{shopMoney{amount currencyCode}} totalReceivedSet{shopMoney{amount currencyCode}} totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}} transactions{id kind status gateway manualPaymentGateway processedAt amountSet{shopMoney{amount currencyCode}}} lineItems(first:250){nodes{id sku quantity currentQuantity originalUnitPriceSet{shopMoney{amount currencyCode}} customAttributes{key value}} pageInfo{hasNextPage}}}}',{id});return order};
  const verified=o=>o?.id===id&&o.sourceIdentifier===p.input.sourceIdentifier&&!o.cancelledAt&&equal(o.currentTotalPriceSet,p.expectedTotal,currency)&&linesMatch(p,o.lineItems);
  const before=await read();
  if(!verified(before))return null;
+ const saleInput=p.input.transactions?.[0],unpaid={...p,financialStatus:'PENDING',expectedReceived:0};
+ const ready=o=>verified(o)&&o.displayFinancialStatus==='PENDING'&&o.displayFulfillmentStatus===(p.input.fulfillmentStatus||'UNFULFILLED')&&!o.transactions.length&&equal(o.totalOutstandingSet,p.expectedTotal,currency)&&matches(unpaid,o);
+ if(manual&&!p.cancellation&&!p.expectedRefund&&p.expectedTotal>0&&p.expectedReceived===p.expectedTotal&&saleInput?.kind==='SALE'&&ready(before)){
+  return async()=>{
+   if(!ready(await read()))throw fail();
+   const {orderCreateManualPayment:r}=await query('mutation RecordImportedPayment($id:ID!,$date:DateTime,$method:String){orderCreateManualPayment(id:$id,processedAt:$date,paymentMethodName:$method){order{id} userErrors{field code}}}',{id,date:saleInput.processedAt,method:saleInput.gateway});
+   const after=await read(),t=after?.transactions?.[0];
+   if(r?.order?.id!==id||r.userErrors?.length||!verified(after)||!matches(p,after)||after.transactions.length!==1||t.kind!=='SALE'||t.status!=='SUCCESS'||t.manualPaymentGateway!==true||!equal(t.amountSet,p.expectedTotal,currency)||Date.parse(t.processedAt)!==Date.parse(saleInput.processedAt))throw fail();return {id};
+  };
+ }
+ if(!terminal)return null;
  if(p.cancellation&&before.displayFulfillmentStatus==='UNFULFILLED'&&!before.transactions.length&&matches({...p,cancellation:false},before)){
   return async()=>{const fresh=await read();if(!verified(fresh)||fresh.transactions.length||fresh.displayFulfillmentStatus!=='UNFULFILLED'||!matches({...p,cancellation:false},fresh))throw fail();await cancel(query,id);return {id}};
  }

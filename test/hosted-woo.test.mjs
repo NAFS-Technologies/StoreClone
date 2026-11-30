@@ -34,3 +34,11 @@ test('hosted import supports stop and continuation without replaying processed r
  assert.deepEqual(await importCatalog(plan,()=>{},query,{stop:()=>true}),[]);
  const first=await importCatalog(plan,()=>{},query);await importCatalog(plan,()=>{},query,{prior:first});assert.equal(writes,1);
 });
+
+test('Google product attribute metadata uses an explicit allowlist and respects metadata selection',async()=>{
+ const fixture={...item,meta_data:[{key:'_wc_gla_mpn',value:'ABC-123'},{key:'_wc_gla_color',value:'Rose'},{key:'_wc_gla_google_ids',value:['private-id']},{key:'_wc_gla_sync_hash',value:'private-hash'},{key:'_wc_gla_material',value:'<script>bad</script>'},{key:'_yoast_wpseo_title',value:'%%title%%'}]};
+ const fetch=async(url,opts)=>new URL(url).pathname.endsWith('/products')?{ok:true,status:200,json:async()=>[fixture],headers:{get:()=> '1'}}:fetcher(url,opts);
+ const p=await prepareWooImport(conn,{demo:true},dest,fetch),m=p.products[0].input.metafields.find(x=>x.key==='google_product_attributes');
+ assert.deepEqual(JSON.parse(m.value),{mpn:'ABC-123',color:'Rose'});assert.ok(!JSON.stringify(p).includes('private-hash'));assert.equal(p.products[0].input.seo,undefined);
+ const off=await prepareWooImport(conn,{demo:true,fields:{metadata:false}},dest,fetch);assert.ok(!off.products[0].input.metafields?.some(x=>x.key==='google_product_attributes'));
+});

@@ -1,5 +1,5 @@
 import {translate} from './i18n.js';
-import {sourceSeo,shippingMetadata} from './fidelity.js';
+import {sourceSeo,shippingMetadata,metadata} from './fidelity.js';
 import {publicHttps,toProduct,selectProducts,descriptionHtml} from './catalog.js';
 
 const PAGE=100,MAX=50000;
@@ -96,26 +96,30 @@ function normalized(p,vars,fx,location){
   return {product:{handle:safeSlug(p.slug,p.id),title:p.name,body_html:p.description||p.short_description,product_type:arr(p.categories)[0]?.name||'',vendor:arr(p.brands)[0]?.name||'',tags:uniq(arr(p.tags).map(t=>t.name)),options:attrs.map(a=>({name:a.name})),variants:mapped,images},stock};
 }
 
+// Google for WooCommerce's documented attribute IDs, not arbitrary plugin state.
+function googleAttributes(row){
+ const fields=metadata(row),values={};
+ for(const k of ['brand','mpn','gtin','color','material','pattern','size']){
+  const v=fields.get('_wc_gla_'+k)?.trim();if(v&&v.length<=255&&!/[<>\r\n]/.test(v))values[k]=v;
+ }
+ return Object.keys(values).length?[{namespace:'woocommerce',key:'google_product_attributes',type:'json',value:JSON.stringify(values)}]:[];
+}
 function productMetadata(p,variants,input,fx,units){
- const meta=x=>new Map(arr(x.meta_data).filter(m=>typeof m?.key==='string'&&['string','number'].includes(typeof m.value)).map(m=>[m.key,String(m.value)]));
- const fields=meta(p),plain=(x,n)=>descriptionHtml(String(x||'')).replace(/<[^>]*>/g,' ').trim().slice(0,n);
- const title=plain(fields.get('_yoast_wpseo_title')||fields.get('rank_math_title')||p.yoast_head_json?.title,70);
- const description=plain(fields.get('_yoast_wpseo_metadesc')||fields.get('rank_math_description')||p.yoast_head_json?.description,320);
- const seo={...(title&&!title.includes('%%')?{title}:{}),...(description&&!description.includes('%%')?{description}:{})};
- if(Object.keys(seo).length)input.seo=seo;
- const metafields=[],short=plain(p.short_description,20000);
+ const plain=(x,n)=>descriptionHtml(String(x||'')).replace(/<[^>]*>/g,' ').trim().slice(0,n);
+ const seo=sourceSeo(p);if(seo)input.seo=seo;
+ const metafields=googleAttributes(p),short=plain(p.short_description,20000);
  if(short)metafields.push({namespace:'woocommerce',key:'short_description',type:'multi_line_text_field',value:short});
  const attrs=arr(p.attributes).filter(a=>!a.variation&&str(a.name).trim()).slice(0,100).map(a=>({name:str(a.name).slice(0,255),values:arr(a.options).slice(0,100).map(v=>str(v).slice(0,255)).filter(Boolean)}));
  if(attrs.length&&JSON.stringify(attrs).length<=32000)metafields.push({namespace:'woocommerce',key:'attributes',type:'json',value:JSON.stringify(attrs)});
  if(metafields.length)input.metafields=metafields;
  for(let i=0;i<input.variants.length;i++){
   const v=variants[i],dest=input.variants[i];if(!v)continue;
-  const fields=meta(v),cost=fields.get('_wc_cog_cost')||fields.get('_alg_wc_cog_cost');
+  const fields=metadata(v),cost=fields.get('_wc_cog_cost')||fields.get('_alg_wc_cog_cost');
   if(cash(cost))dest.inventoryItem.cost=money(cost,fx);
   if(typeof v.virtual==='boolean')dest.inventoryItem.requiresShipping=!v.virtual;
   const tax=v.tax_status==='parent'?p.tax_status:v.tax_status??p.tax_status;
   if(['taxable','shipping','none'].includes(tax))dest.taxable=tax==='taxable';
-  const shipping=shippingMetadata(p,v,units);Object.assign(dest.inventoryItem,shipping.inventoryItem);if(shipping.metafields.length)dest.metafields=[...(dest.metafields||[]),...shipping.metafields];
+  const shipping=shippingMetadata(p,v,units);Object.assign(dest.inventoryItem,shipping.inventoryItem);const extra=[...shipping.metafields,...(v===p?[]:googleAttributes(v))];if(extra.length)dest.metafields=[...(dest.metafields||[]),...extra];
  }
 }
 
