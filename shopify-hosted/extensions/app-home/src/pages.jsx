@@ -209,7 +209,7 @@ export function Settings({identity,prefs,save,saved,pending,archive,clearBlock,b
   return <s-page heading={translate('r1k')}>
     <s-button slot="primary-action" variant="primary" disabled={!dirty||saving} loading={saving} onClick={submit}>Save</s-button>
     {dirty&&<s-button slot="secondary-actions" onClick={()=>setForm(prefs)} disabled={saving}>Discard</s-button>}
-    <s-section heading={translate('yy17')}><s-stack gap="base"><s-number-field label={translate('yy18')} value={form.percentage} min={1} max={100} step={1} onInput={e=>setForm({...form,percentage:inputValue(e)})}/><s-checkbox label={translate('y1d')} checked={form.demo} onChange={e=>setForm({...form,demo:checkedValue(e)})}/><FieldChoices fields={form.fields} setFields={fields=>setForm({...form,fields})}/></s-stack></s-section>
+    <s-section heading={translate('yy17')}><s-stack gap="base"><s-number-field label={translate('yy5')} value={form.percentage} min={1} max={100} step={1} onInput={e=>setForm({...form,percentage:inputValue(e)})}/><s-checkbox label={translate('y1d')} checked={form.demo} onChange={e=>setForm({...form,demo:checkedValue(e)})}/><FieldChoices fields={form.fields} setFields={fields=>setForm({...form,fields})}/></s-stack></s-section>
     <Notice error={error}/>
     <s-section heading={translate('yy19')}>
       <s-stack gap="base">

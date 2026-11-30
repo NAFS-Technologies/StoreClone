@@ -175,11 +175,13 @@ export async function customerMergeAction(p,query){
 }
 
 export function mappedGroups(p){
- return [...Object.keys(p.scalar),...['prices','cost','stock','additions','images'].filter(k=>k==='prices'?p.patches.some(v=>'price' in v||'compareAtPrice' in v):k==='cost'?p.patches.some(v=>v.inventoryItem):k==='stock'?p.quantities.length:p[k]?.length)];
+ const flags={prices:p.patches.some(v=>'price' in v||'compareAtPrice' in v),cost:p.patches.some(v=>v.inventoryItem),stock:p.quantities.length,additions:p.additions?.length,images:p.images?.length};
+ return [...Object.keys(p.scalar),...Object.keys(flags).filter(k=>flags[k])];
 }
 export function selectMappedGroups(p,accept){
- const scalar=Object.fromEntries(Object.entries(p.scalar).filter(([k])=>accept(k)));
- const patches=p.patches.map(({id,inventoryItem,...prices})=>({id,...(accept('prices')?prices:{}),...(inventoryItem&&accept('cost')?{inventoryItem}:{})})).filter(v=>Object.keys(v).length>1);
- const quantities=accept('stock')?p.quantities:[],additions=accept('additions')?p.additions||[]:[],images=accept('images')?p.images||[]:[];
- return {...p,scalar,patches,quantities,additions,images,changeCount:Object.keys(scalar).length+patches.length+quantities.length+additions.length+images.length};
+ const q={...p,scalar:Object.fromEntries(Object.entries(p.scalar).filter(([k])=>accept(k)))};
+ q.patches=p.patches.map(v=>{const a={...v};if(!accept('prices')){delete a.price;delete a.compareAtPrice}if(!accept('cost'))delete a.inventoryItem;return a}).filter(v=>Object.keys(v).length>1);
+ for(const [k,g] of [['quantities','stock'],['additions','additions'],['images','images']])q[k]=accept(g)?p[k]||[]:[];
+ q.changeCount=Object.keys(q.scalar).length+q.patches.length+q.quantities.length+q.additions.length+q.images.length;
+ return q;
 }
