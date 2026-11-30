@@ -1,6 +1,6 @@
 import {translate} from './i18n.js';
 import {descriptionHtml,publicHttps} from './catalog.js';
-import {cents,refundExport} from './history-normalize.js';
+import {cents,refundExport,shipmentHistory} from './history-normalize.js';
 const list=x=>Array.isArray(x)?x:[];
 const text=(x,n=255)=>typeof x==='string'?x.trim().slice(0,n):'';
 const plain=(x,n)=>descriptionHtml(String(x??'')).replace(/<[^>]*>/g,' ').trim().slice(0,n);
@@ -50,7 +50,7 @@ export function orderArchive(o,reason){
  const refund=list(o.refunds).length?refundExport(o).refund_total:'0.00';
  const lines=list(o.line_items).map(l=>({product_id:l.product_id,variation_id:l.variation_id,sku:text(l.sku),quantity:l.quantity,total:l.total,tax:l.total_tax}));
  const details=JSON.stringify(lines);if(details.length>100000)throw Error(translate('y2y'));
- return {source_order_id:o.id,order_number:String(o.number||o.id),source_status:text(o.status),currency:o.currency,created_utc:text(o.date_created_gmt),modified_utc:text(o.date_modified_gmt),paid_utc:text(o.date_paid_gmt),completed_utc:text(o.date_completed_gmt),order_total:(total/100).toFixed(2),tax_total:(tax/100).toFixed(2),shipping_total:(shipping/100).toFixed(2),discount_total:(discount/100).toFixed(2),refund_total:refund,payment_method:text(o.payment_method),line_items:details,reconciliation_reason:reason};
+ return {source_order_id:o.id,order_number:String(o.number||o.id),source_status:text(o.status),currency:o.currency,created_utc:text(o.date_created_gmt),modified_utc:text(o.date_modified_gmt),paid_utc:text(o.date_paid_gmt),completed_utc:text(o.date_completed_gmt),order_total:(total/100).toFixed(2),tax_total:(tax/100).toFixed(2),shipping_total:(shipping/100).toFixed(2),discount_total:(discount/100).toFixed(2),refund_total:refund,payment_method:text(o.payment_method),line_items:details,shipment_history:JSON.stringify(shipmentHistory(o)),reconciliation_reason:reason};
 }
 export function cutoverWindow(after,before){
  if(!after&&!before)return {};

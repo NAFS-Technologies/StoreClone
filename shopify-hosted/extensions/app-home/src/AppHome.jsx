@@ -110,7 +110,7 @@ function StoreClone(){
       if(platform==='shopify'&&demo){next.demo=true;next.products=next.products.slice(0,20);next.collections=[]}
       const transformed={...transformPlan(next,config),mappingHints:mappingSuggestions(next)};
       const restore=restoring&&current.active;
-      if(restoring&&!restore)throw Error(translate('y1u'));
+      if(restoring&&!restore)throw Error(translate('z8s'));
       const scanned=restore?await recoveryPlan(current.active.settings.collectionOnly?collectionsOnly(transformed,{all:true}):transformed,current.active):transformed;
       const id=restore?current.active.id:migrationId();
       setPlan(scanned);setActiveId(id);setPhase('draft');setExcluded(new Set());setExcludedCollections(new Set());setResults([]);resetConsent();
@@ -142,7 +142,7 @@ function StoreClone(){
       setResults(finished);
       const paused=unfinished(session.state.active);setRestoring(paused);showSaved(session.state);
       const state=paused?'paused':finished.some(x=>x.status==='review')?'review':'complete';
-      setPhase(state);await storeRecord(migrationSummary(immutable,id,state,finished));toast(paused?'Migration paused':state==='review'?'Migration needs review':'Migration completed',state==='review');
+      setPhase(state);await storeRecord(migrationSummary(immutable,id,state,finished));toast(paused?translate('tb'):state==='review'?translate('tc'):translate('td'),state==='review');
     }catch(e){
       setError(e.message||translate('y1x'));setPhase('interrupted');
       // Keep previously checkpointed results, but never allow an uncertain batch to be replayed.
@@ -190,5 +190,5 @@ function StoreClone(){
     else page=<MigrationDetail {...context}/>;
   }else if(route.id&&viewRecord)page=<MigrationDetail {...context} activePlan={null} record={viewRecord}/>;
   else page=<Unavailable go={go}/>;
-  return <><s-app-nav><s-link href="/migrations">Migrations</s-link><s-link href="/catalogs">{translate('q1')}</s-link><s-link href="/full-migration">{translate('q15')}</s-link><s-link href="/incremental">{translate('q16')}</s-link><s-link href="/migration-history">{translate('y26')}</s-link><s-link href="/cutover">{translate('y27')}</s-link><s-link href="/additional">{translate('q17')}</s-link><s-link href="/settings">Settings</s-link></s-app-nav>{page}</>;
+  return <><s-app-nav><s-link href="/migrations">Migrations</s-link><s-link href="/catalogs">{translate('q1')}</s-link><s-link href="/full-migration">{translate('q15')}</s-link><s-link href="/incremental">{translate('q16')}</s-link><s-link href="/migration-history">{translate('z25')}</s-link><s-link href="/cutover">{translate('z29')}</s-link><s-link href="/additional">{translate('q17')}</s-link><s-link href="/settings">Settings</s-link></s-app-nav>{page}</>;
 }

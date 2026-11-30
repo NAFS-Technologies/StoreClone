@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {shippingMetadata,sourceSeo,reviewExtras,orderArchive,cutoverWindow,assertWindow,categoryMenu,publicMedia} from '../shopify-hosted/extensions/app-home/src/fidelity.js';
 import {normalizeOrder,normalizeCoupon} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
-import {previewMappedProduct,mappedProductAction,previewCustomerMerge,customerMergeAction} from '../shopify-hosted/extensions/app-home/src/mapped-updates.js';
+import {previewMappedProduct,mappedProductAction,mappedGroups,selectMappedGroups,previewCustomerMerge,customerMergeAction} from '../shopify-hosted/extensions/app-home/src/mapped-updates.js';
 const origin='https://source.example.com',productId='gid://shopify/Product/1',variantId='gid://shopify/ProductVariant/1',itemId='gid://shopify/InventoryItem/1',location='gid://shopify/Location/1';
 const product={id:1,type:'simple',name:'Cleanser',sku:'C1',price:'80',regular_price:'100',manage_stock:true,stock_quantity:12,description:'<p>Cleanser</p>',categories:[{name:'Skincare'}],brands:[{name:'Brand'}]};
 const order={id:10,number:'1001',currency:'BDT',status:'completed',date_created_gmt:'2020-01-01T00:00:00',date_paid_gmt:'2020-01-01T00:10:00',date_completed_gmt:'2020-01-02T00:00:00',total:'100.00',total_tax:'0.00',shipping_total:'0.00',discount_total:'0.00',line_items:[{name:'Item',quantity:1,total:'100.00',subtotal:'100.00',total_tax:'0.00'}],shipping_lines:[],refunds:[]};
@@ -108,4 +108,17 @@ test('fill gallery only on explicitly mapped drafts with empty media',async()=>{
  assert.equal(p.images.length,1);assert.equal(p.images[0].originalSource,origin+'/photo.png');assert.equal(m.writes,0);
  m.dest.media.nodes.push({id:'gid://shopify/MediaImage/1'});await assert.rejects(mappedProductAction(p,m.query),/Gallery changed/);
  const repeat=await previewMappedProduct(source,origin,{id:productId},null,m.query,{fields});assert.equal(repeat.images.length,0);
+});
+
+test('targeted mapped edits can preserve Shopify field groups',async()=>{
+ const m=mockProduct(),p=await previewMappedProduct(product,origin,{id:productId},null,m.query,{location});
+ assert.ok(mappedGroups(p).includes('title'));assert.ok(mappedGroups(p).includes('stock'));
+ const selected=selectMappedGroups(p,k=>k==='title');assert.deepEqual(Object.keys(selected.scalar),['title']);assert.equal(selected.patches.length,0);assert.equal(selected.quantities.length,0);
+ await (await mappedProductAction(selected,m.query))();assert.equal(m.writes,1);assert.equal(m.dest.title,product.name);assert.equal(m.dest.variants.nodes[0].price,'90.00');
+});
+test('historical shipment metadata preserves safe references, not URLs or unrelated secrets',()=>{
+ const source={...order,meta_data:[{key:'api_token',value:'secret-token'},{key:'_wc_shipment_tracking_items',value:[{tracking_provider:'Pathao',tracking_number:'ABC-123',date_shipped:'2020-01-02',tracking_link:'https://carrier.example/private?token=secret'},{tracking_provider:'https://bad.example',tracking_number:'https://bad.example'}]}]};
+ const p=normalizeOrder(source,'tag','BDT');
+ assert.deepEqual(JSON.parse(p.input.metafields[0].value),[{provider:'Pathao',number:'ABC-123',date:'2020-01-02'}]);
+ assert.ok(!JSON.stringify(p).includes('secret'));assert.equal(JSON.parse(orderArchive(source,'review').shipment_history).length,1);
 });

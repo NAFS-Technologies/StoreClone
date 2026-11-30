@@ -52,7 +52,7 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
   if(!matches.length&&fields.addVariants&&source.type==='variable'&&dest.status==='DRAFT'&&sku){
    const attrs=list(source.attributes).filter(a=>a.variation===true),opts=dest.options||[];
    if(attrs.length!==opts.length||attrs.some(a=>!opts.some(o=>o.name===a.name)))throw Error(translate('z6b'));
-   const optionValues=opts.map(o=>{const a=attrs.find(a=>a.name===o.name),values=list(v.attributes).filter(b=>a.id?b.id===a.id:b.name===a.name);if(values.length!==1||!text(values[0].option))throw Error('Wildcard variant.');return {optionId:o.id,name:text(values[0].option)}});
+   const optionValues=opts.map(o=>{const a=attrs.find(a=>a.name===o.name),values=list(v.attributes).filter(b=>a.id?b.id===a.id:b.name===a.name);if(values.length!==1||!text(values[0].option))throw Error(translate('ty'));return {optionId:o.id,name:text(values[0].option)}});
    const tuple=JSON.stringify(optionValues.map(o=>o.name));
    if(combos.has(tuple)||dest.variants.nodes.some(d=>JSON.stringify(opts.map(o=>d.selectedOptions?.find(x=>x.name===o.name)?.value))===tuple))throw Error(translate('z6c'));
    combos.add(tuple);
@@ -123,7 +123,7 @@ export async function mappedProductAction(payload,query){
   for(const v of payload.patches){
    const a=actual.variants.nodes.find(x=>x.id===v.id);if(!a||'price' in v&&!sameMoney(v.price,a.price)||'compareAtPrice' in v&&!sameMoney(v.compareAtPrice,a.compareAtPrice)||v.inventoryItem&&!sameMoney(v.inventoryItem.cost,a.inventoryItem?.unitCost?.amount))throw Error(translate('z6t'));
   }
-  if(payload.images?.length&&!actual.media?.nodes?.length)throw Error('Review gallery.');
+  if(payload.images?.length&&!actual.media?.nodes?.length)throw Error(translate('tz'));
   if(payload.additions?.some(v=>actual.variants.nodes.filter(a=>a.sku===v.inventoryItem.sku&&sameMoney(a.price,v.price)).length!==1))throw Error(translate('z6u'));
   for(const q of payload.quantities)if(await inventoryQuantity(query,q.inventoryItemId,q.locationId)!==q.quantity)throw Error(translate('z6v'));
   return actual;
@@ -172,4 +172,15 @@ export async function customerMergeAction(p,query){
   }
   return {id:p.id};
  };
+}
+
+export function mappedGroups(p){
+ return Object.keys(p.scalar).concat('prices','cost','stock','additions','images');
+}
+export function selectMappedGroups(p,accept){
+ const q={...p,scalar:Object.fromEntries(Object.entries(p.scalar).filter(([k])=>accept(k)))};
+ q.patches=p.patches.map(v=>Object.fromEntries(Object.entries(v).filter(([k])=>k==='id'||accept(k==='inventoryItem'?'cost':'prices')))).filter(v=>Object.keys(v).length>1);
+ for(const k of ['quantities','additions','images'])q[k]=accept(k==='quantities'?'stock':k)?p[k]||[]:[];
+ q.changeCount=Object.keys(q.scalar).length+q.patches.length+q.quantities.length+q.additions.length+q.images.length;
+ return q;
 }

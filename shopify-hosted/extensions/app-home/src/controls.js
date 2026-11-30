@@ -35,7 +35,7 @@ export function transformPlan(plan,{markup=0,vendor='',type='',fields={},suggest
    if(fields.tags===false)delete input.tags;
    if(fields.images===false){delete input.files;for(const v of input.variants||[])delete v.file;}
    if(multiplier!==1)for(const v of input.variants||[])for(const k of ['price','compareAtPrice'])if(v[k]!=null){
-     const n=Number(v[k])*multiplier;if(!Number.isFinite(n)||n<0||n>999999999)return {...r,input:undefined,issue:'Adjusted price out of range'};
+     const n=Number(v[k])*multiplier;if(!Number.isFinite(n)||n<0||n>999999999)return {...r,input:undefined,issue:translate('tx')};
      v[k]=n.toFixed(2);
    }
    return {...r,input};
