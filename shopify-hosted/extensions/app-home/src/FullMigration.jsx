@@ -1,6 +1,7 @@
 import {translate} from './i18n.js';
 import {useEffect,useRef,useState} from 'preact/hooks';
 import {WooConnect} from './WooConnect.jsx';
+import {forgetWooBrowser} from './saved-woo.js';
 import {adminQuery} from './admin.js';
 import {executeAdditional,scanAdditional,modules,readHistoryLock,clearHistoryLock,additionalCsv,exportOnly} from './additional.js';
 import {readRunLedger,closeRunLedger,reportRows,savedChangeWindow,cutoverReady} from './run-ledger.js';
@@ -36,7 +37,12 @@ export function FullMigration({identity,locations=[],disabled=false,targeted=fal
  function pause(){stop.current=true;endExport(false)}
  useEffect(()=>{alive.current=true;void refresh();return()=>{alive.current=false;stop.current=true;conn.current=null;endExport(false)}},[]);
  function reset(){if(running.current)return;conn.current=null;setForm({...initial,source:form.source});setStep('connect');setPreview(null);setReport(null);setPart(null);setShowReport(false);setResults([]);setExcluded(new Set());setError('');setStatus('');void refresh()}
- function disconnect(){setWooSession(null);reset()}
+ async function disconnect(){
+  if(locked||running.current)return;
+  running.current=true;setBusy('disconnect');
+  await forgetWooBrowser(wooSession?.browser);
+  running.current=false;setBusy('');setWooSession(null);reset();
+ }
  function connect(value){conn.current=value;set('source',value.url);setStep('configure');setError('')}
  async function work(mode,fn){if(locked||running.current)return;running.current=true;stop.current=false;setBusy(mode);setError('');globalThis.shopify?.loading?.(true);try{await fn()}catch(e){if(alive.current)setError(e.message||translate('z22'))}finally{running.current=false;globalThis.shopify?.loading?.(false);if(alive.current)setBusy('')}}
  async function scan(){if(cutover&&!cutoverReady(form.selected,form.demo,form.frozen)||!conn.current||!targeted&&!form.selected.length)return;await work('scan',async()=>{

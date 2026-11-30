@@ -5,6 +5,12 @@ const encode = value => new TextEncoder().encode(value);
 const base64 = bytes => btoa(String.fromCharCode(...bytes));
 const fromBase64 = value => Uint8Array.from(atob(value), char => char.charCodeAt(0));
 const passphraseOk = value => value.trim().length >= 16 && value.length <= 256;
+const encryptedParts = value => Array.isArray(value) && value.length === 3 && value.every(part=>typeof part==='string'&&part.length<=4096);
+
+function decodeConnection(plain) {
+  const {url,key,secret} = JSON.parse(new TextDecoder().decode(plain));
+  return connection(url,key,secret);
+}
 
 async function deriveKey(passphrase, salt, usage) {
   const {subtle} = crypto;
@@ -25,14 +31,64 @@ export async function sealWooConnection(ownerId, conn, passphrase) {
 
 export async function openWooConnection(ownerId, saved, passphrase) {
   try {
-    if (!passphraseOk(passphrase) || !Array.isArray(saved) || saved.length !== 3 || saved.some(value=>typeof value!=='string'||value.length>4096)) throw Error();
+    if (!passphraseOk(passphrase) || !encryptedParts(saved)) throw Error();
     const [salt,iv,encrypted] = saved.map(fromBase64);
     if (salt.length!==16 || iv.length!==12) throw Error();
     const key = await deriveKey(passphrase, salt, 'decrypt');
     const plain = await crypto.subtle.decrypt({name:'AES-GCM', iv, additionalData:encode(ownerId)}, key, encrypted);
-    const {url,key:consumerKey,secret} = JSON.parse(new TextDecoder().decode(plain));
-    return connection(url,consumerKey,secret);
+    return decodeConnection(plain);
   } catch { throw Error(translate('zA5')); }
+}
+
+export async function wooBrowserContext(ownerId, runtime=globalThis.shopify) {
+  try {
+    const token = await runtime?.auth?.idToken();
+    if (!token || !runtime.storage) return null;
+    // The host supplies the signed-in account. Only its subject scopes storage.
+    const {sub} = JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')));
+    if (typeof sub!=='string' || !sub || sub.length>200) return null;
+    const scope = JSON.stringify([ownerId,sub]);
+    const hash = await crypto.subtle.digest('SHA-256',encode(scope));
+    return {ownerId,scope,storage:runtime.storage,slot:'storeclone:woo-browser:v1:'+base64(new Uint8Array(hash))};
+  } catch { return null; }
+}
+
+async function browserKey(snapshot, scope, share, usage) {
+  if (!encryptedParts(snapshot.value) || !snapshot.digest || share.length!==32) throw Error();
+  const material = await crypto.subtle.importKey('raw',share,'HKDF',false,['deriveKey']);
+  // The local random share needs the private Shopify vault from the same revision.
+  const params = {name:'HKDF',hash:'SHA-256',salt:encode(JSON.stringify(snapshot.value)),info:encode(JSON.stringify([scope,snapshot.digest]))};
+  return crypto.subtle.deriveKey(params,material,{name:'AES-GCM',length:256},false,[usage]);
+}
+
+export async function rememberWooBrowser(browser, snapshot, conn) {
+  if (browser?.ownerId!==snapshot.ownerId) return false;
+  try {
+    const {scope,storage,slot} = browser;
+    const share = crypto.getRandomValues(new Uint8Array(32));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await browserKey(snapshot,scope,share,'encrypt');
+    const encrypted = await crypto.subtle.encrypt({name:'AES-GCM',iv},key,encode(JSON.stringify(conn)));
+    await storage.set(slot,[base64(share),base64(iv),base64(new Uint8Array(encrypted))]);
+    return true;
+  } catch { return false; }
+}
+
+export async function restoreWooBrowser(browser, snapshot) {
+  if (browser?.ownerId!==snapshot.ownerId) return null;
+  try {
+    const {scope,storage,slot} = browser;
+    const record = await storage.get(slot);
+    if (!encryptedParts(record)) return null;
+    const [share,iv,encrypted] = record.map(fromBase64);
+    const key = await browserKey(snapshot,scope,share,'decrypt');
+    return decodeConnection(await crypto.subtle.decrypt({name:'AES-GCM',iv},key,encrypted));
+  } catch { return null; }
+}
+
+export async function forgetWooBrowser(browser) {
+  try { await browser?.storage.delete(browser.slot); }
+  catch { /* Clearing the Shopify vault also invalidates the browser copy. */ }
 }
 
 export async function readWooConnection(query) {

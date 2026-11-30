@@ -2,21 +2,31 @@ import {useEffect,useRef,useState} from 'preact/hooks';
 import {translate} from './i18n.js';
 import {connection,wooRead} from './woo.js';
 import {adminQuery} from './admin.js';
-import {openWooConnection,readWooConnection,sealWooConnection,writeWooConnection} from './saved-woo.js';
+import {forgetWooBrowser,openWooConnection,readWooConnection,rememberWooBrowser,restoreWooBrowser,sealWooConnection,wooBrowserContext,writeWooConnection} from './saved-woo.js';
+
+const sameSavedConnection = (a,b) => !!a && !!b && a.ownerId===b.ownerId && a.digest===b.digest;
 
 export function WooConnect({disabled,source,setSource,resume,session,setSession,onConnect}) {
-  const [snapshot,setSnapshot] = useState(undefined), [manual,setManual] = useState(false);
+  const [snapshot,setSnapshot] = useState(undefined), [browser,setBrowser] = useState(null), [manual,setManual] = useState(false);
   const [key,setKey] = useState(''), [secret,setSecret] = useState('');
   const [passphrase,setPassphrase] = useState(''), [confirm,setConfirm] = useState('');
   const [remember,setRemember] = useState(false), [authorized,setAuthorized] = useState(false);
   const [busy,setBusy] = useState(false), [error,setError] = useState('');
   const active = useRef(false), running = useRef(false);
-  const unlocked = session?.ownerId===snapshot?.ownerId && session?.digest===snapshot?.digest ? session?.conn : null;
+  const unlocked = sameSavedConnection(session,snapshot) && session.browser?.slot===browser?.slot ? session.conn : null;
   const locked = disabled || busy, reuse = !manual && !!(unlocked || snapshot?.value);
 
   useEffect(()=>{
     active.current = true;
-    readWooConnection(adminQuery).then(value=>{if(active.current)setSnapshot(value)},()=>{
+    readWooConnection(adminQuery).then(async value=>{
+      const browser = await wooBrowserContext(value.ownerId);
+      const matches = sameSavedConnection(session,value) && session.browser?.slot===browser?.slot;
+      const conn = value.value && !matches ? await restoreWooBrowser(browser,value) : null;
+      if(!active.current)return;
+      if(conn)setSession({ownerId:value.ownerId,digest:value.digest,browser,conn});
+      setBrowser(browser);
+      setSnapshot(value);
+    },()=>{
       if(active.current){setSnapshot(null);setError(translate('zA6'));}
     });
     return ()=>{active.current = false};
@@ -43,19 +53,34 @@ export function WooConnect({disabled,source,setSource,resume,session,setSession,
     }
   }
 
+  async function keepConnection(saved,conn) {
+    const remembered = await rememberWooBrowser(browser,saved,conn);
+    if(!active.current)return;
+    setSession({ownerId:saved.ownerId,digest:saved.digest,browser,conn});
+    if(!remembered)globalThis.shopify?.toast?.show(translate('zAb'),{isError:true});
+  }
+
   function connect() {
     if (!authorized) return;
     return work(async()=>{
       const input = source.trim();
       const conn = reuse ? unlocked : connection(/^https:\/\//i.test(input)?input:'https://'+input,key.trim(),secret.trim());
       if (!conn || resume && conn.url!==source.replace(/\/+$/,'')) throw Error(translate('zA9'));
+      if (reuse) {
+        const latest = await readWooConnection(adminQuery);
+        const currentBrowser = await wooBrowserContext(latest.ownerId);
+        if (!sameSavedConnection(snapshot,latest) || browser?.slot!==currentBrowser?.slot) {
+          if(active.current){setSnapshot(latest);setBrowser(currentBrowser);setSession(null);}
+          throw Error(translate('zAc'));
+        }
+      }
       if (!reuse && remember && snapshot && !snapshot.value) {
         if (passphrase!==confirm) throw Error(translate('zAa'));
         const encrypted = await sealWooConnection(snapshot.ownerId,conn,passphrase);
         const {body} = await wooRead(conn)('settings/general/woocommerce_currency');
         if (!/^[A-Z]{3}$/.test(body.value)) throw Error(translate('z42'));
         const saved = await persist(encrypted);
-        if (active.current) setSession({ownerId:saved.ownerId,digest:saved.digest,conn});
+        await keepConnection(saved,conn);
       }
       if (active.current) onConnect(conn);
     });
@@ -70,10 +95,11 @@ export function WooConnect({disabled,source,setSource,resume,session,setSession,
     {reuse ? <>
       {unlocked ? <s-text>{unlocked.url}</s-text> : <>{password('zA1',passphrase,setPassphrase)}{button('zA3',()=>work(async()=>{
         const conn = await openWooConnection(snapshot.ownerId,snapshot.value,passphrase);
-        if(active.current)setSession({ownerId:snapshot.ownerId,digest:snapshot.digest,conn});
+        await keepConnection(snapshot,conn);
       }),!passphrase)}</>}
       {snapshot?.value&&button('zA4',()=>work(async()=>{
         const clean = await persist(null);
+        await forgetWooBrowser(browser);
         if(active.current){setSnapshot(clean);setSession(null);}
       }))}
       {button('zA7',()=>{setManual(true);setPassphrase('');setError('')})}

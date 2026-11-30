@@ -66,6 +66,7 @@
 "zA3":"Unlock saved connection","zA4":"Forget saved connection","zA5":"Check your passphrase or reconnect.",
 "zA6":"Could not access the saved connection.","zA7":"Use another connection","zA8":"Use saved connection",
 "zA9":"Connect the original source to resume.","zAa":"Passphrases must match.",
+"zAb":"Unlock saved for this visit.","zAc":"Connection changed.",
 "z2l":"I own or am authorized to migrate this source store and its personal data where applicable",
 "z2m":"Continue to data selection","z2n":"Resume or close previous migration",
 "z2o":"Freeze source edits and inspect uncertain writes.","z2p":"Resume saved full migration",

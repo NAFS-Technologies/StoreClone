@@ -22,9 +22,9 @@ try{
  await page.addInitScript(messages=>{
    // This tests the compiled Preact flow with mocked Shopify host services, not
    // the visual appearance of the real extension-native Admin renderer.
-   const store=new Map(),writes=[];let saved=null,digest=null,rev=0,history=null,historyDigest=null,historyRev=0,fullRun=null,fullDigest=null,fullRev=0;
+   const writes=[];let saved=null,digest=null,rev=0,history=null,historyDigest=null,historyRev=0,fullRun=null,fullDigest=null,fullRev=0;
    window.__writes=writes;
-   window.shopify={i18n:{translate(key){if(typeof messages[key]!=='string')throw Error('Missing translation: '+key);return messages[key]}},storage:{get:async k=>store.get(k),set:async(k,v)=>store.set(k,v)},loading(){},toast:{show(){}},resourcePicker:async()=>undefined};
+   window.shopify={i18n:{translate(key){if(typeof messages[key]!=='string')throw Error('Missing translation: '+key);return messages[key]}},auth:{idToken:async()=>['header',btoa(JSON.stringify({sub:'fixture-shopify-staff'})),'signature'].join('.')},storage:{get:async k=>JSON.parse(localStorage.getItem('mock-storage:'+k)),set:async(k,v)=>localStorage.setItem('mock-storage:'+k,JSON.stringify(v)),delete:async k=>localStorage.removeItem('mock-storage:'+k)},loading(){},toast:{show(){}},resourcePicker:async()=>undefined};
    // Custom-element hosts expose the same public value/checked props. No native UI
    // rendering is claimed here; page and table events are exercised on their hosts.
    for(const name of ['s-page','s-section','s-stack','s-box','s-heading','s-text','s-paragraph','s-button','s-link','s-select','s-option','s-text-field','s-text-area','s-number-field','s-checkbox','s-banner','s-badge','s-table','s-table-header-row','s-table-header','s-table-body','s-table-row','s-table-cell','s-thumbnail','s-search-field','s-divider','s-app-nav','s-spinner','s-modal']){
@@ -133,10 +133,19 @@ try{
  await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
  assert.equal(await page.locator('s-text-field[label="Consumer secret"]').count(),0);
  await page.goto(base+'/full-migration');await heading('WooCommerce full-store migration');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await page.locator('s-text-field[label="Passphrase (16–256 characters)"]').count(),0);
+ // An existing vault with no trusted browser must unlock once, then survive reloads.
+ await page.evaluate(()=>{for(const key of Object.keys(localStorage))if(key.startsWith('mock-storage:storeclone:woo-browser:'))localStorage.removeItem(key)});
+ await page.reload();await heading('WooCommerce full-store migration');
+ await page.locator('s-text-field[label="Passphrase (16–256 characters)"]').waitFor({state:'attached'});
  await field('Passphrase (16–256 characters)','Incorrect attempt at unlock');await action('Unlock saved connection');
  await page.getByText('Check your passphrase or reconnect.',{exact:true}).waitFor({state:'attached'});
  await field('Passphrase (16–256 characters)',phrase);await action('Unlock saved connection');
  await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ await page.reload();await heading('WooCommerce full-store migration');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await page.locator('s-text-field[label="Passphrase (16–256 characters)"]').count(),0);
  assert.equal(await page.locator('s-page s-button').filter({hasText:'Continue to data selection'}).evaluate(el=>el.disabled),true);
  await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
  await action('Continue to data selection');
@@ -179,6 +188,12 @@ try{
  await confirmation.locator('s-button[slot="primary-action"]').click();await heading('Migration activity');
  await page.waitForFunction(()=>window.__saved?.active?.rows?.[0]?.state==='created');
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{customer:true},{collection:'sample-catalog-category'}]);
+ await page.goto(base+'/full-migration');await heading('WooCommerce full-store migration');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await action('Disconnect source');
+ await page.locator('s-text-field[label="Passphrase (16–256 characters)"]').waitFor({state:'attached'});
  assert.deepEqual(errors,[]);
  console.log('PASS: catalog confirmation and cancel, WooCommerce connection reuse and collection-only submission (mocked Shopify host).');
 }finally{await browser.close();await new Promise(r=>server.close(r))}
