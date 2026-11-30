@@ -192,25 +192,6 @@ function paymentsMatch(p,a){
 function orderMatches(p,a){
  try{return cents(a.totalPriceSet.shopMoney.amount)===p.expectedTotal&&cents(a.totalTaxSet.shopMoney.amount)===p.expectedTax&&a.totalPriceSet.shopMoney.currencyCode===p.input.currency&&a.totalTaxSet.shopMoney.currencyCode===p.input.currency&&(p.cancellation?['VOIDED','PENDING','EXPIRED'].includes(a.displayFinancialStatus):a.displayFinancialStatus===p.financialStatus)&&new Date(a.processedAt).getTime()===new Date(p.input.processedAt).getTime()&&(p.input.fulfillmentStatus?a.displayFulfillmentStatus===p.input.fulfillmentStatus:p.cancellation||p.expectedRefund>0||a.displayFulfillmentStatus==='UNFULFILLED')&&p.cancellation===!!a.cancelledAt&&paymentsMatch(p,a)}catch{return false}
 }
-// Opt-in only: do not capture an authorization or issue a refund. The
-// existing write claim survives a lost response. Recheck the outstanding
-// amount and transaction ledger immediately before recording payment.
-async function manualPaymentAction(p,actual,query){
- const sale=p.input.transactions?.[0],fulfillment=p.input.fulfillmentStatus||'UNFULFILLED';
- if(p.cancellation||p.expectedRefund||p.expectedReceived!==p.expectedTotal||!p.expectedTotal||sale?.kind!=='SALE'||actual.displayFinancialStatus!=='PENDING'||actual.displayFulfillmentStatus!==fulfillment)return null;
- const unpaid={...p,financialStatus:'PENDING',expectedReceived:0};
- if(!orderMatches(unpaid,actual))return null;
- const id=actual.id;
- const read=async()=>{const {order}=await query('query IncrementalPaymentGuard($id:ID!){order(id:$id){id cancelledAt processedAt displayFinancialStatus displayFulfillmentStatus totalPriceSet{shopMoney{amount currencyCode}} currentTotalPriceSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} totalOutstandingSet{shopMoney{amount currencyCode}} totalReceivedSet{shopMoney{amount currencyCode}} totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}} transactions{kind status processedAt}}}',{id});return order};
- return async()=>{
-  const before=await read(),equal=m=>m?.shopMoney?.currencyCode===p.input.currency&&cents(m.shopMoney.amount)===p.expectedTotal;
-  if(before?.id!==id||!orderMatches(unpaid,before)||before.displayFulfillmentStatus!==fulfillment||before.transactions.length||!equal(before.currentTotalPriceSet)||!equal(before.totalOutstandingSet))throw Error(translate('zy'));
-  const result=checked(await query('mutation RecordImportedPayment($id:ID!,$date:DateTime,$method:String){orderCreateManualPayment(id:$id,processedAt:$date,paymentMethodName:$method){order{id} userErrors{field code}}}',{id,date:sale.processedAt,method:sale.gateway}),'orderCreateManualPayment','order');
-  const after=await read();
-  if(result.id!==id||!orderMatches(p,after)||after.displayFulfillmentStatus!==fulfillment||after.transactions.length!==1||after.transactions[0].kind!=='SALE'||after.transactions[0].status!=='SUCCESS'||Date.parse(after.transactions[0].processedAt)!==Date.parse(sale.processedAt))throw Error(translate('zy'));
-  return result;
- };
-}
 async function exactCustomer(query,mail,tag,phone){
  if(!mail&&!tag&&!phone)return null;
  const {customers}=await query('query HistoryCustomer($q:String!){customers(first:10,query:$q){nodes{id tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber}} pageInfo{hasNextPage}}}',{q:[mail&&'email:'+quote(mail),!mail&&phone&&'phone:'+quote(phone),tag&&'tag:'+quote(tag)].filter(Boolean).join(' OR ')});
@@ -294,8 +275,7 @@ async function action(plan,row,query){
   const matches=orders.nodes.filter(o=>o.tags.includes(tag));
   if(matches.length===1&&orders.nodes.length===1&&!orders.pageInfo.hasNextPage){const actual=await readOrderAudit(query,tag);if(actual.length===1){
    if(orderMatches(p,actual[0]))return null;
-   if(plan.options?.recordManualPayments){const action=await manualPaymentAction(p,actual[0],query);if(action)return action}
-   if(plan.options?.recordLifecycle){const action=await lifecycleAction(p,actual[0],query,orderMatches,cancelImportedUnpaid);if(action)return action}
+   if(plan.options?.recordManualPayments||plan.options?.recordLifecycle){const action=await lifecycleAction(p,actual[0],query,orderMatches,cancelImportedUnpaid,{manual:plan.options.recordManualPayments,terminal:!!plan.options.recordLifecycle});if(action)return action}
   }throw Object.assign(Error(translate('z1e')),{reviewReason:translate('z1e')});}
   if(orders.nodes.length||orders.pageInfo.hasNextPage)throw Error(translate('z1f'));
   const customer=await historicalCustomer(p,plan.origin,query);

@@ -128,13 +128,15 @@ test('page fingerprints detect changed source content when IDs, counts and dates
 test('opt-in manual historical payment only records a fully outstanding matching imported order',async()=>{
  const p=plan();p.options={recordManualPayments:true};
  const pending={totalReceivedSet:money('0.00'),netPaymentSet:money('0.00'),displayFinancialStatus:'PENDING',transactions:[],currentTotalPriceSet:money('105.00'),totalOutstandingSet:money('105.00')};
- for(const invalid of [null,{transactions:[{kind:'AUTHORIZATION',status:'SUCCESS'}]},{totalOutstandingSet:money('104.00')}]){
-  const d=destination({patch:{...pending,...invalid}});let writes=0;
+ for(const invalid of [null,{transactions:[{kind:'AUTHORIZATION',status:'SUCCESS'}]},{totalOutstandingSet:money('104.00')},{sourceIdentifier:'different'},{lineItems:{nodes:[],pageInfo:{hasNextPage:false}}},{production:true}]){
+  const line={id:'line',sku:null,quantity:1,currentQuantity:1,originalUnitPriceSet:money('100.00'),customAttributes:[{key:'WooCommerce product ID',value:''},{key:'WooCommerce variation ID',value:''}]};
+  const d=destination({patch:{...pending,sourceIdentifier:'scwoo-test',lineItems:{nodes:[line],pageInfo:{hasNextPage:false}},...invalid}});let writes=0;
   const query=async(q,v)=>{
-   if(q.startsWith('query IncrementalPaymentGuard'))return {order:d.actual};
+   if(q.startsWith('query LifecyclePermissions'))return {shop:{plan:{partnerDevelopment:!invalid?.production}},currentAppInstallation:{accessScopes:[]}};
+   if(q.startsWith('query LifecycleOrder'))return {order:d.actual};
    if(q.startsWith('mutation RecordImportedPayment')){
     writes++;assert.equal(v.date,'2020-01-01T12:10:00.000Z');assert.equal(Object.hasOwn(v,'amount'),false);
-    Object.assign(d.actual,{displayFinancialStatus:'PAID',totalReceivedSet:money('105.00'),netPaymentSet:money('105.00'),totalOutstandingSet:money('0.00'),transactions:[{kind:'SALE',status:'SUCCESS',processedAt:v.date}]});
+    Object.assign(d.actual,{displayFinancialStatus:'PAID',totalReceivedSet:money('105.00'),netPaymentSet:money('105.00'),totalOutstandingSet:money('0.00'),transactions:[{kind:'SALE',status:'SUCCESS',processedAt:v.date,manualPaymentGateway:true,amountSet:money('105.00')}]});
     return {orderCreateManualPayment:{order:{id:d.actual.id},userErrors:[]}};
    }
    return d.query(q,v);
