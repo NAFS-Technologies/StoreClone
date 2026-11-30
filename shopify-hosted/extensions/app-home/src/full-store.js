@@ -8,7 +8,7 @@ import {adminQuery,readDestination,importCatalog} from './admin.js';
 import {readState,beginSession,unfinished,releaseFullRunBatch} from './state.js';
 import {scanAdditional,executeAdditional,additionalCsv,exportOnly,modules,sourcePage,sourcePageFingerprint,verifyAccess,readHistoryLock} from './additional.js';
 
-export const storeModules={products:translate('z3t'),collections:'Categories and brands',...modules};
+export const storeModules={products:translate('z3t'),collections:translate('tp'),...modules};
 export const initialModules=['products','collections','customers','orders','coupons','pages','posts','media','category_menu','redirects','reviews','refund_archive','configuration','orders_audit'];
 export const orderedModules=['products','collections','product_updates','customers','customer_merge','orders','coupons','pages','posts','media','category_menu','redirects','reviews','refund_archive','configuration','orders_audit'];
 const configFields={images:true,description:true,vendor:true,tags:true,collections:true,metadata:true};
@@ -42,7 +42,7 @@ export async function previewFullStore(conn,input,{query=adminQuery,fetcher=fetc
  const selected=new Set(config.selected),counts=[],warnings=[];
  let catalog=null;
  if(selected.has('products')||selected.has('collections')){
-  progress('Scanning products and collections');
+  progress(translate('tq'));
   catalog=await prepareWooImport(conn,{percentage:100,fx:config.fx,location:config.stock,demo:config.demo,auditExisting:true,fields:{...config.fields,collections:selected.has('collections')},stop,onPage:(name,n,t)=>progress(name+' '+n+(t!=null?' / '+t:''))},()=>target,fetcher);
   if(selected.has('products'))counts.push({entity:'products',total:catalog.sourceProductCount,eligible:catalog.products.filter(r=>r.input&&!r.issue).length,exceptions:catalog.products.filter(r=>r.issue).length,existing:catalog.products.filter(r=>r.existingId).length});
   if(selected.has('collections'))counts.push({entity:'collections',total:catalog.collections.length,eligible:catalog.collections.filter(r=>r.input&&!r.issue).length,exceptions:catalog.collections.filter(r=>r.issue).length,existing:catalog.collections.filter(r=>r.existingId).length});
@@ -135,7 +135,7 @@ async function runCatalogRows(plan,entity,config,summary,query,stop,progress,sav
   const sub={...plan,products:entity==='products'?batch:[],collections:entity==='collections'?batch:[],dependencies:entity==='collections'?[...deps.values()]:[]};
   const session=await beginSession(query,sub,{platform:'woocommerce',source:plan.origin,percentage:100,fx:config.fx,stock:config.stock,demo:config.demo,fields:config.fields,collectionOnly:entity==='collections'},{fullRunId:runId});
   const results=await importCatalog(sub,()=>{},query,{persistent:true,deduplicate:true,adaptive:true,prior:session.prior,stop,claim:r=>session.claim(r),checkpoint:async(_all,batch)=>session.finish(batch)});
-  for(const r of results)summaryRecord(summary,{handle:r.handle,reason:r.detail||'Inspect destination.'},r.status);
+  for(const r of results)summaryRecord(summary,{handle:r.handle,reason:r.detail||translate('to')},r.status);
   progress({...summary});await save();
   // Review or retryable write results are never blindly followed by a new batch.
   if(unfinished(session.state.active)||results.some(r=>r.status==='review'||r.status==='retryable')||results.length!==batch.length)return false;
@@ -169,13 +169,13 @@ async function runDurablePages(first,conn,summary,config,{query,fetcher,stop,pro
    // No export is retained in app storage.
    const records=plan.records,valid=records.filter(r=>r.payload&&!r.issue&&!r.skip);
    const parts=chunks(valid,100);for(let i=0;i<parts.length;i++){if(stop())return false;const csv=additionalCsv({...plan,records:parts[i]},true);if(!await onExport({entity:first.entity,page,pages:first.pages,part:i+1,parts:parts.length,records:parts[i].length,csv,...(first.entity==='reviews'?{manifest:reviewManifest(parts[i])}:{})}))return false;}
-   for(const r of records){if(r.issue)summaryRecord(summary,{page,position:r.position,reason:r.issue===translate('y34')?r.issue:'Export exception'},'review');else if(r.skip)summaryRecord(summary,{page,position:r.position},'skipped');else {summary.processed++;summary.exported++;if(first.entity==='orders_audit'){if(r.payload.match==='matched')summary.verified++;else {summary.review++;addException(summary,{page,position:r.position,reason:translate('q2h')})}}}}
+   for(const r of records){if(r.issue)summaryRecord(summary,{page,position:r.position,reason:r.issue===translate('y34')?r.issue:translate('tr')},'review');else if(r.skip)summaryRecord(summary,{page,position:r.position},'skipped');else {summary.processed++;summary.exported++;if(first.entity==='orders_audit'){if(r.payload.match==='matched')summary.verified++;else {summary.review++;addException(summary,{page,position:r.position,reason:translate('q2h')})}}}}
   }else{
    const resumeKey=await fingerprint([runId,summary.entity,page]);
    const results=await executeAdditional(plan,{query,confirmed:true,stop,resumeKey,progress:r=>progress({...summary,current:{page,pageProcessed:r.length,pageTotal:plan.records.length}})});
    const lock=await readHistoryLock(query);
    if(lock.pending||results.length!==plan.records.length)return false;
-   for(const r of results)summaryRecord(summary,{page,position:r.position,reason:r.reason||'Inspect source and destination.'},r.status);
+   for(const r of results)summaryRecord(summary,{page,position:r.position,reason:r.reason||translate('ts')},r.status);
   }
   summary.previousPageFingerprint=summary.pageFingerprint;delete summary.pageFingerprint;
   delete summary.pageBase;summary.nextPage=page+1;await save();progress({...summary});

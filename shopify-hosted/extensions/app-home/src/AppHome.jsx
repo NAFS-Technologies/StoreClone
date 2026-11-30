@@ -142,7 +142,7 @@ function StoreClone(){
       setResults(finished);
       const paused=unfinished(session.state.active);setRestoring(paused);showSaved(session.state);
       const state=paused?'paused':finished.some(x=>x.status==='review')?'review':'complete';
-      setPhase(state);await storeRecord(migrationSummary(immutable,id,state,finished));toast(paused?'Migration paused':state==='review'?'Migration needs review':'Migration completed',state==='review');
+      setPhase(state);await storeRecord(migrationSummary(immutable,id,state,finished));toast(paused?translate('tb'):state==='review'?translate('tc'):translate('td'),state==='review');
     }catch(e){
       setError(e.message||translate('y1x'));setPhase('interrupted');
       // Keep previously checkpointed results, but never allow an uncertain batch to be replayed.

@@ -26,7 +26,7 @@ export async function verifyAccess(query,entity){
  const {currentAppInstallation,shop}=await query('query HistoryPermissions{currentAppInstallation{id accessScopes{handle}} shop{myshopifyDomain currencyCode}}');
  const granted=new Set(currentAppInstallation.accessScopes.map(s=>s.handle));
  const missing=access[entity].filter(s=>!granted.has(s)&&!(s.startsWith('read_')&&granted.has('write_'+s.slice(5))));
- if(missing.length)throw Error('Missing Shopify permissions: '+missing.join(', ')+translate('z3'));
+ if(missing.length)throw Error(translate('tt')+missing.join(', ')+translate('z3'));
  return shop;
 }
 export async function checkHistoricalOrders(query = adminQuery) {
@@ -103,7 +103,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
   const {collectionMappings}=await readDestination(query);
   const menu=categoryMenu(categories,collectionMappings,conn.url);
   const token=await fingerprint([conn.url,entity]);
-  return {entity,shop,origin:conn.url,page:1,total:1,pages:1,demo,options,sourceFingerprint:await fingerprint(categories),records:[{position:1,token,...(menu.issues.length||!menu.items.length?{issue:'Category hierarchy has '+menu.issues.length+translate('zk')}:{payload:{handle:'storeclone-woo-'+token.slice(0,16),title:'Imported WooCommerce categories',items:menu.items}})}]};
+  return {entity,shop,origin:conn.url,page:1,total:1,pages:1,demo,options,sourceFingerprint:await fingerprint(categories),records:[{position:1,token,...(menu.issues.length||!menu.items.length?{issue:translate('tu')+menu.issues.length+translate('zk')}:{payload:{handle:'storeclone-woo-'+token.slice(0,16),title:'Imported WooCommerce categories',items:menu.items}})}]};
  }
  const response=await sourcePage(conn,entity,page,fetcher,params),counts=pageCheck(response,page);
  assertWindow(response.body,params);
@@ -143,7 +143,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
     const matches=await readOrderAudit(query,tag);
     const a=matches.length===1?matches[0]:null;
     const expected=normalized&&a&&orderMatches(normalized,a);
-    record.payload={...orderArchive(r,reason||(!a?'Destination order missing':expected?'Matched financial totals/status':translate('zr'))),destination_order_id:a?.id||'',destination_total:a?.totalPriceSet?.shopMoney?.amount||'',destination_tax:a?.totalTaxSet?.shopMoney?.amount||'',destination_financial_status:a?.displayFinancialStatus||'',destination_fulfillment_status:a?.displayFulfillmentStatus||'',destination_received:a?.totalReceivedSet?.shopMoney?.amount||'',destination_refunded:a?.totalRefundedSet?.shopMoney?.amount||'',destination_net_payment:a?.netPaymentSet?.shopMoney?.amount||'',match:expected?'matched':matches.length>1?'ambiguous':'review'};
+    record.payload={...orderArchive(r,reason||(!a?translate('tv'):expected?translate('tw'):translate('zr'))),destination_order_id:a?.id||'',destination_total:a?.totalPriceSet?.shopMoney?.amount||'',destination_tax:a?.totalTaxSet?.shopMoney?.amount||'',destination_financial_status:a?.displayFinancialStatus||'',destination_fulfillment_status:a?.displayFulfillmentStatus||'',destination_received:a?.totalReceivedSet?.shopMoney?.amount||'',destination_refunded:a?.totalRefundedSet?.shopMoney?.amount||'',destination_net_payment:a?.netPaymentSet?.shopMoney?.amount||'',match:expected?'matched':matches.length>1?'ambiguous':'review'};
    }
    else if(entity==='media')record.payload={...publicMedia(r,conn.url),filename:'storeclone-'+token.slice(0,32)+'.'+new URL(r.source_url).pathname.split('.').at(-1).toLowerCase(),duplicateResolutionMode:'RAISE_ERROR'};
    else if(entity==='pages'||entity==='posts')record.payload={input:contentInput(r,entity,blogId)};

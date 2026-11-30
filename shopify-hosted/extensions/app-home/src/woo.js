@@ -31,7 +31,7 @@ export function wooRead(conn,fetcher=fetch){
       if(![429,502,503,504].includes(response.status))break;
       if(attempt<3)await new Promise(r=>setTimeout(r,300*2**attempt));
     }
-    if(!response.ok)throw Error('WooCommerce returned HTTP '+response.status+translate('z7a'));
+    if(!response.ok)throw Error(translate('t10')+response.status+translate('z7a'));
     // Keep upstream bodies and errors out of UI diagnostics.
     let body;try{body=await response.json()}catch{throw Error(translate('z7b'))}
     if(!body||typeof body!=='object'||body.code)throw Error(translate('z7c'));
@@ -161,7 +161,7 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
       for(const c of arr(p.categories)){const a=byCategory.get(c.id)||[];a.push(handle);byCategory.set(c.id,a);}
       for(const b of arr(p.brands)){if(!isId(b.id)||!str(b.name))continue;const a=brands.get(b.id)||{...b,name:b.name,slug:b.slug,handles:[]};a.handles.push(handle);brands.set(b.id,a)}
     }catch(e){products.push({...row,issue:e.message});}
-    onPage('Preparing products',products.length,selected.length);
+    onPage(translate('t11'),products.length,selected.length);
   }
   const collections=[],occupied=new Set();
   if(brands.size&&fields.metadata!==false&&!demo&&fields.collections!==false){try{const terms=await wooPages(read,'products/brands',{cap:5000,stop});for(const b of terms){const prev=brands.get(b.id);if(prev&&str(b.name))brands.set(b.id,{...prev,...b,handles:prev.handles})}}catch{warnings.push(translate('z80'))}}
@@ -183,6 +183,6 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
   warnings.push(translate('z83'));
   warnings.push(translate('z84'));
   if(!location)warnings.push(translate('z85'));
-  if(sourceCurrency!==target.currency)warnings.push('Source '+sourceCurrency+' and destination '+target.currency+translate('z86'));
+  if(sourceCurrency!==target.currency)warnings.push('Source '+sourceCurrency+translate('t12')+target.currency+translate('z86'));
   return {platform:'woocommerce',origin:conn.url,target,products,collections,warnings,sourceCurrency,fx,demo,sourceProductCount:raw.length};
 }
