@@ -35,6 +35,9 @@ These gates apply to the active `shopify-hosted/` App Home extension. The [optio
 
 - Validate the development-only lifecycle paths with synthetic orders: exact source identity and line matches, single-location fulfillment, no notification, no restock, no third-party action, no live gateway refund, backdated offline refund, and uncertain-response recovery. Production lifecycle writes must stay gated until verified and reviewed separately.
 
+- Verify review manifests using imported CSV batches: same destination, unchanged/edited reviews, invalid files, non-PII storage, and resume with the same manifests. Verify official review-app import and review date/media presentation.
+- Verify stable coupon source tags and scheduled-only amount/usage updates, including code conflicts, changed eligibility, activation, concurrent edits, and lost responses. Never test live active discounts.
+
 ## Scale and cutover
 
 Measure representative live throughput, memory, rate limits and long foreground runs. Synthetic tests/page ceilings do not certify large-store capacity. Freeze source/destination during cutover and pause external order automations as appropriate. Re-scan changes, inspect all exceptions/totals, save exports and verify asynchronous media/memberships before publishing. Configure checkout, review apps and theme placement explicitly.

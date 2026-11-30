@@ -18,7 +18,7 @@ export async function readBulkRows(response,consume,{expected,maxRows=MAX,maxByt
  function line(l){if(!l.trim())return;if(l.length>32768)throw Error(translate('e_bulk_81'));const value=JSON.parse(l);if(value.__parentId||!value.id||++count>maxRows)throw Error(translate('invalid_or_oversized'));consume(value)}
  try{
   while(true){
-   if(stop())throw Error('Scan stopped.');
+   if(stop())throw Error(translate('q2b'));
    const {done,value}=await reader.read();if(done)break;
    bytes+=value.byteLength;if(bytes>maxBytes)throw Error(translate('bulk_export_exceeds'));
    buffer+=decoder.decode(value,{stream:true});let end;
@@ -32,7 +32,7 @@ export async function readBulkRows(response,consume,{expected,maxRows=MAX,maxByt
 }
 export async function bulkCatalog(kind,query,{fetcher=fetch,stop=()=>false,progress=()=>{},delay=sleep,polls=120}={}){
  if(!Object.hasOwn(docs,kind))throw Error(translate('e_bulk_84'));
- if(stop())throw Error('Scan stopped.');
+ if(stop())throw Error(translate('q2b'));
  const {bulkOperationRunQuery:r}=await query('mutation CatalogBulkRead($document:String!){bulkOperationRunQuery(query:$document){bulkOperation{id status} userErrors{field code}}}',{document:docs[kind]});
  const id=r?.bulkOperation?.id;if(r?.userErrors?.length||!/^gid:\/\/shopify\/BulkOperation\/\d+$/.test(id||''))throw Error(translate('e_bulk_85'));
  let op;

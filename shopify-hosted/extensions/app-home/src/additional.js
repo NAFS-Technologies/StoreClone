@@ -1,6 +1,8 @@
 import {translate} from './i18n.js';
 import {fingerprint} from './run-ledger.js';
 import {lifecycleAction} from './order-lifecycle.js';
+import {couponAction} from './coupon-sync.js';
+import {reviewRevision} from './review-delta.js';
 import {wooRead,wooPages} from './woo.js';
 import {reviewExtras,orderArchive,cutoverWindow,assertWindow,categoryMenu,publicMedia} from './fidelity.js';
 import {sourceConfiguration} from './configuration.js';
@@ -121,8 +123,12 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
   try{
    if(entity==='customers')record.payload=normalizeCustomer(r,tag);
    else if(entity==='orders')record.payload=await normalizeHistorical(r,tag,shop.currencyCode,read,options);
-   else if(entity==='coupons')record.payload=normalizeCoupon(r,shop.currencyCode,sourceCurrency,{productIds:list(r.product_ids).map(id=>mappedProduct(mapping,conn.url,id).id),collectionIds:list(r.product_categories).map(id=>{const c=catalog?.collectionMappings?.get(JSON.stringify([conn.url,'woo:category:'+id]));if(!c?.id)throw Error(translate('zo'));return c.id})});
-   else if(entity==='reviews')record.payload={...reviewExport(r,mappedProduct(mapping,conn.url,r.product_id).handle),...reviewExtras(r,conn.url,options),source_review_id:baseToken};
+   else if(entity==='coupons'){record.payload=normalizeCoupon(r,shop.currencyCode,sourceCurrency,{productIds:list(r.product_ids).map(id=>mappedProduct(mapping,conn.url,id).id),collectionIds:list(r.product_categories).map(id=>{const c=catalog?.collectionMappings?.get(JSON.stringify([conn.url,'woo:category:'+id]));if(!c?.id)throw Error(translate('zo'));return c.id})});record.payload.input.tags=[...(record.payload.input.tags||[]),tag];record.payload.sourceTag=tag;record.payload.currency=shop.currencyCode;}
+   else if(entity==='reviews'){
+    record.payload={...reviewExport(r,mappedProduct(mapping,conn.url,r.product_id).handle),...reviewExtras(r,conn.url,options),source_review_id:baseToken};
+    const target=await fingerprint(shop.myshopifyDomain),revision=await reviewRevision(record.payload,target);record.payload.source_review_revision=revision;record.payload.source_review_target=target;
+    const previous=options.reviewBaseline?.[baseToken];if(previous){if(previous===revision)record.skip=true;else record.issue=translate('y34')}
+   }
    else if(entity==='refund_archive'){if(!list(r.refunds).length){record.skip=true}else record.payload=refundExport(r)}
    else if(entity==='customer_merge'){
     const p=normalizeCustomer(r,'scwoo-'+(await fingerprint([conn.url,'customers',r.id])).slice(0,48)),id=await exactCustomer(query,p.input.email,p.input.tags[0]);
@@ -303,11 +309,7 @@ async function action(plan,row,query){
    return result;
   };
  }
- if(entity==='coupons'){
-  const {codeDiscountNodeByCode}=await query('query HistoryCoupon($code:String!){codeDiscountNodeByCode(code:$code){id}}',{code:p.input.code});
-  if(codeDiscountNodeByCode)return null;
-  return async()=>checked(await query('mutation HistoryCouponCreate($input:DiscountCodeBasicInput!){discountCodeBasicCreate(basicCodeDiscount:$input){codeDiscountNode{id} userErrors{field}}}',{input:p.input}),'discountCodeBasicCreate','codeDiscountNode');
- }
+ if(entity==='coupons')return couponAction(p,query,plan.options?.updateCoupons===true);
  if(entity==='pages'||entity==='posts'){
   const post=entity==='posts',resource=post?'articles':'pages',field=post?'article':'page',type=post?'Article':'Page';
   const data=await query('query HistoryContent($q:String!){'+resource+'(first:10,query:$q){nodes{id handle '+(post?'blog{id}':'')+'} pageInfo{hasNextPage}}}',{q:'handle:'+quote(p.input.handle)+(post?' blog_id:'+p.input.blogId.split('/').at(-1):'')});
@@ -349,7 +351,7 @@ export async function executeAdditional(plan,{query=adminQuery,confirmed=false,s
  for(const row of plan.records.slice(results.length)){
   if(stop())break;
   let status='review';
-  if(row.skip||(!['orders','product_updates','customer_merge','collection_merge'].includes(plan.entity)&&!plan.options?.modifiedAfter&&!plan.options?.auditExisting&&lock.recent.includes(row.token)))status='skipped';
+  if(row.skip||(!['orders','product_updates','customer_merge','collection_merge','coupons'].includes(plan.entity)&&!plan.options?.modifiedAfter&&!plan.options?.auditExisting&&lock.recent.includes(row.token)))status='skipped';
   else if(!row.issue){
    // Atomically claim before duplicate lookup or mutation.
    try{lock=await writeLock(query,lock,{entity:plan.entity,token:row.token,started:Date.now()})}
@@ -377,7 +379,7 @@ export async function executeAdditional(plan,{query=adminQuery,confirmed=false,s
 }
 export function additionalCsv(plan,confirmed=false){
  if(!confirmed||!exportOnly(plan.entity))throw Error(translate('z1u'));
- return exportCsv(plan.records.filter(r=>r.payload&&!r.issue).map(r=>r.payload));
+ return exportCsv(plan.records.filter(r=>r.payload&&!r.issue&&!r.skip).map(r=>r.payload));
 }
 
 

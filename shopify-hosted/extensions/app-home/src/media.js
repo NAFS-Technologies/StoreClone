@@ -14,7 +14,7 @@ export function sharedImages(plan,query){
      for(let i=0;i<8&&['UPLOADED','PROCESSING'].includes(image.fileStatus);i++){
        await new Promise(r=>setTimeout(r,Math.min(500*2**i,4000)));
        const result=await query('query StoreCloneSharedImageStatus($id:ID!){node(id:$id){... on MediaImage{id fileStatus}}}',{id:image.id});image=result.node;
-       if(!image?.id)throw Error('Shared image is unavailable.');
+       if(!image?.id)throw Error(translate('q2d'));
      }
      if(image.fileStatus!=='READY'||!/^gid:\/\/shopify\/MediaImage\/\d+$/.test(image.id))throw Error(translate('shared_image_not'));
      return {id:image.id};

@@ -7,11 +7,11 @@ const sourceHandlePattern = /^(?!\.{1,2}$)[^/\\?#%\s\p{Cc}\p{Cs}]{1,255}$/u;
 function destinationHandle(record, kind, reserved) {
   if (handlePattern.test(record.handle)) return record.handle;
   const id = String(record.id ?? '');
-  if (!/^\d{1,20}$/.test(id)) throw new Error(translate('the_source_record'));
+  if (!/^\d{1,20}$/.test(id)) throw new Error(translate('y2m'));
   const base = record.handle.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
     .replace(/[^a-z0-9]+/g, '-').slice(0, 220).replace(/^-+|-+$/g, '');
   const handle = `${base || kind}-storeclone-${id}`;
-  if (reserved.has(handle)) throw new Error(translate('the_generated_handle'));
+  if (reserved.has(handle)) throw new Error(translate('y2n'));
   reserved.add(handle);
   return handle;
 }
@@ -20,7 +20,7 @@ export function publicHttps(value, base) {
   const url = new URL(value, base);
   if (url.protocol !== 'https:' || url.username || url.password || url.port ||
       !/[.][a-z]{2,}$/i.test(url.hostname) || /\.(localhost|local|internal|test)$/i.test(url.hostname)) {
-    throw new Error('Use a public HTTPS URL.');
+    throw new Error(translate('yy28'));
   }
   return url;
 }
@@ -58,7 +58,7 @@ function storefrontRequests(fetchPage) {
       const retryAfter = response?.headers?.get('retry-after');
       const requestedDelay = /^\d+$/.test(retryAfter ?? '') ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
       if (requestedDelay > 60000) {
-        rateLimitError = new Error(translate('the_source_is'));
+        rateLimitError = new Error(translate('y2o'));
         throw rateLimitError;
       }
       spacing = Math.min(Math.max(spacing, 275 * 2 ** attempt), 1000);
@@ -83,13 +83,13 @@ async function publicPages(origin, path, key, fetchPage) {
       if (typeof row?.handle !== 'string' || !sourceHandlePattern.test(row.handle) || typeof row.title !== 'string' || !row.title.trim()) {
         throw new Error(`The source returned an invalid ${key} record.`);
       }
-      if (records.has(row.handle) || row.id != null && ids.has(String(row.id))) throw new Error(translate('source_pagination_repeated'));
+      if (records.has(row.handle) || row.id != null && ids.has(String(row.id))) throw new Error(translate('y2p'));
       if (row.id != null) ids.add(String(row.id));
       records.set(row.handle, row);
     }
     if (rows.length < PAGE_SIZE) return [...records.values()];
   }
-  throw new Error(translate('source_scan_exceeded'));
+  throw new Error(translate('y2q'));
 }
 
 export function selectProducts(products, percentage) {
@@ -155,7 +155,7 @@ export function toProduct(product, origin, handle = product.handle) {
     if (image.id != null) images.set(String(image.id), files.get(url));
   }
   if (options.length > 3 || variants.length > PAGE_SIZE || files.size > PAGE_SIZE) {
-    throw new Error(translate('exceeds_the_per'));
+    throw new Error(translate('y2r'));
   }
 
   const input = {
@@ -175,14 +175,14 @@ export function toProduct(product, origin, handle = product.handle) {
       const price = String(variant.price ?? '');
       const compareAtPrice = String(variant.compare_at_price ?? '');
       if (!/^\d+(\.\d{1,4})?$/.test(price) || (compareAtPrice && !/^\d+(\.\d{1,4})?$/.test(compareAtPrice))) {
-        throw new Error(translate('a_variant_has'));
+        throw new Error(translate('y2s'));
       }
       const optionValues = options.map(option => {
         const name = variant[`option${option.position}`] ?? (options.length === 1 && option.name === 'Title' ? 'Default Title' : '');
-        if (!option.name || !name) throw new Error('A variant is missing an option value.');
+        if (!option.name || !name) throw new Error(translate('yy29'));
         return {optionName: option.name, name};
       });
-      if (!optionValues.length) throw new Error('Variant options are unavailable.');
+      if (!optionValues.length) throw new Error(translate('yy30'));
       const file = images.get(String(variant.featured_image?.id));
       return {
         optionValues,
@@ -199,13 +199,13 @@ export function toProduct(product, origin, handle = product.handle) {
 
 export async function prepareImport(source, percentage, destination, fetchPage = fetch) {
   if (!Number.isInteger(percentage) || percentage < 1 || percentage > 100) {
-    throw new Error(translate('enter_a_whole'));
+    throw new Error(translate('y1r'));
   }
   const url = publicHttps(source.trim());
   const collectionMatch = /^\/collections\/([^/]+)\/?$/i.exec(url.pathname);
   const collectionHandle = collectionMatch && decodeURIComponent(collectionMatch[1]);
   if (url.pathname !== '/' && (!collectionHandle || !sourceHandlePattern.test(collectionHandle))) {
-    throw new Error(translate('enter_a_shopify'));
+    throw new Error(translate('y2t'));
   }
   const {origin} = url;
   const warnings = [];
@@ -220,7 +220,7 @@ export async function prepareImport(source, percentage, destination, fetchPage =
     destination(),
   ]);
   const sourceOrigin = new Set([target.primaryUrl, `https://${target.domain}`].filter(Boolean).map(value => new URL(value).origin));
-  if (sourceOrigin.has(origin)) throw new Error(translate('choose_a_source'));
+  if (sourceOrigin.has(origin)) throw new Error(translate('y2u'));
 
   const selected = new Map();
   const productHandles = new Set(allProducts.map(product => product.handle));
@@ -229,7 +229,7 @@ export async function prepareImport(source, percentage, destination, fetchPage =
     try {
       if (!target.products.has(row.handle)) row.handle = destinationHandle(product, 'product', productHandles);
       const identity=JSON.stringify([origin,row.sourceId]),mapped=target.productMappings?.get(identity);
-      if(target.productMappings?.has(identity)&&!mapped)throw Error(translate('multiple_destination_products'));
+      if(target.productMappings?.has(identity)&&!mapped)throw Error(translate('y2v'));
       const existingId = mapped?.id||target.products.get(row.handle);
       if (existingId) {
         selected.set(product.handle, row.handle);
@@ -255,13 +255,13 @@ export async function prepareImport(source, percentage, destination, fetchPage =
       try {
         if (!target.collections.has(row.handle)) row.handle = destinationHandle(collection, 'collection', collectionHandles);
         const identity=JSON.stringify([origin,row.sourceId]),mapped=target.collectionMappings?.get(identity);
-        if(target.collectionMappings?.has(identity)&&!mapped)throw Error(translate('multiple_destination_collections'));
+        if(target.collectionMappings?.has(identity)&&!mapped)throw Error(translate('y2w'));
         const existingId = mapped?.id||target.collections.get(row.handle);
         if (existingId) return {...row, existingId,...(mapped?{destinationHandle:mapped.handle}:{})};
         const members = collectionPath ? allProducts : await publicPages(origin, `/collections/${encodeURIComponent(collection.handle)}/products.json`, 'products', request);
         const handles = members.map(product => selected.get(product.handle)).filter(Boolean);
         if (percentage < 100 && !handles.length) return null;
-        if (handles.length > PAGE_SIZE * 10) return {...row, issue: translate('more_than_2')};
+        if (handles.length > PAGE_SIZE * 10) return {...row, issue: translate('y2x')};
         const src = imageUrl(collection.image, origin);
         return {...row, handles, input: {
           handle:row.handle,title:row.title,

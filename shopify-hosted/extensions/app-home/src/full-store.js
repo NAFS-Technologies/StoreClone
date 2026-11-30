@@ -1,4 +1,5 @@
 import {translate} from './i18n.js';
+import {reviewManifest} from './review-delta.js';
 import {openRunLedger,readRunLedger,fingerprint} from './run-ledger.js';
 import {cutoverWindow} from './fidelity.js';
 import {auditProduct,auditCollection} from './catalog-audit.js';
@@ -23,7 +24,7 @@ export function fullStoreConfig(input){
  if(selected.includes('posts')&&!/^[a-z0-9][a-z0-9-]{0,254}$/.test(input.blogHandle||''))throw Error(translate('z3x'));
  const window=cutoverWindow(input.modifiedAfter,input.modifiedBefore);
  const fields={...configFields,...Object.fromEntries(Object.keys(configFields).map(k=>[k,input.fields?.[k]!==false]))};
- return {selected,fx,window,stock:input.stock||'',blogHandle:selected.includes('posts')?input.blogHandle:'',addVariants:input.addVariants===true,fillImages:input.fillImages===true&&fields.images,mergeCollections:input.mergeCollections===true,bulk:input.bulk===true,demo:input.demo===true,terminalOrders:input.terminalOrders===true,...(input.recordManualPayments===true?{recordManualPayments:true}:{}),...(input.recordLifecycle===true?{recordLifecycle:true}:{}),reviewerIdentity:input.reviewerIdentity===true,fields,updateFields:Object.fromEntries(updateFields.map(k=>[k,input.updateFields?.[k]!==false&&({descriptionHtml:fields.description,vendor:fields.vendor,seo:fields.metadata,cost:fields.metadata}[k]??true)]))};
+ return {selected,fx,window,stock:input.stock||'',blogHandle:selected.includes('posts')?input.blogHandle:'',addVariants:input.addVariants===true,fillImages:input.fillImages===true&&fields.images,mergeCollections:input.mergeCollections===true,bulk:input.bulk===true,demo:input.demo===true,terminalOrders:input.terminalOrders===true,...(input.recordManualPayments===true?{recordManualPayments:true}:{}),...(input.recordLifecycle===true?{recordLifecycle:true}:{}),...(input.updateCoupons===true?{updateCoupons:true}:{}),...(selected.includes('reviews')&&input.reviewBaseline?{reviewBaseline:input.reviewBaseline}:{}),reviewerIdentity:input.reviewerIdentity===true,fields,updateFields:Object.fromEntries(updateFields.map(k=>[k,input.updateFields?.[k]!==false&&({descriptionHtml:fields.description,vendor:fields.vendor,seo:fields.metadata,cost:fields.metadata}[k]??true)]))};
 }
 async function totalFor(conn,entity,fetcher,window={}){
  const response=await sourcePage(conn,entity,1,fetcher,window,1);
@@ -167,8 +168,8 @@ async function runDurablePages(first,conn,summary,config,{query,fetcher,stop,pro
    // Revisit the current export page if an acknowledgment was interrupted.
    // No export is retained in app storage.
    const records=plan.records,valid=records.filter(r=>r.payload&&!r.issue&&!r.skip);
-   const parts=chunks(valid,100);for(let i=0;i<parts.length;i++){if(stop())return false;const csv=additionalCsv({...plan,records:parts[i]},true);if(!await onExport({entity:first.entity,page,pages:first.pages,part:i+1,parts:parts.length,records:parts[i].length,csv}))return false;}
-   for(const r of records){if(r.issue)summaryRecord(summary,{page,position:r.position,reason:'Export exception'},'review');else if(r.skip)summaryRecord(summary,{page,position:r.position},'skipped');else {summary.processed++;summary.exported++;if(first.entity==='orders_audit'){if(r.payload.match==='matched')summary.verified++;else {summary.review++;addException(summary,{page,position:r.position,reason:'Order reconciliation exception'})}}}}
+   const parts=chunks(valid,100);for(let i=0;i<parts.length;i++){if(stop())return false;const csv=additionalCsv({...plan,records:parts[i]},true);if(!await onExport({entity:first.entity,page,pages:first.pages,part:i+1,parts:parts.length,records:parts[i].length,csv,...(first.entity==='reviews'?{manifest:reviewManifest(parts[i])}:{})}))return false;}
+   for(const r of records){if(r.issue)summaryRecord(summary,{page,position:r.position,reason:r.issue===translate('y34')?r.issue:'Export exception'},'review');else if(r.skip)summaryRecord(summary,{page,position:r.position},'skipped');else {summary.processed++;summary.exported++;if(first.entity==='orders_audit'){if(r.payload.match==='matched')summary.verified++;else {summary.review++;addException(summary,{page,position:r.position,reason:translate('q2h')})}}}}
   }else{
    const resumeKey=await fingerprint([runId,summary.entity,page]);
    const results=await executeAdditional(plan,{query,confirmed:true,stop,resumeKey,progress:r=>progress({...summary,current:{page,pageProcessed:r.length,pageTotal:plan.records.length}})});
@@ -210,7 +211,7 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
     summary.state=ok?(summary.review||summary.auditMissing?'review':'complete'):'interrupted';
     if(!ok){report.state=stop()?'paused':'interrupted';await publish();break;}
    }else{
-    const options={...(summary.entity==='product_updates'?{location:config.stock,updateFields:{...config.updateFields,addVariants:config.addVariants,fillImages:config.fillImages}}:{}),...(summary.entity==='orders'?{auditExisting:true,...(config.recordManualPayments?{recordManualPayments:true}:{}),...(config.recordLifecycle?{recordLifecycle:true}:{})}:{}),...(summary.entity==='reviews'?{reviewerIdentity:config.reviewerIdentity}:{}),...(['orders','orders_audit'].includes(summary.entity)?{terminalOrders:config.terminalOrders}:{}),...(['orders','orders_audit','product_updates'].includes(summary.entity)&&config.window.modified_after?{modifiedAfter:config.window.modified_after,modifiedBefore:config.window.modified_before}:{})};
+    const options={...(summary.entity==='product_updates'?{location:config.stock,updateFields:{...config.updateFields,addVariants:config.addVariants,fillImages:config.fillImages}}:{}),...(summary.entity==='orders'?{auditExisting:true,...(config.recordManualPayments?{recordManualPayments:true}:{}),...(config.recordLifecycle?{recordLifecycle:true}:{})}:{}),...(summary.entity==='reviews'?{reviewerIdentity:config.reviewerIdentity,reviewBaseline:config.reviewBaseline}:{}),...(summary.entity==='coupons'&&config.updateCoupons?{updateCoupons:true}:{}),...(['orders','orders_audit'].includes(summary.entity)?{terminalOrders:config.terminalOrders}:{}),...(['orders','orders_audit','product_updates'].includes(summary.entity)&&config.window.modified_after?{modifiedAfter:config.window.modified_after,modifiedBefore:config.window.modified_before}:{})};
     const page=Math.max(1,summary.nextPage||1);
     if(page>1&&special.has(summary.entity)){summary.state=summary.review?'review':'complete';await publish();continue;}
     if(summary.total!=null&&!special.has(summary.entity)&&page>Math.max(1,Math.ceil(summary.total/100))){summary.state=summary.review?'review':'complete';await publish();continue;}
