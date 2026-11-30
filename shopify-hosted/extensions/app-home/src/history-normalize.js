@@ -32,7 +32,7 @@ export function normalizeCustomer(c,tag){
 }
 export function shipmentHistory(o){
  const raw=rows(o.meta_data).find(m=>m.key==='_wc_shipment_tracking_items')?.value;
- return rows(raw).slice(0,20).map(x=>({provider:text(x?.custom_tracking_provider||x?.tracking_provider,60),number:text(x?.tracking_number,100),date:text(String(x?.date_shipped??''),30)})).filter(x=>/^[\w -]{1,100}$/.test(x.number)&&/^[\p{L}\p{N} ._()-]{1,60}$/u.test(x.provider)&&(!x.date||/^\d{4}-\d\d-\d\d$|^\d{9,10}$/.test(x.date)));
+ return rows(raw).slice(0,20).map(x=>({provider:text(x?.custom_tracking_provider||x?.tracking_provider,60),number:text(x?.tracking_number,100),date:String(x?.date_shipped??'').slice(0,30)})).filter(x=>/^[\w -]{1,100}$/.test(x.number)&&/^[\p{L}\p{N} ._()-]{1,60}$/u.test(x.provider)&&(!x.date||/^\d{4}-\d\d-\d\d$|^\d{9,10}$/.test(x.date)));
 }
 export function normalizeOrder(o,tag,currency,{terminal=false,refundDetails=[]}={}){
   if(o.currency!==currency)throw Error(translate('z58'));

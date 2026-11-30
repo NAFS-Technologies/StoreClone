@@ -114,7 +114,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  const sourceCurrency=['coupons','product_updates'].includes(entity)?(await read('settings/general/woocommerce_currency')).body.value:null;
  if(entity==='product_updates'&&sourceCurrency!==shop.currencyCode)throw Error(translate('zn'));
  const blogId=entity==='posts'?await resolveBlog(query,blogHandle):null;
- const records=[];
+ const records=[],reviewTarget=entity==='reviews'?await fingerprint(shop.myshopifyDomain):null;
  for(const r of demo?response.body.slice(0,5):response.body){
   // No source identifiers or personal fields are retained in persistent app storage.
   const baseToken=await fingerprint([conn.url,entity==='orders_audit'?'orders':entity,r.id]);
@@ -126,8 +126,8 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
    else if(entity==='coupons'){record.payload=normalizeCoupon(r,shop.currencyCode,sourceCurrency,{productIds:list(r.product_ids).map(id=>mappedProduct(mapping,conn.url,id).id),collectionIds:list(r.product_categories).map(id=>{const c=catalog?.collectionMappings?.get(JSON.stringify([conn.url,'woo:category:'+id]));if(!c?.id)throw Error(translate('zo'));return c.id})});record.payload.input.tags=[...(record.payload.input.tags||[]),tag];record.payload.sourceTag=tag;record.payload.currency=shop.currencyCode;}
    else if(entity==='reviews'){
     record.payload={...reviewExport(r,mappedProduct(mapping,conn.url,r.product_id).handle),...reviewExtras(r,conn.url,options),source_review_id:baseToken};
-    const target=await fingerprint(shop.myshopifyDomain),revision=await reviewRevision(record.payload,target);record.payload.source_review_revision=revision;record.payload.source_review_target=target;
-    const previous=options.reviewBaseline?.[baseToken];if(previous){if(previous===revision)record.skip=true;else record.issue=translate('y34')}
+    record.payload.source_review_revision=await reviewRevision(record.payload,reviewTarget);record.payload.source_review_target=reviewTarget;
+    const previous=options.reviewBaseline?.[baseToken];if(previous){if(previous===record.payload.source_review_revision)record.skip=true;else record.issue=translate('y34')}
    }
    else if(entity==='refund_archive'){if(!list(r.refunds).length){record.skip=true}else record.payload=refundExport(r)}
    else if(entity==='customer_merge'){

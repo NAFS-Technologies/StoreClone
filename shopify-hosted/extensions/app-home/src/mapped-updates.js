@@ -175,8 +175,7 @@ export async function customerMergeAction(p,query){
 }
 
 export function mappedGroups(p){
- const flags={prices:p.patches.some(v=>'price' in v||'compareAtPrice' in v),cost:p.patches.some(v=>v.inventoryItem),stock:p.quantities.length,additions:p.additions?.length,images:p.images?.length};
- return [...Object.keys(p.scalar),...Object.keys(flags).filter(k=>flags[k])];
+ return Object.keys(p.scalar).concat(p.patches.length?['prices','cost']:[],p.quantities.length?'stock':[],p.additions?.length?'additions':[],p.images?.length?'images':[]);
 }
 export function selectMappedGroups(p,accept){
  const q={...p,scalar:Object.fromEntries(Object.entries(p.scalar).filter(([k])=>accept(k)))};
