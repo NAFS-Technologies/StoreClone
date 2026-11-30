@@ -23,7 +23,7 @@ export function fullStoreConfig(input){
  if(selected.includes('posts')&&!/^[a-z0-9][a-z0-9-]{0,254}$/.test(input.blogHandle||''))throw Error(translate('choose_an_existing'));
  const window=cutoverWindow(input.modifiedAfter,input.modifiedBefore);
  const fields={...configFields,...Object.fromEntries(Object.keys(configFields).map(k=>[k,input.fields?.[k]!==false]))};
- return {selected,fx,window,stock:input.stock||'',blogHandle:selected.includes('posts')?input.blogHandle:'',addVariants:input.addVariants===true,fillImages:input.fillImages===true&&fields.images,mergeCollections:input.mergeCollections===true,bulk:input.bulk===true,demo:input.demo===true,terminalOrders:input.terminalOrders===true,reviewerIdentity:input.reviewerIdentity===true,fields,updateFields:Object.fromEntries(updateFields.map(k=>[k,input.updateFields?.[k]!==false&&({descriptionHtml:fields.description,vendor:fields.vendor,seo:fields.metadata,cost:fields.metadata}[k]??true)]))};
+ return {selected,fx,window,stock:input.stock||'',blogHandle:selected.includes('posts')?input.blogHandle:'',addVariants:input.addVariants===true,fillImages:input.fillImages===true&&fields.images,mergeCollections:input.mergeCollections===true,bulk:input.bulk===true,demo:input.demo===true,terminalOrders:input.terminalOrders===true,...(input.recordManualPayments===true?{recordManualPayments:true}:{}),reviewerIdentity:input.reviewerIdentity===true,fields,updateFields:Object.fromEntries(updateFields.map(k=>[k,input.updateFields?.[k]!==false&&({descriptionHtml:fields.description,vendor:fields.vendor,seo:fields.metadata,cost:fields.metadata}[k]??true)]))};
 }
 async function totalFor(conn,entity,fetcher,window={}){
  const response=await sourcePage(conn,entity,1,fetcher,window,1);
@@ -46,6 +46,11 @@ export async function previewFullStore(conn,input,{query=adminQuery,fetcher=fetc
   if(selected.has('products'))counts.push({entity:'products',total:catalog.sourceProductCount,eligible:catalog.products.filter(r=>r.input&&!r.issue).length,exceptions:catalog.products.filter(r=>r.issue).length,existing:catalog.products.filter(r=>r.existingId).length});
   if(selected.has('collections'))counts.push({entity:'collections',total:catalog.collections.length,eligible:catalog.collections.filter(r=>r.input&&!r.issue).length,exceptions:catalog.collections.filter(r=>r.issue).length,existing:catalog.collections.filter(r=>r.existingId).length});
   warnings.push(...catalog.warnings);
+  if(!config.demo&&selected.has('products')){
+   const sourceKeys=new Set(catalog.products.map(row=>sourceKey(conn.url,row)));
+   catalog.missingSourceProducts=[...(target.productMappings||new Map())].filter(([key,value])=>value&&JSON.parse(key)[0]===conn.url&&JSON.parse(key)[1]?.startsWith('woo:')&&!sourceKeys.has(key)).map(([,value])=>value.handle);
+   if(catalog.missingSourceProducts.length)warnings.push(catalog.missingSourceProducts.length+' · '+translate('incremental_missing_source'));
+  }
  }
  for(const entity of config.selected.filter(k=>!['products','collections'].includes(k))){
   if(stop())throw Error(translate('scan_stopped_reconnect_2'));
@@ -134,6 +139,7 @@ async function runCatalogRows(plan,entity,config,summary,query,stop,progress,sav
   // Review or retryable write results are never blindly followed by a new batch.
   if(unfinished(session.state.active)||results.some(r=>r.status==='review'||r.status==='retryable')||results.length!==batch.length)return false;
  }
+ if(entity==='products')for(const handle of plan.missingSourceProducts||[]){summary.auditMissing++;addException(summary,{handle,reason:translate('incremental_missing_source')})}
  return await verifyCatalogMappings(plan,query,summary,progress,stop);
 }
 // A durable page commit stores only outcomes and source positions. The
@@ -204,7 +210,7 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
     summary.state=ok?(summary.review||summary.auditMissing?'review':'complete'):'interrupted';
     if(!ok){report.state=stop()?'paused':'interrupted';await publish();break;}
    }else{
-    const options={...(summary.entity==='product_updates'?{location:config.stock,updateFields:{...config.updateFields,addVariants:config.addVariants,fillImages:config.fillImages}}:{}),...(summary.entity==='orders'?{auditExisting:true}:{}),...(summary.entity==='reviews'?{reviewerIdentity:config.reviewerIdentity}:{}),...(['orders','orders_audit'].includes(summary.entity)?{terminalOrders:config.terminalOrders}:{}),...(['orders','orders_audit','product_updates'].includes(summary.entity)&&config.window.modified_after?{modifiedAfter:config.window.modified_after,modifiedBefore:config.window.modified_before}:{})};
+    const options={...(summary.entity==='product_updates'?{location:config.stock,updateFields:{...config.updateFields,addVariants:config.addVariants,fillImages:config.fillImages}}:{}),...(summary.entity==='orders'?{auditExisting:true,...(config.recordManualPayments?{recordManualPayments:true}:{})}:{}),...(summary.entity==='reviews'?{reviewerIdentity:config.reviewerIdentity}:{}),...(['orders','orders_audit'].includes(summary.entity)?{terminalOrders:config.terminalOrders}:{}),...(['orders','orders_audit','product_updates'].includes(summary.entity)&&config.window.modified_after?{modifiedAfter:config.window.modified_after,modifiedBefore:config.window.modified_before}:{})};
     const page=Math.max(1,summary.nextPage||1);
     if(page>1&&special.has(summary.entity)){summary.state=summary.review?'review':'complete';await publish();continue;}
     if(summary.total!=null&&!special.has(summary.entity)&&page>Math.max(1,Math.ceil(summary.total/100))){summary.state=summary.review?'review':'complete';await publish();continue;}

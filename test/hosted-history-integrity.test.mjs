@@ -123,3 +123,28 @@ test('page fingerprints detect changed source content when IDs, counts and dates
  assert.match(a.sourceFingerprint,/^[a-f0-9]{64}$/);assert.notEqual(a.sourceFingerprint,b.sourceFingerprint);
  assert.equal(a.records[0].token,b.records[0].token);
 });
+
+
+test('opt-in manual historical payment only records a fully outstanding matching imported order',async()=>{
+ const p=plan();p.options={recordManualPayments:true};
+ const pending={totalReceivedSet:money('0.00'),netPaymentSet:money('0.00'),displayFinancialStatus:'PENDING',transactions:[],currentTotalPriceSet:money('105.00'),totalOutstandingSet:money('105.00')};
+ for(const invalid of [null,{transactions:[{kind:'AUTHORIZATION',status:'SUCCESS'}]},{totalOutstandingSet:money('104.00')}]){
+  const d=destination({patch:{...pending,...invalid}});let writes=0;
+  const query=async(q,v)=>{
+   if(q.startsWith('query IncrementalPaymentGuard'))return {order:d.actual};
+   if(q.startsWith('mutation RecordImportedPayment')){
+    writes++;assert.equal(v.date,'2020-01-01T12:10:00.000Z');assert.equal(Object.hasOwn(v,'amount'),false);
+    Object.assign(d.actual,{displayFinancialStatus:'PAID',totalReceivedSet:money('105.00'),netPaymentSet:money('105.00'),totalOutstandingSet:money('0.00'),transactions:[{kind:'SALE',status:'SUCCESS',processedAt:v.date}]});
+    return {orderCreateManualPayment:{order:{id:d.actual.id},userErrors:[]}};
+   }
+   return d.query(q,v);
+  };
+  const result=await executeAdditional(p,{query,confirmed:true});
+  assert.equal(writes,invalid?0:1);assert.equal(result[0].status,invalid?'review':'created');
+  if(!invalid){assert.equal((await executeAdditional(p,{query,confirmed:true}))[0].status,'skipped');assert.equal(writes,1)}
+ }
+});
+test('manual payment reconciliation stays disabled without explicit permission',async()=>{
+ const d=destination({patch:{displayFinancialStatus:'PENDING',totalReceivedSet:money('0.00'),netPaymentSet:money('0.00'),transactions:[]}});
+ assert.equal((await executeAdditional(plan(),{query:d.query,confirmed:true}))[0].status,'review');assert.equal(d.writes,0);
+});

@@ -45,7 +45,7 @@ export function compactReport(r){
  const out={origin:r.origin,destination:r.destination,startedAt:r.startedAt,finishedAt:r.finishedAt,demo:r.demo===true,state:r.state,modules:r.modules.map(m=>{
   const row={entity:m.entity,total:m.total??null,state:m.state};
   for(const k of ['processed','created','skipped','review','exported','verified','mapped','auditMissing','nextPage','omittedExceptions'])row[k]=n(m[k]);
-  row.exceptions=(m.exceptions||[]).slice(0,25).map(x=>({...(x.handle?{handle:clip(x.handle,255)}:{}),...(x.page?{page:n(x.page)}:{}),...(x.position?{position:n(x.position)}:{}),reason:[translate('historical_order_address'),translate('incremental_existing_order')].includes(x.reason)?x.reason:'Review source and destination.'}));
+  row.exceptions=(m.exceptions||[]).slice(0,25).map(x=>({...(x.handle?{handle:clip(x.handle,255)}:{}),...(x.page?{page:n(x.page)}:{}),...(x.position?{position:n(x.position)}:{}),reason:[translate('historical_order_address'),translate('incremental_existing_order'),translate('incremental_missing_source')].includes(x.reason)?x.reason:'Review source and destination.'}));
   row.omittedExceptions+=Math.max(0,(m.exceptions||[]).length-row.exceptions.length);
   if(m.pageBase)row.pageBase=Object.fromEntries(['processed','created','skipped','review','verified','exported','omittedExceptions'].map(k=>[k,n(m.pageBase[k])]));
   for(const k of ['pageFingerprint','previousPageFingerprint'])if(m[k]!==undefined){if(!hash(m[k]))throw Error('Invalid source page checkpoint.');row[k]=m[k]}

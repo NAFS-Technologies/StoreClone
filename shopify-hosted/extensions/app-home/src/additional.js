@@ -136,7 +136,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
     const matches=await readOrderAudit(query,tag);
     const a=matches.length===1?matches[0]:null;
     const expected=normalized&&a&&orderMatches(normalized,a);
-    record.payload={...orderArchive(r,reason||(!a?'Destination order missing':expected?'Matched financial totals/status':translate('destination_differs_inspect'))),destination_order_id:a?.id||'',destination_total:a?.totalPriceSet?.shopMoney?.amount||'',destination_tax:a?.totalTaxSet?.shopMoney?.amount||'',destination_financial_status:a?.displayFinancialStatus||'',destination_fulfillment_status:a?.displayFulfillmentStatus||'',match:expected?'matched':matches.length>1?'ambiguous':'review'};
+    record.payload={...orderArchive(r,reason||(!a?'Destination order missing':expected?'Matched financial totals/status':translate('destination_differs_inspect'))),destination_order_id:a?.id||'',destination_total:a?.totalPriceSet?.shopMoney?.amount||'',destination_tax:a?.totalTaxSet?.shopMoney?.amount||'',destination_financial_status:a?.displayFinancialStatus||'',destination_fulfillment_status:a?.displayFulfillmentStatus||'',destination_received:a?.totalReceivedSet?.shopMoney?.amount||'',destination_refunded:a?.totalRefundedSet?.shopMoney?.amount||'',destination_net_payment:a?.netPaymentSet?.shopMoney?.amount||'',match:expected?'matched':matches.length>1?'ambiguous':'review'};
    }
    else if(entity==='media')record.payload={...publicMedia(r,conn.url),filename:'storeclone-'+token.slice(0,32)+'.'+new URL(r.source_url).pathname.split('.').at(-1).toLowerCase(),duplicateResolutionMode:'RAISE_ERROR'};
    else if(entity==='pages'||entity==='posts')record.payload={input:contentInput(r,entity,blogId)};
@@ -183,7 +183,26 @@ function paymentsMatch(p,a){
  return [['totalReceivedSet',p.expectedReceived],['totalRefundedSet',p.expectedRefund],['netPaymentSet',p.expectedReceived-p.expectedRefund]].every(([key,n])=>a[key]?.shopMoney?.currencyCode===p.input.currency&&cents(a[key].shopMoney.amount)===n);
 }
 function orderMatches(p,a){
- try{return cents(a.totalPriceSet.shopMoney.amount)===p.expectedTotal&&cents(a.totalTaxSet.shopMoney.amount)===p.expectedTax&&a.totalPriceSet.shopMoney.currencyCode===p.input.currency&&a.totalTaxSet.shopMoney.currencyCode===p.input.currency&&(p.cancellation?['VOIDED','PENDING','EXPIRED'].includes(a.displayFinancialStatus):a.displayFinancialStatus===p.financialStatus)&&new Date(a.processedAt).getTime()===new Date(p.input.processedAt).getTime()&&(!p.input.fulfillmentStatus||a.displayFulfillmentStatus===p.input.fulfillmentStatus)&&p.cancellation===!!a.cancelledAt&&paymentsMatch(p,a)}catch{return false}
+ try{return cents(a.totalPriceSet.shopMoney.amount)===p.expectedTotal&&cents(a.totalTaxSet.shopMoney.amount)===p.expectedTax&&a.totalPriceSet.shopMoney.currencyCode===p.input.currency&&a.totalTaxSet.shopMoney.currencyCode===p.input.currency&&(p.cancellation?['VOIDED','PENDING','EXPIRED'].includes(a.displayFinancialStatus):a.displayFinancialStatus===p.financialStatus)&&new Date(a.processedAt).getTime()===new Date(p.input.processedAt).getTime()&&(p.input.fulfillmentStatus?a.displayFulfillmentStatus===p.input.fulfillmentStatus:p.cancellation||p.expectedRefund>0||a.displayFulfillmentStatus==='UNFULFILLED')&&p.cancellation===!!a.cancelledAt&&paymentsMatch(p,a)}catch{return false}
+}
+// Opt-in only: do not capture an authorization or issue a refund. The
+// existing write claim survives a lost response. Recheck the outstanding
+// amount and transaction ledger immediately before recording payment.
+async function manualPaymentAction(p,actual,query){
+ const sale=p.input.transactions?.[0],fulfillment=p.input.fulfillmentStatus||'UNFULFILLED';
+ if(p.cancellation||p.expectedRefund||p.expectedReceived!==p.expectedTotal||!p.expectedTotal||sale?.kind!=='SALE'||actual.displayFinancialStatus!=='PENDING'||actual.displayFulfillmentStatus!==fulfillment)return null;
+ const unpaid={...p,financialStatus:'PENDING',expectedReceived:0};
+ if(!orderMatches(unpaid,actual))return null;
+ const id=actual.id;
+ const read=async()=>{const {order}=await query('query IncrementalPaymentGuard($id:ID!){order(id:$id){id cancelledAt processedAt displayFinancialStatus displayFulfillmentStatus totalPriceSet{shopMoney{amount currencyCode}} currentTotalPriceSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} totalOutstandingSet{shopMoney{amount currencyCode}} totalReceivedSet{shopMoney{amount currencyCode}} totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}} transactions{kind status processedAt}}}',{id});return order};
+ return async()=>{
+  const before=await read(),equal=m=>m?.shopMoney?.currencyCode===p.input.currency&&cents(m.shopMoney.amount)===p.expectedTotal;
+  if(before?.id!==id||!orderMatches(unpaid,before)||before.displayFulfillmentStatus!==fulfillment||before.transactions.length||!equal(before.currentTotalPriceSet)||!equal(before.totalOutstandingSet))throw Error(translate('incremental_manual_reconcile'));
+  const result=checked(await query('mutation RecordImportedPayment($id:ID!,$date:DateTime,$method:String){orderCreateManualPayment(id:$id,processedAt:$date,paymentMethodName:$method){order{id} userErrors{field code}}}',{id,date:sale.processedAt,method:sale.gateway}),'orderCreateManualPayment','order');
+  const after=await read();
+  if(result.id!==id||!orderMatches(p,after)||after.displayFulfillmentStatus!==fulfillment||after.transactions.length!==1||after.transactions[0].kind!=='SALE'||after.transactions[0].status!=='SUCCESS'||Date.parse(after.transactions[0].processedAt)!==Date.parse(sale.processedAt))throw Error(translate('incremental_manual_reconcile'));
+  return result;
+ };
 }
 async function exactCustomer(query,mail,tag,phone){
  if(!mail&&!tag&&!phone)return null;
@@ -266,7 +285,10 @@ async function action(plan,row,query){
  if(entity==='orders'){
   const tag=p.input.tags[0],{orders}=await query('query HistoryOrder($q:String!){orders(first:2,query:$q){nodes{id tags} pageInfo{hasNextPage}}}',{q:'tag:'+quote(tag)});
   const matches=orders.nodes.filter(o=>o.tags.includes(tag));
-  if(matches.length===1&&orders.nodes.length===1&&!orders.pageInfo.hasNextPage){const actual=await readOrderAudit(query,tag);if(actual.length!==1||!orderMatches(p,actual[0]))throw Object.assign(Error(translate('incremental_existing_order')),{reviewReason:translate('incremental_existing_order')});return null;}
+  if(matches.length===1&&orders.nodes.length===1&&!orders.pageInfo.hasNextPage){const actual=await readOrderAudit(query,tag);if(actual.length===1){
+   if(orderMatches(p,actual[0]))return null;
+   if(plan.options?.recordManualPayments){const action=await manualPaymentAction(p,actual[0],query);if(action)return action}
+  }throw Object.assign(Error(translate('incremental_existing_order')),{reviewReason:translate('incremental_existing_order')});}
   if(orders.nodes.length||orders.pageInfo.hasNextPage)throw Error('Order duplicate lookup ambiguous.');
   const customer=await historicalCustomer(p,plan.origin,query);
   const order={...p.input,lineItems:await historicalLines(plan,p.lineItems,query)};
