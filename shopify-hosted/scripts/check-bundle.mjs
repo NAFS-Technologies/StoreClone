@@ -1,6 +1,6 @@
 import {build} from 'esbuild';
 import {brotliCompressSync,constants} from 'node:zlib';
-import {readFile,readdir} from 'node:fs/promises';
+import {mkdir,readFile,readdir,writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 const base=new URL('../',import.meta.url);
@@ -29,10 +29,21 @@ for(const name of ['shopify.app.toml','shopify.app.gear-and-go.toml']){
  assert.match(app,/\[collection\.metafields\.app\.storeclone_source_identity\]/);
  assert.equal((app.match(/access\.admin\s*=\s*"merchant_read"/g)||[]).length,2);
 }
-const result=await build({entryPoints:[fileURLToPath(new URL('extensions/app-home/src/AppHome.jsx',base))],bundle:true,write:false,format:'esm',platform:'browser',jsx:'automatic',jsxImportSource:'preact',target:'es2022',minify:true,logLevel:'warning'});
+const dist=new URL('extensions/app-home/dist/',base);
+const outfile=fileURLToPath(new URL('app-home.js',dist));
+// Register the same Remote DOM target as Shopify CLI. Building for the Admin
+// runtime avoids transpiling modern syntax into helpers that exceed the limit.
+const result=await build({
+ stdin:{contents:'import init from "./AppHome.jsx";shopify.extend("admin.app.home.render",(...args)=>init(...args));',resolveDir:fileURLToPath(sourceRoot),sourcefile:'app-home-entry.js'},
+ outfile,bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',jsxImportSource:'preact',target:'es2022',minify:true,metafile:true,sourcemap:'linked',logLevel:'warning'
+});
 // Match Shopify CLI's bundle compression and quality.
-const js=result.outputFiles[0].contents,compressed=brotliCompressSync(js,{params:{[constants.BROTLI_PARAM_QUALITY]:11}}).length;
+const js=result.outputFiles.find(file=>file.path===outfile).contents,compressed=brotliCompressSync(js,{params:{[constants.BROTLI_PARAM_QUALITY]:11}}).length;
 console.log('Hosted App Home bundle: '+js.length+' bytes minified, '+compressed+' bytes Brotli (64 KiB Shopify limit).');
 console.log(keys.size+' native locale messages validated ('+localeBytes+' bytes); '+(64*1024-compressed)+' bytes of bundle headroom.');
 assert.ok(compressed<=64*1024,'Hosted bundle exceeds Shopify compressed limit');
-console.log('PASS: offline extension compilation and compressed size check; authenticated Shopify CLI build/deploy remain separate.');
+if(process.argv.includes('--emit')){
+ await mkdir(dist,{recursive:true});
+ await Promise.all([...result.outputFiles.map(file=>writeFile(file.path,file.contents)),writeFile(new URL('app-home.metafile.json',dist),JSON.stringify(result.metafile))]);
+}
+console.log('PASS: hosted bundle compilation and compressed size check.');

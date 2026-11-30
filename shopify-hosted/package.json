@@ -5,7 +5,8 @@
   "scripts": {
     "build": "shopify app build",
     "dev": "shopify app dev",
-    "deploy": "shopify app deploy",
+    "predeploy": "node scripts/check-bundle.mjs --emit",
+    "deploy": "shopify app deploy --no-build",
     "check:bundle": "node scripts/check-bundle.mjs"
   },
   "dependencies": {

@@ -20,6 +20,7 @@ const quote=s=>'"'+String(s).replace(/\\/g,'\\\\').replace(/"/g,'\\"')+'"';
 const list=x=>Array.isArray(x)?x:[];
 const CUSTOMER_REVIEW=translate('z0');
 const ORDER_VARIANT_REVIEW=translate('zc');
+const variantReview=()=>Object.assign(Error(ORDER_VARIANT_REVIEW),{reviewReason:ORDER_VARIANT_REVIEW});
 const matchIssue={customers:'zz',orders:'zx',coupons:'y3a',pages:'z1i',posts:'z1i',media:'z1c'};
 function checked(data,key,record){
  const result=data?.[key];if(!result||result.userErrors?.length||!result[record]?.id)throw Error(translate('z1'));
@@ -181,7 +182,7 @@ async function normalizeHistorical(r,tag,currency,read,options){
  return normalizeOrder(r,tag,currency,{terminal,refundDetails});
 }
 async function orderMoneyCheck(query,id){
- const {order}=await query('query ImportedOrderMoney($id:ID!){order(id:$id){id cancelledAt displayFinancialStatus totalReceivedSet{shopMoney{amount currencyCode}} totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}} transactions{kind status} customer{id} lineItems(first:250){nodes{quantity requiresShipping variant{id}} pageInfo{hasNextPage}}}}',{id});
+ const {order}=await query('query ImportedOrderMoney($id:ID!){order(id:$id){id tags sourceIdentifier processedAt cancelledAt displayFinancialStatus displayFulfillmentStatus totalPriceSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} totalReceivedSet{shopMoney{amount currencyCode}} totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}} transactions{kind status} customer{id} lineItems(first:250){nodes{quantity requiresShipping variant{id}} pageInfo{hasNextPage}}}}',{id});
  if(!order||order.id!==id)throw Error(translate('zs'));
  return order;
 }
@@ -200,15 +201,11 @@ async function cancelImportedUnpaid(query,id){
  throw Error(translate('zw'));
 }
 async function readOrderAudit(query,tag){
- const {orders}=await query('query CutoverOrderAudit($q:String!){orders(first:3,query:$q){nodes{id tags totalPriceSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} displayFinancialStatus displayFulfillmentStatus processedAt cancelledAt totalReceivedSet{shopMoney{amount currencyCode}} totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}} customer{id}} pageInfo{hasNextPage}}}',{q:'tag:'+quote(tag)});
+ const {orders}=await query('query CutoverOrderAudit($q:String!){orders(first:3,query:$q){nodes{id tags} pageInfo{hasNextPage}}}',{q:'tag:'+quote(tag)});
  const matches=orders.nodes.filter(o=>o.tags.includes(tag));
  if(orders.pageInfo.hasNextPage||matches.length!==orders.nodes.length)throw Error(translate('zx'));
  if(matches.length!==1)return matches;
- return [{...matches[0],lineItems:(await orderMoneyCheck(query,matches[0].id)).lineItems}];
-}
-async function readMatchedOrder(query,id){
- const {order}=await query('query CutoverMatchedOrder($id:ID!){order(id:$id){id tags sourceIdentifier totalPriceSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} displayFinancialStatus displayFulfillmentStatus processedAt cancelledAt totalReceivedSet{shopMoney{amount currencyCode}} totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}}}}',{id});
- return order?.id===id?order:null;
+ return [await orderMoneyCheck(query,matches[0].id)];
 }
 function paymentsMatch(p,a){
  return [['totalReceivedSet',p.expectedReceived],['totalRefundedSet',p.expectedRefund],['netPaymentSet',p.expectedReceived-p.expectedRefund]].every(([key,n])=>a[key]?.shopMoney?.currencyCode===p.input.currency&&cents(a[key].shopMoney.amount)===n);
@@ -261,15 +258,14 @@ async function historicalLines(plan,lines,query){
   const {sourceProductId,sourceVariationId,originalSubtotal,...input}=line;
   const map=plan.mapping?.get(JSON.stringify([plan.origin,'woo:'+sourceProductId]));
   if(sourceProductId){
-   const unresolved=()=>Object.assign(Error(ORDER_VARIANT_REVIEW),{reviewReason:ORDER_VARIANT_REVIEW});
-   if(!map?.id||map.legacyTitle&&(!input.sku||(sourceVariationId?!map.variations.includes(sourceVariationId):input.sku!==map.sku)))throw unresolved();
+   if(!map?.id||map.legacyTitle&&(!input.sku||(sourceVariationId?!map.variations.includes(sourceVariationId):input.sku!==map.sku)))throw variantReview();
    if(!cache.has(map.id)){
     const {product}=await query('query HistoryVariants($id:ID!){product(id:$id){id handle title variants(first:250){nodes{id sku inventoryItem{requiresShipping}} pageInfo{hasNextPage}}}}',{id:map.id});
-    if(map.legacyTitle&&(product?.id!==map.id||product.handle!==map.handle||normalizedCatalogTitle(product.title)!==map.legacyTitle))throw unresolved();
+    if(map.legacyTitle&&(product?.id!==map.id||product.handle!==map.handle||normalizedCatalogTitle(product.title)!==map.legacyTitle))throw variantReview();
     cache.set(map.id,product?.variants&&!product.variants.pageInfo.hasNextPage?product.variants.nodes:[]);
    }
    const vars=cache.get(map.id),matches=input.sku?vars.filter(v=>v.sku===input.sku):!sourceVariationId&&vars.length===1?vars:[];
-   if(matches.length!==1||typeof matches[0].inventoryItem?.requiresShipping!=='boolean')throw unresolved();
+   if(matches.length!==1||typeof matches[0].inventoryItem?.requiresShipping!=='boolean')throw variantReview();
    input.variantId=matches[0].id;
    input.requiresShipping=matches[0].inventoryItem.requiresShipping;
   }
@@ -327,11 +323,11 @@ async function action(plan,row,query){
  }
  if(entity==='orders'){
   const tag=p.input.sourceIdentifier||p.input.tags[0],match=await reconcileHistoricalOrder(query,{tag,sourceId:row.sourceId,orderNumber:p.input.customAttributes?.find(a=>a.key==='WooCommerce order number')?.value,processedAt:p.input.processedAt,expectedTotal:p.expectedTotal,currency:p.input.currency,email:p.mail,phone:p.input.billingAddress?.phone||p.input.shippingAddress?.phone});
-  if(match.status==='matched'){const actual=await readMatchedOrder(query,match.id);if(actual&&(actual.sourceIdentifier===tag||list(actual.tags).includes(tag))){
+  if(match.status==='matched'){const actual=await orderMoneyCheck(query,match.id);if(actual.sourceIdentifier===tag||list(actual.tags).includes(tag)){
    if(orderMatches(p,actual)){
     const lines=await historicalLines(plan,p.lineItems,query);
-    if(orderLineLinksMatch(lines,lines.some(line=>line.variantId)?(await orderMoneyCheck(query,actual.id)).lineItems:null))return null;
-    throw Object.assign(Error(ORDER_VARIANT_REVIEW),{reviewReason:ORDER_VARIANT_REVIEW});
+    if(orderLineLinksMatch(lines,actual.lineItems))return null;
+    throw variantReview();
    }
    if(plan.options?.recordManualPayments||plan.options?.recordLifecycle){const action=await lifecycleAction(p,actual,query,orderMatches,cancelImportedUnpaid,{manual:plan.options.recordManualPayments,terminal:!!plan.options.recordLifecycle});if(action)return action}
   }throw Object.assign(Error(translate('z1e')),{reviewReason:translate('z1e')});}
