@@ -23,7 +23,7 @@ export function safeSettings(value={}){
 const empty=()=>({version:1,presets:[],history:[],blocked:[],active:null});
 function checkedState(value){
  if(!value||value.version!==1||!Array.isArray(value.presets)||!Array.isArray(value.history)||!Array.isArray(value.blocked??[])||(value.blocked?.length??0)>500||value.presets.length>12||value.history.length>20||size(value)>MAX_BYTES)throw Error(translate('stored_migration_state'));
- if(value.active&&(!Array.isArray(value.active.rows)||value.active.rows.length>MAX_BATCH||value.active.rows.some(r=>!states.has(r.state)||!['product','collection'].includes(r.kind)||typeof r.handle!=='string')))throw Error('Stored migration journal is invalid.');
+ if(value.active&&(!Array.isArray(value.active.rows)||value.active.rows.length>MAX_BATCH||value.active.rows.some(r=>!states.has(r.state)||!['product','collection'].includes(r.kind)||typeof r.handle!=='string')))throw Error(translate('e_stat_77'));
  return value;
 }
 export async function readState(query){
@@ -114,7 +114,7 @@ export async function beginSession(query,plan,settings,{resume=false,now=Date.no
  let snapshot=await readState(query);
  let active=snapshot.value.active;
  if(resume){
-   if(!active)throw Error('Saved migration no longer exists.');
+   if(!active)throw Error(translate('e_stat_78'));
    await recoveryPlan(plan,active);
    const fresh=await journalRows(plan);
    if(fresh.length!==active.rows.length||fresh.some((r,i)=>keyOf(r.kind,r.handle)!==keyOf(active.rows[i].kind,active.rows[i].handle)||r.sourceId!==active.rows[i].sourceId||r.members&&r.members!==active.rows[i].members))throw Error(translate('resume_requires_the_2'));
@@ -128,7 +128,7 @@ export async function beginSession(query,plan,settings,{resume=false,now=Date.no
    if(unfinished(active))throw Error(translate('an_unfinished_migration'));
    const rows=await journalRows(plan),blocked=new Set((snapshot.value.blocked||[]).map(r=>JSON.stringify(r))),inputs=new Set([...plan.products.map(x=>['product',x]),...plan.collections.map(x=>['collection',x])].filter(([,x])=>x.input).map(([k,x])=>keyOf(k,x.handle)));
    if(rows.some(r=>blocked.has(JSON.stringify([plan.origin,r.kind,r.sourceId]))&&inputs.has(keyOf(r.kind,r.handle))))throw Error(translate('selection_contains_a'));
-   if(fullRunId!==undefined&&!/^[a-f0-9-]{16,80}$/.test(fullRunId))throw Error('Invalid full migration identity.');
+   if(fullRunId!==undefined&&!/^[a-f0-9-]{16,80}$/.test(fullRunId))throw Error(translate('e_stat_79'));
    active={id:typeof id==='string'&&/^[a-z0-9-]{1,80}$/.test(id)?id:String(now)+'-'+Math.random().toString(36).slice(2),...(fullRunId?{fullRunId}:{}),origin:plan.origin,destination:plan.target.domain,currency:plan.target.currency,settings:safeSettings(settings),rows,updated:now};
  }
  // Reserve capacity before writes, including worst-case result IDs, timestamps and new blocked identities.
@@ -190,7 +190,7 @@ export async function archiveDraft(query,handle){
  try{
    // Recheck immediately before writing; Shopify productUpdate has no atomic timestamp guard.
    const {product:p}=await query('query StoreCloneArchiveCheck($id:ID!){product(id:$id){id handle status updatedAt metafield(namespace:"$app",key:"storeclone_source_identity"){value}}}',{id:row.id});
-   if(p?.id!==row.id||p.handle!==row.handle||p.status!=='DRAFT'||p.updatedAt!==row.updatedAt||!matchesOwner(p))throw Error('The draft changed before archive.');
+   if(p?.id!==row.id||p.handle!==row.handle||p.status!=='DRAFT'||p.updatedAt!==row.updatedAt||!matchesOwner(p))throw Error(translate('e_stat_80'));
    const {productUpdate:r}=await query('mutation StoreCloneArchive($product:ProductUpdateInput!){productUpdate(product:$product){product{id status} userErrors{field message}}}',{product:{id:row.id,status:'ARCHIVED'}});
    if(r?.userErrors?.length||r?.product?.id!==row.id||r.product.status!=='ARCHIVED')throw Error('Archive not verified.');
  }catch{await update('review');throw Error(translate('archive_not_confirmed'))}

@@ -15,7 +15,7 @@ export function bulkResultUrl(raw){
 export async function readBulkRows(response,consume,{expected,maxRows=MAX,maxBytes=MAX_BYTES,stop=()=>false}={}){
  if(!response.ok||!response.body?.getReader)throw Error(translate('bulk_result_cannot'));
  const reader=response.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true});let buffer='',count=0,bytes=0;
- function line(l){if(!l.trim())return;if(l.length>32768)throw Error('Unexpected oversized bulk row.');const value=JSON.parse(l);if(value.__parentId||!value.id||++count>maxRows)throw Error(translate('invalid_or_oversized'));consume(value)}
+ function line(l){if(!l.trim())return;if(l.length>32768)throw Error(translate('e_bulk_81'));const value=JSON.parse(l);if(value.__parentId||!value.id||++count>maxRows)throw Error(translate('invalid_or_oversized'));consume(value)}
  try{
   while(true){
    if(stop())throw Error('Scan stopped.');
@@ -23,26 +23,26 @@ export async function readBulkRows(response,consume,{expected,maxRows=MAX,maxByt
    bytes+=value.byteLength;if(bytes>maxBytes)throw Error(translate('bulk_export_exceeds'));
    buffer+=decoder.decode(value,{stream:true});let end;
    while((end=buffer.indexOf('\n'))>=0){line(buffer.slice(0,end));buffer=buffer.slice(end+1)}
-   if(buffer.length>32768)throw Error('Bulk row exceeds safe limit.');
+   if(buffer.length>32768)throw Error(translate('e_bulk_82'));
   }
   buffer+=decoder.decode();line(buffer);
-  if(count!==expected)throw Error('Bulk result count does not reconcile.');
+  if(count!==expected)throw Error(translate('e_bulk_83'));
   return count;
  }finally{await reader.cancel().catch(()=>{});}
 }
 export async function bulkCatalog(kind,query,{fetcher=fetch,stop=()=>false,progress=()=>{},delay=sleep,polls=120}={}){
- if(!Object.hasOwn(docs,kind))throw Error('Unsupported bulk resource.');
+ if(!Object.hasOwn(docs,kind))throw Error(translate('e_bulk_84'));
  if(stop())throw Error('Scan stopped.');
  const {bulkOperationRunQuery:r}=await query('mutation CatalogBulkRead($document:String!){bulkOperationRunQuery(query:$document){bulkOperation{id status} userErrors{field code}}}',{document:docs[kind]});
- const id=r?.bulkOperation?.id;if(r?.userErrors?.length||!/^gid:\/\/shopify\/BulkOperation\/\d+$/.test(id||''))throw Error('Shopify bulk read unavailable.');
+ const id=r?.bulkOperation?.id;if(r?.userErrors?.length||!/^gid:\/\/shopify\/BulkOperation\/\d+$/.test(id||''))throw Error(translate('e_bulk_85'));
  let op;
  for(let i=0;i<polls;i++){
   if(stop())throw Error(translate('scan_stopped_the'));
   const data=await query('query CatalogBulkStatus($id:ID!){bulkOperation(id:$id){id status objectCount rootObjectCount url}}',{id});
-  op=data.bulkOperation;if(!op||op.id!==id)throw Error('Shopify bulk operation unavailable.');
+  op=data.bulkOperation;if(!op||op.id!==id)throw Error(translate('e_bulk_86'));
   progress(kind,Number(op.rootObjectCount||0));
   if(op.status==='COMPLETED')break;
-  if(!['CREATED','RUNNING'].includes(op.status))throw Error('Shopify bulk read did not complete.');
+  if(!['CREATED','RUNNING'].includes(op.status))throw Error(translate('e_bulk_87'));
   await delay(1500);
  }
  const count=Number(op?.rootObjectCount),objects=Number(op?.objectCount);

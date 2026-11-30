@@ -38,6 +38,8 @@ export function readRoute(path){
   if(clean==='/additional')return {page:'additional'};
   if(clean==='/full-migration')return {page:'full-migration'};
   if(clean==='/incremental')return {page:'incremental'};
+  if(clean==='/cutover')return {page:'cutover'};
+  if(clean==='/migration-history')return {page:'migration-history'};
   const match=/^\/migrations\/([a-z0-9-]+)(?:\/(products|collections|images|review|activity)(?:\/([^/]+))?)?$/.exec(clean);
   if(!match)return {page:'notfound'};
   let handle;try{handle=match[3]?decodeURIComponent(match[3]):undefined}catch{return {page:'notfound'}}

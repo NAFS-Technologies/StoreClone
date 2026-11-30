@@ -32,7 +32,7 @@ export function savedChangeWindow(ledger,origin,selected,now=Date.now()){
 const keyPattern=/(?:ck_|cs_)[a-f0-9]{40}/i;
 function resumeSettings(c){
  const fx=Number(c.fx??1),stock=c.stock||'',blogHandle=c.blogHandle||'';
- if(!Number.isFinite(fx)||fx<=0||fx>1e6||stock&&!/^gid:\/\/shopify\/Location\/\d+$/.test(stock)||blogHandle&&!/^[a-z0-9][a-z0-9-]{0,254}$/.test(blogHandle))throw Error('Saved migration settings are invalid.');
+ if(!Number.isFinite(fx)||fx<=0||fx>1e6||stock&&!/^gid:\/\/shopify\/Location\/\d+$/.test(stock)||blogHandle&&!/^[a-z0-9][a-z0-9-]{0,254}$/.test(blogHandle))throw Error(translate('e_run__73'));
  return {selected:[...new Set((c.selected||[]).filter(k=>allowedEntities.has(k)))],fx,stock,blogHandle,window:cutoverWindow(c.window?.modified_after,c.window?.modified_before),...Object.fromEntries(['demo','bulk','addVariants','fillImages','mergeCollections'].map(k=>[k,c[k]===true])),fields:Object.fromEntries(['images','description','vendor','tags','collections','metadata'].map(k=>[k,c.fields?.[k]!==false])),updateFields:Object.fromEntries(['title','descriptionHtml','vendor','productType','seo','prices','cost'].map(k=>[k,c.updateFields?.[k]!==false]))};
 }
 export async function fingerprint(value){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value)))),b=>b.toString(16).padStart(2,'0')).join('')}
@@ -48,7 +48,7 @@ export function compactReport(r){
   row.exceptions=(m.exceptions||[]).slice(0,25).map(x=>({...(x.handle?{handle:clip(x.handle,255)}:{}),...(x.page?{page:n(x.page)}:{}),...(x.position?{position:n(x.position)}:{}),reason:[translate('historical_order_address'),translate('incremental_existing_order'),translate('incremental_missing_source')].includes(x.reason)?x.reason:'Review source and destination.'}));
   row.omittedExceptions+=Math.max(0,(m.exceptions||[]).length-row.exceptions.length);
   if(m.pageBase)row.pageBase=Object.fromEntries(['processed','created','skipped','review','verified','exported','omittedExceptions'].map(k=>[k,n(m.pageBase[k])]));
-  for(const k of ['pageFingerprint','previousPageFingerprint'])if(m[k]!==undefined){if(!hash(m[k]))throw Error('Invalid source page checkpoint.');row[k]=m[k]}
+  for(const k of ['pageFingerprint','previousPageFingerprint'])if(m[k]!==undefined){if(!hash(m[k]))throw Error(translate('e_run__74'));row[k]=m[k]}
   return row;
  })};
  if(keyPattern.test(JSON.stringify(out)))throw Error(translate('checkpoint_may_contain'));
@@ -56,7 +56,8 @@ export function compactReport(r){
 }
 function validate(value){
  if(!value||value.version!==2||!safeId(value.id)||!hash(value.fingerprint)||!statuses.has(value.report?.state)||!Array.isArray(value.report.modules)||value.report.modules.length>20||value.report.modules.some(m=>!allowedEntities.has(m.entity)||!statuses.has(m.state)||!Array.isArray(m.exceptions)||m.exceptions.length>25)||value.lease!==null&&(!safeId(value.lease?.id)||!Number.isSafeInteger(value.lease?.updated)))throw Error(translate('stored_full_migration'));
- if(value.watermarks&&Object.entries(value.watermarks).some(([k,v])=>!deltaEntities.includes(k)||typeof v!=='string'||!Number.isFinite(Date.parse(v))))throw Error('Invalid change checkpoint.');
+ if(value.history&&(!Array.isArray(value.history)||value.history.length>5||value.history.some(r=>!statuses.has(r?.state)||!Array.isArray(r.modules)||r.modules.length>20||r.modules.some(m=>!allowedEntities.has(m.entity)||!statuses.has(m.state)))))throw Error(translate('e_run__75'));
+ if(value.watermarks&&Object.entries(value.watermarks).some(([k,v])=>!deltaEntities.includes(k)||typeof v!=='string'||!Number.isFinite(Date.parse(v))))throw Error(translate('e_run__76'));
  const raw=JSON.stringify(value);if(keyPattern.test(raw)||new TextEncoder().encode(raw).byteLength>MAX_BYTES)throw Error(translate('full_migration_checkpoint'));
  return value.settings?{...value,settings:resumeSettings(value.settings)}:value;
 }
@@ -71,6 +72,13 @@ async function save(query,snapshot,value){
  if(r?.userErrors?.length||typeof r?.metafields?.[0]?.compareDigest!=='string')throw Error(translate('another_session_changed'));
  return {ownerId:snapshot.ownerId,digest:r.metafields[0].compareDigest,value};
 }
+export function previousRunSummaries(previous){
+ if(!previous)return [];
+ const {report:r}=previous;
+ const modules=r.modules.map(m=>({entity:m.entity,total:m.total,state:m.state,processed:m.processed,created:m.created,skipped:m.skipped,review:m.review,exported:m.exported,verified:m.verified,auditMissing:m.auditMissing,omittedExceptions:(m.omittedExceptions||0)+(m.exceptions?.length||0),exceptions:[]}));
+ return [{origin:r.origin,destination:r.destination,startedAt:r.startedAt,finishedAt:r.finishedAt,demo:r.demo,state:r.state,modules},...(previous.history||[])].slice(0,5);
+}
+export function cutoverReady(selected,demo,confirmed){return confirmed&&!demo&&['products','product_updates','customers','orders','orders_audit'].every(k=>selected.includes(k));}
 export async function openRunLedger(query,preview,report,{resume=false,now=Date.now()}={}){
  let snapshot=await readRunLedger(query);const previous=snapshot.value,signature=await previewFingerprint(preview);
  const lease={id:crypto.randomUUID(),updated:now};
@@ -82,7 +90,7 @@ export async function openRunLedger(query,preview,report,{resume=false,now=Date.
   value={...previous,lease,report:{...previous.report,state:'running'}};
  }else{
   if(previous&&['running','paused','interrupted'].includes(previous.report.state))throw Error(translate('an_unfinished_full'));
-  value={version:2,id:crypto.randomUUID(),fingerprint:signature,lease,settings:resumeSettings(preview.config),report:compactReport(report),watermarks:previous?.report.origin===report.origin?previous.watermarks||{}:{}};
+  value={version:2,id:crypto.randomUUID(),fingerprint:signature,lease,settings:resumeSettings(preview.config),report:compactReport(report),watermarks:previous?.report.origin===report.origin?previous.watermarks||{}:{},history:previousRunSummaries(previous)};
  }
  snapshot=await save(query,snapshot,value);
  return {id:value.id,get report(){return structuredClone(snapshot.value.report)},async checkpoint(next,{finish=false}={}){

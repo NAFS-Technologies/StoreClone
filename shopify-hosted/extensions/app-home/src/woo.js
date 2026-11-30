@@ -9,7 +9,7 @@ const uniq=x=>[...new Set(x.filter(Boolean))];
 const safeSlug=(x,id)=>str(x).toLowerCase().replace(/[^a-z0-9-]+/g,'-').replace(/^-+|-+$/g,'').slice(0,230)||'woo-'+id;
 const isId=x=>Number.isSafeInteger(x)&&x>0;
 const cash=x=>typeof x==='string'&&/^\d+(?:\.\d{1,4})?$/.test(x)&&Number.isFinite(Number(x));
-const money=(x,fx)=>{if(!cash(x)||!Number.isFinite(fx)||fx<=0)throw Error(translate('invalid_source_price'));const n=Number(x)*fx;if(!Number.isFinite(n)||n>999999999)throw Error('Price exceeds safe bounds');return n.toFixed(2)};
+const money=(x,fx)=>{if(!cash(x)||!Number.isFinite(fx)||fx<=0)throw Error(translate('invalid_source_price'));const n=Number(x)*fx;if(!Number.isFinite(n)||n>999999999)throw Error(translate('e_woo_53'));return n.toFixed(2)};
 export function connection(source,key,secret){
   const u=publicHttps(source);
   if(u.search||u.hash||!/^(?:\/[A-Za-z0-9_.~-]+)*\/?$/.test(u.pathname))throw Error(translate('enter_the_canonical'));
@@ -21,13 +21,13 @@ export function connection(source,key,secret){
 export function wooRead(conn,fetcher=fetch){
   const basic='Basic '+btoa(conn.key+':'+conn.secret);
   return async(path,params={})=>{
-    if(!/^(?:products(?:\/(?:categories|brands|reviews|\d+\/variations))?|settings\/(?:general\/woocommerce_(?:currency|calc_taxes)|products\/woocommerce_(?:weight|dimension)_unit|tax\/woocommerce_prices_include_tax)|orders(?:\/\d+\/refunds)?|customers|coupons|taxes(?:\/classes)?|shipping\/zones(?:\/\d+\/(?:locations|methods))?)$/.test(path))throw Error('Unsupported WooCommerce resource');
+    if(!/^(?:products(?:\/(?:categories|brands|reviews|\d+\/variations))?|settings\/(?:general\/woocommerce_(?:currency|calc_taxes)|products\/woocommerce_(?:weight|dimension)_unit|tax\/woocommerce_prices_include_tax)|orders(?:\/\d+\/refunds)?|customers|coupons|taxes(?:\/classes)?|shipping\/zones(?:\/\d+\/(?:locations|methods))?)$/.test(path))throw Error(translate('e_woo_54'));
     const url=new URL(conn.url+'/wp-json/wc/v3/'+path);
     for(const [k,v] of Object.entries(params))url.searchParams.set(k,String(v));
     let response;
     for(let attempt=0;attempt<4;attempt++){
       try{response=await fetcher(url.href,{method:'GET',headers:{Authorization:basic,Accept:'application/json'},credentials:'omit',redirect:'error',signal:AbortSignal.timeout(30000)})}
-      catch{throw Error('WooCommerce could not be reached. Check the canonical HTTPS URL, REST permissions and CORS for https://extensions.shopifycdn.com. No proxy is used.')}
+      catch{throw Error(translate('e_woo_55'))}
       if(![429,502,503,504].includes(response.status))break;
       if(attempt<3)await new Promise(r=>setTimeout(r,300*2**attempt));
     }
@@ -43,7 +43,7 @@ export async function wooPages(read,path,{cap=MAX,params={},onPage=()=>{},stop=(
   for(let page=1;page<=Math.ceil(cap/PAGE)+1;page++){
     if(stop())throw Error(translate('scan_stopped_reconnect_3'));
     const r=await read(path,{per_page:PAGE,page,orderby:'id',order:'asc',...params});
-    if(!Array.isArray(r.body)||r.body.length>PAGE)throw Error('WooCommerce list response invalid');
+    if(!Array.isArray(r.body)||r.body.length>PAGE)throw Error(translate('e_woo_56'));
     if(r.total!=null||r.pages!=null){
       const n=Number(r.total),p=Number(r.pages);
       if(r.total==null||r.pages==null||!Number.isSafeInteger(n)||n<0||!Number.isSafeInteger(p)||p!==Math.ceil(n/PAGE)||n>cap&&limit===cap)throw Error(translate('source_pagination_exceeds'));
@@ -57,7 +57,7 @@ export async function wooPages(read,path,{cap=MAX,params={},onPage=()=>{},stop=(
     onPage(out.length,total);
     if(out.length>=limit&&limit<cap)return out;
     if(total!==null&&out.length>=total||r.body.length<PAGE){
-      if(total!==null&&out.length!==total)throw Error('WooCommerce count did not reconcile');
+      if(total!==null&&out.length!==total)throw Error(translate('e_woo_57'));
       return out;
     }
     if(out.length>=cap)throw Error(translate('source_exceeds_the'));
@@ -65,29 +65,29 @@ export async function wooPages(read,path,{cap=MAX,params={},onPage=()=>{},stop=(
   throw Error(translate('source_pagination_exceeded'));
 }
 function normalized(p,vars,fx,location){
-  if(!p.name||!['simple','variable'].includes(p.type)||p.downloadable===true)throw Error('Unsupported WooCommerce product type');
+  if(!p.name||!['simple','variable'].includes(p.type)||p.downloadable===true)throw Error(translate('e_woo_58'));
   const isVariable=p.type==='variable';
   const attrs=isVariable?arr(p.attributes).filter(a=>a.variation===true):[{name:'Title'}];
   if(!attrs.length||attrs.length>3||attrs.some(a=>!str(a.name).trim())||new Set(attrs.map(a=>a.name)).size!==attrs.length)throw Error(translate('unsupported_or_ambiguous'));
   const variants=isVariable?vars:[p];
-  if(!variants.length||variants.length>250||isVariable&&Array.isArray(p.variations)&&(p.variations.length!==variants.length||p.variations.some(id=>!variants.some(v=>v.id===id))))throw Error('Missing or excessive variations');
+  if(!variants.length||variants.length>250||isVariable&&Array.isArray(p.variations)&&(p.variations.length!==variants.length||p.variations.some(id=>!variants.some(v=>v.id===id))))throw Error(translate('e_woo_59'));
   const images=arr(p.images).map(i=>({id:i.id,src:i.src,alt:i.alt}));
   const combos=new Set(),stock=[];
   const mapped=variants.map(v=>{
-    if(v.downloadable===true||isVariable&&v.status&&v.status!=='publish')throw Error('Disabled or downloadable variant');
+    if(v.downloadable===true||isVariable&&v.status&&v.status!=='publish')throw Error(translate('e_woo_60'));
     const options=attrs.map(a=>{
       if(!isVariable)return 'Default Title';
       const match=arr(v.attributes).filter(b=>a.id?b.id===a.id:b.name===a.name);
-      if(match.length!==1||!str(match[0].option).trim())throw Error('Wildcard or missing variation option');
+      if(match.length!==1||!str(match[0].option).trim())throw Error(translate('e_woo_61'));
       return str(match[0].option).trim();
     });
-    const tuple=JSON.stringify(options);if(combos.has(tuple))throw Error('Duplicate variation combination');combos.add(tuple);
+    const tuple=JSON.stringify(options);if(combos.has(tuple))throw Error(translate('e_woo_62'));combos.add(tuple);
     if(v.image?.src&&!images.some(i=>i.id===v.image.id))images.push({id:v.image.id,src:v.image.src,alt:v.image.alt});
     const price=money(v.price,fx),compareAtPrice=cash(v.regular_price)&&Number(v.regular_price)>Number(v.price)?money(v.regular_price,fx):undefined;
     let quantity=null;
     if(location){
       if(isVariable&&(v.manage_stock==='parent'||p.manage_stock===true&&v.manage_stock!==true))throw Error(translate('shared_parent_stock_2'));
-      if(v.manage_stock===true){if(!Number.isSafeInteger(v.stock_quantity))throw Error('Tracked stock is unknown');quantity=v.stock_quantity}
+      if(v.manage_stock===true){if(!Number.isSafeInteger(v.stock_quantity))throw Error(translate('e_woo_63'));quantity=v.stock_quantity}
     }
     stock.push({quantity,policy:['yes','notify'].includes(v.backorders??p.backorders)?'CONTINUE':'DENY'});
     const out={price,compare_at_price:compareAtPrice,sku:v.sku,barcode:v.global_unique_id,featured_image:v.image?.id?{id:v.image.id}:undefined};
@@ -121,10 +121,10 @@ function productMetadata(p,variants,input,fx,units){
 
 export async function prepareWooImport(conn,{percentage=100,fx=1,location='',demo=false,fields={},auditExisting=false,onPage=()=>{},stop=()=>false}={},destination,fetcher=fetch){
   if(!Number.isInteger(percentage)||percentage<1||percentage>100)throw Error(translate('enter_a_whole_2'));
-  if(!Number.isFinite(fx)||fx<=0||fx>1000000)throw Error('Enter a valid currency multiplier');
+  if(!Number.isFinite(fx)||fx<=0||fx>1000000)throw Error(translate('e_woo_64'));
   const read=wooRead(conn,fetcher),target=await destination();
   const sourceCurrency=(await read('settings/general/woocommerce_currency')).body.value;
-  if(!/^[A-Z]{3}$/.test(sourceCurrency||''))throw Error('Source currency could not be verified');
+  if(!/^[A-Z]{3}$/.test(sourceCurrency||''))throw Error(translate('e_woo_65'));
   if(location&&!target.locations?.some(l=>l.id===location))throw Error(translate('choose_an_existing_2'));
   const raw=await wooPages(read,'products',{onPage:(n,t)=>onPage('Products',n,t),stop});
   const categories=await wooPages(read,'products/categories',{onPage:(n,t)=>onPage('Categories',n,t),stop});

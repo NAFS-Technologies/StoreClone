@@ -26,7 +26,7 @@ async function inventoryQuantity(query,id,location){
  return q;
 }
 export async function previewMappedProduct(source,origin,mapping,read,query,{location='',fields={title:true,descriptionHtml:true,vendor:true,productType:true,seo:true,prices:true,cost:true}}={}){
- if(!['simple','variable'].includes(source.type)||source.downloadable||!text(source.name))throw Error('Unsupported source product type.');
+ if(!['simple','variable'].includes(source.type)||source.downloadable||!text(source.name))throw Error(translate('e_mapp_33'));
  if(!mapping?.id)throw Error(translate('no_explicit_product'));
  const {product:dest}=await query(PRODUCT,{id:mapping.id});
  verifyIdentity(dest,origin,source.id);
@@ -42,21 +42,21 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
  const patches=[],quantities=[],used=new Set(),variantBefore=[],additions=[],sourceSkus=new Set(),combos=new Set();
  const images=[];if(fields.fillImages&&dest.status==='DRAFT'&&dest.media?.nodes?.length===0){for(const i of list(source.images)){try{const url=publicHttps(i.src);if(url.origin===new URL(origin).origin&&!url.search&&!url.hash&&/\.(?:jpe?g|png|webp|gif)$/i.test(url.pathname)&&!images.some(x=>x.originalSource===url.href))images.push({originalSource:url.href,mediaContentType:'IMAGE',alt:text(i.alt).slice(0,255)})}catch{}}if(images.length>250)throw Error('Too many source images.');}
  for(const v of raw){
-  if(v.downloadable||source.type==='variable'&&v.status&&v.status!=='publish')throw Error('Disabled or downloadable variant.');
+  if(v.downloadable||source.type==='variable'&&v.status&&v.status!=='publish')throw Error(translate('e_mapp_34'));
   if(location){
    if(source.type==='variable'&&(v.manage_stock==='parent'||source.manage_stock===true&&v.manage_stock!==true))throw Error(translate('shared_parent_stock'));
-   if(v.manage_stock===true&&!Number.isSafeInteger(v.stock_quantity))throw Error('Source stock is unknown.');
+   if(v.manage_stock===true&&!Number.isSafeInteger(v.stock_quantity))throw Error(translate('e_mapp_35'));
   }
   const sku=text(v.sku);if(sku&&sourceSkus.has(sku))throw Error('Duplicate source SKU.');if(sku)sourceSkus.add(sku);
   const matches=sku?dest.variants.nodes.filter(x=>x.sku===sku):source.type==='simple'&&dest.variants.nodes.length===1&&!dest.variants.nodes[0].sku?dest.variants.nodes:[];
   if(!matches.length&&fields.addVariants&&source.type==='variable'&&dest.status==='DRAFT'&&sku){
    const attrs=list(source.attributes).filter(a=>a.variation===true),opts=dest.options||[];
-   if(attrs.length!==opts.length||attrs.some(a=>!opts.some(o=>o.name===a.name)))throw Error('Option names must match.');
+   if(attrs.length!==opts.length||attrs.some(a=>!opts.some(o=>o.name===a.name)))throw Error(translate('e_mapp_36'));
    const optionValues=opts.map(o=>{const a=attrs.find(a=>a.name===o.name),values=list(v.attributes).filter(b=>a.id?b.id===a.id:b.name===a.name);if(values.length!==1||!text(values[0].option))throw Error('Wildcard variant.');return {optionId:o.id,name:text(values[0].option)}});
    const tuple=JSON.stringify(optionValues.map(o=>o.name));
-   if(combos.has(tuple)||dest.variants.nodes.some(d=>JSON.stringify(opts.map(o=>d.selectedOptions?.find(x=>x.name===o.name)?.value))===tuple))throw Error('Duplicate option combination.');
+   if(combos.has(tuple)||dest.variants.nodes.some(d=>JSON.stringify(opts.map(o=>d.selectedOptions?.find(x=>x.name===o.name)?.value))===tuple))throw Error(translate('e_mapp_37'));
    combos.add(tuple);
-   const price=money(v.price),regular=money(v.regular_price);if(price===null||regular===null)throw Error('Variant price unavailable.');
+   const price=money(v.price),regular=money(v.regular_price);if(price===null||regular===null)throw Error(translate('e_mapp_38'));
    const inventoryItem={sku,tracked:true,requiresShipping:v.virtual!==true},addition={optionValues,price,inventoryItem,inventoryPolicy:'DENY',published:false};
    if(Number(regular)>Number(price))addition.compareAtPrice=regular;
    if(v.global_unique_id)addition.barcode=v.global_unique_id;
@@ -68,7 +68,7 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
   const patch={id:d.id};
   const prev={id:d.id,sku:d.sku};
   if(fields.prices){
-   const price=money(v.price),regular=money(v.regular_price);if(price===null||regular===null)throw Error('Source price unavailable.');
+   const price=money(v.price),regular=money(v.regular_price);if(price===null||regular===null)throw Error(translate('e_mapp_39'));
    const compare=Number(regular)>Number(price)?regular:null;
    if(!sameMoney(price,d.price)){patch.price=price;prev.price=d.price}
    if(!sameMoney(compare,d.compareAtPrice)){patch.compareAtPrice=compare;prev.compareAtPrice=d.compareAtPrice??null}
@@ -83,7 +83,7 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
    }
   }
  }
- if(used.size!==dest.variants.nodes.length||dest.variants.nodes.length+additions.length>250)throw Error('Variant mismatch or limit.');
+ if(used.size!==dest.variants.nodes.length||dest.variants.nodes.length+additions.length>250)throw Error(translate('e_mapp_40'));
  return {id:dest.id,origin,sourceId:source.id,handle:dest.handle,updatedAt:dest.updatedAt,scalar,before,patches,variantBefore,quantities,additions,images,variantIds:dest.variants.nodes.map(v=>v.id),changeCount:Object.keys(scalar).length+patches.length+quantities.length+additions.length+images.length};
 }
 export async function mappedProductAction(payload,query){
@@ -95,37 +95,37 @@ export async function mappedProductAction(payload,query){
   if(!a||v.sku!==a.sku||'price' in v&&!sameMoney(v.price,a.price)||'compareAtPrice' in v&&!sameMoney(v.compareAtPrice,a.compareAtPrice??null)||'cost' in v&&!sameMoney(v.cost,a.inventoryItem?.unitCost?.amount??null))throw Error(translate('variant_changed_since'));
  }
  for(const q of payload.quantities)if(await inventoryQuantity(query,q.inventoryItemId,q.locationId)!==q.changeFromQuantity)throw Error(translate('destination_stock_changed'));
- if(payload.images?.length&&(p.status!=='DRAFT'||p.media?.nodes?.length!==0))throw Error('Gallery changed since preview.');
- if(payload.additions?.length&&p.status!=='DRAFT')throw Error('Variant creation requires a draft.');
+ if(payload.images?.length&&(p.status!=='DRAFT'||p.media?.nodes?.length!==0))throw Error(translate('e_mapp_41'));
+ if(payload.additions?.length&&p.status!=='DRAFT')throw Error(translate('e_mapp_42'));
  if(!payload.changeCount)return null;
  return async()=>{
   if(Object.keys(payload.scalar).length){
    const {productUpdate:r}=await query('mutation CutoverScalars($product:ProductUpdateInput!){productUpdate(product:$product){product{id} userErrors{field}}}',{product:{id:payload.id,...payload.scalar}});
-   if(r?.userErrors?.length||r?.product?.id!==payload.id)throw Error('Product update not verified.');
+   if(r?.userErrors?.length||r?.product?.id!==payload.id)throw Error(translate('e_mapp_43'));
   }
   if(payload.patches.length){
    const {productVariantsBulkUpdate:r}=await query('mutation CutoverPrices($id:ID!,$variants:[ProductVariantsBulkInput!]!){productVariantsBulkUpdate(productId:$id,variants:$variants,allowPartialUpdates:false){productVariants{id} userErrors{field}}}',{id:payload.id,variants:payload.patches});
-   if(r?.userErrors?.length||r?.productVariants?.length!==payload.patches.length)throw Error('Variant update not verified.');
+   if(r?.userErrors?.length||r?.productVariants?.length!==payload.patches.length)throw Error(translate('e_mapp_44'));
   }
-  if(payload.images?.length){const {productUpdate:r}=await query('mutation FillMappedGallery($product:ProductUpdateInput!,$media:[CreateMediaInput!]!){productUpdate(product:$product,media:$media){product{id} userErrors{field}}}',{product:{id:payload.id},media:payload.images});if(r?.userErrors?.length||r?.product?.id!==payload.id)throw Error('Review media submission.');}
+  if(payload.images?.length){const {productUpdate:r}=await query('mutation FillMappedGallery($product:ProductUpdateInput!,$media:[CreateMediaInput!]!){productUpdate(product:$product,media:$media){product{id} userErrors{field}}}',{product:{id:payload.id},media:payload.images});if(r?.userErrors?.length||r?.product?.id!==payload.id)throw Error(translate('e_mapp_45'));}
   if(payload.additions?.length){
    const {productVariantsBulkCreate:r}=await query('mutation AddMappedVariants($id:ID!,$variants:[ProductVariantsBulkInput!]!){productVariantsBulkCreate(productId:$id,variants:$variants){productVariants{id sku} userErrors{field}}}',{id:payload.id,variants:payload.additions});
-   if(r?.userErrors?.length||r?.productVariants?.length!==payload.additions.length||payload.additions.some(v=>!r.productVariants.some(a=>a.sku===v.inventoryItem.sku)))throw Error('Review variant creation.');
+   if(r?.userErrors?.length||r?.productVariants?.length!==payload.additions.length||payload.additions.some(v=>!r.productVariants.some(a=>a.sku===v.inventoryItem.sku)))throw Error(translate('e_mapp_46'));
   }
   if(payload.quantities.length){
    const {inventorySetQuantities:r}=await query('mutation CutoverInventory($input:InventorySetQuantitiesInput!,$key:String!){inventorySetQuantities(input:$input) @idempotent(key:$key){inventoryAdjustmentGroup{changes{name quantityAfterChange}} userErrors{code field}}}',{input:{name:'available',reason:'correction',quantities:payload.quantities},key:idempotency()});
-   if(r?.userErrors?.length||!r?.inventoryAdjustmentGroup)throw Error('Inventory update not verified.');
+   if(r?.userErrors?.length||!r?.inventoryAdjustmentGroup)throw Error(translate('e_mapp_47'));
   }
   const {product:actual}=await query(PRODUCT,{id:payload.id});verifyIdentity(actual,payload.origin,payload.sourceId);
   for(const [k,v] of Object.entries(payload.scalar)){
-   if(!same(scalarValue(actual,k,v),v))throw Error('Product scalar reconciliation failed.');
+   if(!same(scalarValue(actual,k,v),v))throw Error(translate('e_mapp_48'));
   }
   for(const v of payload.patches){
-   const a=actual.variants.nodes.find(x=>x.id===v.id);if(!a||'price' in v&&!sameMoney(v.price,a.price)||'compareAtPrice' in v&&!sameMoney(v.compareAtPrice,a.compareAtPrice)||v.inventoryItem&&!sameMoney(v.inventoryItem.cost,a.inventoryItem?.unitCost?.amount))throw Error('Variant reconciliation failed.');
+   const a=actual.variants.nodes.find(x=>x.id===v.id);if(!a||'price' in v&&!sameMoney(v.price,a.price)||'compareAtPrice' in v&&!sameMoney(v.compareAtPrice,a.compareAtPrice)||v.inventoryItem&&!sameMoney(v.inventoryItem.cost,a.inventoryItem?.unitCost?.amount))throw Error(translate('e_mapp_49'));
   }
   if(payload.images?.length&&!actual.media?.nodes?.length)throw Error('Review gallery.');
   if(payload.additions?.some(v=>actual.variants.nodes.filter(a=>a.sku===v.inventoryItem.sku&&sameMoney(a.price,v.price)).length!==1))throw Error('Review new variants.');
-  for(const q of payload.quantities)if(await inventoryQuantity(query,q.inventoryItemId,q.locationId)!==q.quantity)throw Error('Inventory reconciliation failed.');
+  for(const q of payload.quantities)if(await inventoryQuantity(query,q.inventoryItemId,q.locationId)!==q.quantity)throw Error(translate('e_mapp_50'));
   return actual;
  };
 }
@@ -133,7 +133,7 @@ const CUSTOMER='query MergeCustomer($id:ID!){customer(id:$id){id updatedAt first
 const addressKey=a=>JSON.stringify(['firstName','lastName','company','address1','address2','city','provinceCode','countryCode','zip','phone'].map(k=>text(k==='countryCode'?a.countryCode||a.countryCodeV2:a[k]).replace(/\s+/g,' ').toLowerCase()));
 function missingAddresses(p,c){
  if(!p?.length)return [];
- if(!c.addressesV2||c.addressesV2.pageInfo.hasNextPage)throw Error('Incomplete address lookup.');
+ if(!c.addressesV2||c.addressesV2.pageInfo.hasNextPage)throw Error(translate('e_mapp_51'));
  const known=new Set(c.addressesV2.nodes.map(addressKey));
  return p.filter(a=>{const k=addressKey(a);if(known.has(k))return false;known.add(k);return true});
 }
@@ -156,7 +156,7 @@ export async function customerMergeAction(p,query){
  return async()=>{
   if(Object.keys(p.patch).length){
    const {customerUpdate:r}=await query('mutation MergeCustomerUpdate($input:CustomerInput!){customerUpdate(input:$input){customer{id firstName lastName defaultPhoneNumber{phoneNumber}} userErrors{field}}}',{input:{id:p.id,...p.patch}});
-   if(r?.userErrors?.length||r?.customer?.id!==p.id||Object.entries(p.patch).some(([k,v])=>(k==='phone'?r.customer.defaultPhoneNumber?.phoneNumber:r.customer[k])!==v))throw Error('Customer update not verified.');
+   if(r?.userErrors?.length||r?.customer?.id!==p.id||Object.entries(p.patch).some(([k,v])=>(k==='phone'?r.customer.defaultPhoneNumber?.phoneNumber:r.customer[k])!==v))throw Error(translate('e_mapp_52'));
   }
   for(const address of addresses){
    const {customerAddressCreate:r}=await query('mutation MergeCustomerAddress($id:ID!,$address:MailingAddressInput!){customerAddressCreate(customerId:$id,address:$address,setAsDefault:false){address{id} userErrors{field}}}',{id:p.id,address});
