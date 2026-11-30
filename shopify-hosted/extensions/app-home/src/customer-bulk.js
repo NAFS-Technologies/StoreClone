@@ -50,6 +50,8 @@ async function customerIndex(query,stop){
 function csvLine(input,address={}){
   const {firstName,lastName,email,phone,tags}=input;
   const {company,address1,address2,city,provinceCode,countryCode,zip,phone:addressPhone}=address;
+  // Shopify's native customer importer rejects profiles with either name missing.
+  if(!firstName||!lastName||[firstName,lastName].some(name=>/https?:\/\/|www\./i.test(name)))return null;
   const fields=[firstName,lastName,email,phone,'no','no',company,address1,address2,city,provinceCode,countryCode,zip,addressPhone,tags.join(',')];
   // This is an import file. Preserve valid E.164 values and hold formula-like text without rewriting it.
   if(fields.some((v,i)=>/^[\s\uFEFF]*[=+\-@]/u.test(v||'')&&!([3,13].includes(i)&&/^\+[1-9]\d{6,14}$/.test(v))))return null;
