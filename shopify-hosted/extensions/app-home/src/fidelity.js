@@ -1,3 +1,4 @@
+import {translate} from './i18n.js';
 import {descriptionHtml,publicHttps} from './catalog.js';
 import {cents,refundExport} from './history-normalize.js';
 const list=x=>Array.isArray(x)?x:[];
@@ -48,12 +49,12 @@ export function orderArchive(o,reason){
  if(!/^[A-Z]{3}$/.test(o.currency))throw Error('Order currency unavailable');
  const refund=list(o.refunds).length?refundExport(o).refund_total:'0.00';
  const lines=list(o.line_items).map(l=>({product_id:l.product_id,variation_id:l.variation_id,sku:text(l.sku),quantity:l.quantity,total:l.total,tax:l.total_tax}));
- const details=JSON.stringify(lines);if(details.length>100000)throw Error('Order detail exceeds archive cell limit');
+ const details=JSON.stringify(lines);if(details.length>100000)throw Error(translate('order_detail_exceeds'));
  return {source_order_id:o.id,order_number:String(o.number||o.id),source_status:text(o.status),currency:o.currency,created_utc:text(o.date_created_gmt),modified_utc:text(o.date_modified_gmt),paid_utc:text(o.date_paid_gmt),completed_utc:text(o.date_completed_gmt),order_total:(total/100).toFixed(2),tax_total:(tax/100).toFixed(2),shipping_total:(shipping/100).toFixed(2),discount_total:(discount/100).toFixed(2),refund_total:refund,payment_method:text(o.payment_method),line_items:details,reconciliation_reason:reason};
 }
 export function cutoverWindow(after,before){
  if(!after&&!before)return {};
- if(typeof after!=='string'||typeof before!=='string'||!after.endsWith('Z')||!before.endsWith('Z'))throw Error('Enter both UTC cutover timestamps (ISO 8601 ending Z).');
+ if(typeof after!=='string'||typeof before!=='string'||!after.endsWith('Z')||!before.endsWith('Z'))throw Error(translate('enter_both_utc'));
  const a=new Date(after),b=new Date(before);
  if(!Number.isFinite(a.getTime())||!Number.isFinite(b.getTime())||a>=b||b.getTime()>Date.now()+60000)throw Error('Invalid cutover window.');
  return {modified_after:a.toISOString(),modified_before:b.toISOString(),dates_are_gmt:true};
@@ -62,11 +63,11 @@ export function assertWindow(rows,params){
  if(!params.modified_after)return;
  for(const r of rows){
   const s=r.date_modified_gmt,d=new Date(typeof s==='string'&& !s.endsWith('Z')?s+'Z':s);
-  if(!Number.isFinite(d.getTime())||d<new Date(params.modified_after)||d>new Date(params.modified_before))throw Error('WooCommerce did not honor the UTC modified-date filter; no writes allowed.');
+  if(!Number.isFinite(d.getTime())||d<new Date(params.modified_after)||d>new Date(params.modified_before))throw Error(translate('woocommerce_did_not'));
  }
 }
 export function categoryMenu(categories,collectionMappings,origin){
- if(categories.length>250)throw Error('Category menu exceeds 250 source terms; split it manually.');
+ if(categories.length>250)throw Error(translate('category_menu_exceeds'));
  const ids=new Map(categories.map(c=>[c.id,c])),children=new Map(),issues=[];
  if(ids.size!==categories.length)throw Error('Duplicate category IDs.');
  for(const c of categories){
@@ -91,8 +92,8 @@ export function categoryMenu(categories,collectionMappings,origin){
  return {items,issues};
 }
 export function publicMedia(r,origin){
- if(r.media_type!=='image'||!['image/jpeg','image/png','image/webp','image/gif'].includes(r.mime_type))throw Error('Only supported public raster images are eligible.');
+ if(r.media_type!=='image'||!['image/jpeg','image/png','image/webp','image/gif'].includes(r.mime_type))throw Error(translate('only_supported_public'));
  const url=publicHttps(r.source_url);
- if(url.origin!==new URL(origin).origin||url.search||url.hash||!/\.(?:jpe?g|png|webp|gif)$/i.test(url.pathname))throw Error('Media must be a direct public image on the source store.');
+ if(url.origin!==new URL(origin).origin||url.search||url.hash||!/\.(?:jpe?g|png|webp|gif)$/i.test(url.pathname))throw Error(translate('media_must_be'));
  return {originalSource:url.href,alt:text(r.alt_text,255),contentType:'IMAGE'};
 }

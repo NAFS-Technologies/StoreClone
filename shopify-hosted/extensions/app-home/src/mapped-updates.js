@@ -1,3 +1,4 @@
+import {translate} from './i18n.js';
 import {publicHttps,descriptionHtml} from './catalog.js';
 import {sourceSeo,metadata} from './fidelity.js';
 import {wooPages} from './woo.js';
@@ -6,6 +7,7 @@ const text=x=>typeof x==='string'?x.trim():'';
 const money=x=>typeof x==='string'&&/^\d+(\.\d{1,4})?$/.test(x)&&Number.isFinite(Number(x))&&Number(x)<=999999999?Number(x).toFixed(2):null;
 const sameMoney=(a,b)=>a==null||b==null?a===b:Number(a)===Number(b);
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const scalarValue=(p,k,value)=>k==='seo'?Object.fromEntries(Object.keys(value).map(key=>[key,p.seo?.[key]??''])):p[k];
 const idempotency=()=>crypto.randomUUID();
 export function scalarPatch(p){
  const seo=sourceSeo(p);
@@ -15,32 +17,36 @@ const PRODUCT='query CutoverProduct($id:ID!){product(id:$id){id handle status up
 const LEVEL='query CutoverStock($id:ID!,$location:ID!){inventoryItem(id:$id){id tracked inventoryLevel(locationId:$location){quantities(names:["available"]){name quantity}}}}';
 function verifyIdentity(p,origin,sourceId){
  let marker;try{marker=JSON.parse(p?.metafield?.value)}catch{}
- if(!p?.id||!same(marker,[origin,'woo:'+sourceId]))throw Error('Destination product is not explicitly mapped to this source.');
+ if(!p?.id||!same(marker,[origin,'woo:'+sourceId]))throw Error(translate('destination_product_is'));
 }
 async function inventoryQuantity(query,id,location){
  const {inventoryItem:item}=await query(LEVEL,{id,location});
  const q=item?.inventoryLevel?.quantities?.find(x=>x.name==='available')?.quantity;
- if(!item?.tracked||!Number.isSafeInteger(q))throw Error('Destination stock is not tracked at the chosen location.');
+ if(!item?.tracked||!Number.isSafeInteger(q))throw Error(translate('destination_stock_is'));
  return q;
 }
 export async function previewMappedProduct(source,origin,mapping,read,query,{location='',fields={title:true,descriptionHtml:true,vendor:true,productType:true,seo:true,prices:true,cost:true}}={}){
  if(!['simple','variable'].includes(source.type)||source.downloadable||!text(source.name))throw Error('Unsupported source product type.');
- if(!mapping?.id)throw Error('No explicit product mapping. Import missing products using the catalog migration.');
+ if(!mapping?.id)throw Error(translate('no_explicit_product'));
  const {product:dest}=await query(PRODUCT,{id:mapping.id});
  verifyIdentity(dest,origin,source.id);
- if(dest.variants.pageInfo.hasNextPage)throw Error('Destination has more than 250 variants.');
+ if(dest.variants.pageInfo.hasNextPage)throw Error(translate('destination_has_more'));
  const raw=source.type==='variable'?await wooPages(read,'products/'+source.id+'/variations',{cap:250}):[source];
- if(!raw.length||!fields.addVariants&&raw.length!==dest.variants.nodes.length||source.type==='variable'&&Array.isArray(source.variations)&&(source.variations.length!==raw.length||source.variations.some(id=>!raw.some(v=>v.id===id))))throw Error('Variant structure mismatch. Review mapping.');
+ if(!raw.length||!fields.addVariants&&raw.length!==dest.variants.nodes.length||source.type==='variable'&&Array.isArray(source.variations)&&(source.variations.length!==raw.length||source.variations.some(id=>!raw.some(v=>v.id===id))))throw Error(translate('variant_structure_mismatch'));
  const scalar={},desired=scalarPatch(source),before={};
  for(const k of ['title','descriptionHtml','vendor','productType','seo']){
   if(!fields[k]||desired[k]===undefined)continue;
-  const next=desired[k];const old=k==='seo'?Object.fromEntries(Object.keys(next).map(key=>[key,dest.seo?.[key]??''])):dest[k];
+  const next=desired[k],old=scalarValue(dest,k,next);
   if(!same(old,next)){scalar[k]=next;before[k]=old}
  }
  const patches=[],quantities=[],used=new Set(),variantBefore=[],additions=[],sourceSkus=new Set(),combos=new Set();
  const images=[];if(fields.fillImages&&dest.status==='DRAFT'&&dest.media?.nodes?.length===0){for(const i of list(source.images)){try{const url=publicHttps(i.src);if(url.origin===new URL(origin).origin&&!url.search&&!url.hash&&/\.(?:jpe?g|png|webp|gif)$/i.test(url.pathname)&&!images.some(x=>x.originalSource===url.href))images.push({originalSource:url.href,mediaContentType:'IMAGE',alt:text(i.alt).slice(0,255)})}catch{}}if(images.length>250)throw Error('Too many source images.');}
  for(const v of raw){
   if(v.downloadable||source.type==='variable'&&v.status&&v.status!=='publish')throw Error('Disabled or downloadable variant.');
+  if(location){
+   if(source.type==='variable'&&(v.manage_stock==='parent'||source.manage_stock===true&&v.manage_stock!==true))throw Error(translate('shared_parent_stock'));
+   if(v.manage_stock===true&&!Number.isSafeInteger(v.stock_quantity))throw Error('Source stock is unknown.');
+  }
   const sku=text(v.sku);if(sku&&sourceSkus.has(sku))throw Error('Duplicate source SKU.');if(sku)sourceSkus.add(sku);
   const matches=sku?dest.variants.nodes.filter(x=>x.sku===sku):source.type==='simple'&&dest.variants.nodes.length===1&&!dest.variants.nodes[0].sku?dest.variants.nodes:[];
   if(!matches.length&&fields.addVariants&&source.type==='variable'&&dest.status==='DRAFT'&&sku){
@@ -57,7 +63,7 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
    if(location&&v.manage_stock===true&&Number.isSafeInteger(v.stock_quantity))addition.inventoryQuantities=[{locationId:location,availableQuantity:v.stock_quantity}];
    additions.push(addition);continue;
   }
-  if(matches.length!==1||used.has(matches[0].id))throw Error('SKU mapping is ambiguous; no variant changes are allowed.');
+  if(matches.length!==1||used.has(matches[0].id))throw Error(translate('sku_mapping_is'));
   const d=matches[0];used.add(d.id);
   const patch={id:d.id};
   const prev={id:d.id,sku:d.sku};
@@ -69,11 +75,9 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
   }
   const m=metadata(v),cost=money(m.get('_wc_cog_cost')||m.get('_alg_wc_cog_cost'));
   if(fields.cost&&cost!==null&&!sameMoney(cost,d.inventoryItem?.unitCost?.amount)){patch.inventoryItem={cost};prev.cost=d.inventoryItem?.unitCost?.amount??null}
-  if(Object.keys(patch).length>1){patches.push(patch);variantBefore.push(prev)}
+  variantBefore.push(prev);if(Object.keys(patch).length>1)patches.push(patch);
   if(location){
-   if(source.type==='variable'&&(v.manage_stock==='parent'||source.manage_stock===true&&v.manage_stock!==true))throw Error('Shared parent stock needs manual allocation.');
    if(v.manage_stock===true){
-    if(!Number.isSafeInteger(v.stock_quantity))throw Error('Source stock is unknown.');
     const old=await inventoryQuantity(query,d.inventoryItem.id,location);
     if(old!==v.stock_quantity)quantities.push({inventoryItemId:d.inventoryItem.id,locationId:location,quantity:v.stock_quantity,changeFromQuantity:old});
    }
@@ -84,8 +88,13 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
 }
 export async function mappedProductAction(payload,query){
  const {product:p}=await query(PRODUCT,{id:payload.id});verifyIdentity(p,payload.origin,payload.sourceId);
- if(p.updatedAt!==payload.updatedAt||p.handle!==payload.handle||p.variants.pageInfo.hasNextPage||!same(p.variants.nodes.map(v=>v.id),payload.variantIds))throw Error('Destination changed since preview. Rescan.');
- for(const q of payload.quantities)if(await inventoryQuantity(query,q.inventoryItemId,q.locationId)!==q.changeFromQuantity)throw Error('Destination stock changed since preview. Rescan.');
+ if(p.updatedAt!==payload.updatedAt||p.handle!==payload.handle||p.variants.pageInfo.hasNextPage||!same(p.variants.nodes.map(v=>v.id),payload.variantIds))throw Error(translate('destination_changed_since'));
+ for(const [k,v] of Object.entries(payload.before))if(!same(v,scalarValue(p,k,v)))throw Error(translate('product_changed_since'));
+ for(const v of payload.variantBefore){
+  const a=p.variants.nodes.find(a=>a.id===v.id);
+  if(!a||v.sku!==a.sku||'price' in v&&!sameMoney(v.price,a.price)||'compareAtPrice' in v&&!sameMoney(v.compareAtPrice,a.compareAtPrice??null)||'cost' in v&&!sameMoney(v.cost,a.inventoryItem?.unitCost?.amount??null))throw Error(translate('variant_changed_since'));
+ }
+ for(const q of payload.quantities)if(await inventoryQuantity(query,q.inventoryItemId,q.locationId)!==q.changeFromQuantity)throw Error(translate('destination_stock_changed'));
  if(payload.images?.length&&(p.status!=='DRAFT'||p.media?.nodes?.length!==0))throw Error('Gallery changed since preview.');
  if(payload.additions?.length&&p.status!=='DRAFT')throw Error('Variant creation requires a draft.');
  if(!payload.changeCount)return null;
@@ -109,7 +118,7 @@ export async function mappedProductAction(payload,query){
   }
   const {product:actual}=await query(PRODUCT,{id:payload.id});verifyIdentity(actual,payload.origin,payload.sourceId);
   for(const [k,v] of Object.entries(payload.scalar)){
-   const observed=k==='seo'?Object.fromEntries(Object.keys(v).map(key=>[key,actual.seo?.[key]??''])):actual[k];if(!same(observed,v))throw Error('Product scalar reconciliation failed.');
+   if(!same(scalarValue(actual,k,v),v))throw Error('Product scalar reconciliation failed.');
   }
   for(const v of payload.patches){
    const a=actual.variants.nodes.find(x=>x.id===v.id);if(!a||'price' in v&&!sameMoney(v.price,a.price)||'compareAtPrice' in v&&!sameMoney(v.compareAtPrice,a.compareAtPrice)||v.inventoryItem&&!sameMoney(v.inventoryItem.cost,a.inventoryItem?.unitCost?.amount))throw Error('Variant reconciliation failed.');
@@ -131,7 +140,7 @@ function missingAddresses(p,c){
 export async function previewCustomerMerge(p,id,query){
  if(!id)return null;
  const {customer:c}=await query(CUSTOMER,{id});
- if(!c||c.defaultEmailAddress?.emailAddress?.toLowerCase()!==p.input.email)throw Error('Exact customer email could not be verified.');
+ if(!c||c.defaultEmailAddress?.emailAddress?.toLowerCase()!==p.input.email)throw Error(translate('exact_customer_email'));
  const patch={};
  for(const k of ['firstName','lastName'])if(!c[k]&&p.input[k])patch[k]=p.input[k];
  if(!c.defaultPhoneNumber?.phoneNumber&&p.input.phone)patch.phone=p.input.phone;
@@ -141,8 +150,8 @@ export async function previewCustomerMerge(p,id,query){
 export async function customerMergeAction(p,query){
  if(!p||!Object.keys(p.patch).length&&!p.addresses?.length&&!p.tags?.length)return null;
  const {customer:c}=await query(CUSTOMER,{id:p.id});
- if(!c||c.updatedAt!==p.updatedAt||c.defaultEmailAddress?.emailAddress?.toLowerCase()!==p.mail)throw Error('Customer changed after preview. Rescan.');
- for(const k of Object.keys(p.patch))if(k==='phone'?c.defaultPhoneNumber?.phoneNumber:c[k])throw Error('Destination customer field is no longer empty.');
+ if(!c||c.updatedAt!==p.updatedAt||c.defaultEmailAddress?.emailAddress?.toLowerCase()!==p.mail)throw Error(translate('customer_changed_after'));
+ for(const k of Object.keys(p.patch))if(k==='phone'?c.defaultPhoneNumber?.phoneNumber:c[k])throw Error(translate('destination_customer_field'));
  const addresses=missingAddresses(p.addresses,c);
  return async()=>{
   if(Object.keys(p.patch).length){

@@ -1,3 +1,4 @@
+import {translate} from './i18n.js';
 const PAGE_SIZE = 250;
 const MAX_PAGES = 200;
 const handlePattern = /^[a-z0-9][a-z0-9_-]{0,254}$/i;
@@ -6,11 +7,11 @@ const sourceHandlePattern = /^(?!\.{1,2}$)[^/\\?#%\s\p{Cc}\p{Cs}]{1,255}$/u;
 function destinationHandle(record, kind, reserved) {
   if (handlePattern.test(record.handle)) return record.handle;
   const id = String(record.id ?? '');
-  if (!/^\d{1,20}$/.test(id)) throw new Error('The source record needs a Shopify ID to generate a destination handle.');
+  if (!/^\d{1,20}$/.test(id)) throw new Error(translate('the_source_record'));
   const base = record.handle.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
     .replace(/[^a-z0-9]+/g, '-').slice(0, 220).replace(/^-+|-+$/g, '');
   const handle = `${base || kind}-storeclone-${id}`;
-  if (reserved.has(handle)) throw new Error('The generated handle is already used by another source record.');
+  if (reserved.has(handle)) throw new Error(translate('the_generated_handle'));
   reserved.add(handle);
   return handle;
 }
@@ -57,7 +58,7 @@ function storefrontRequests(fetchPage) {
       const retryAfter = response?.headers?.get('retry-after');
       const requestedDelay = /^\d+$/.test(retryAfter ?? '') ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
       if (requestedDelay > 60000) {
-        rateLimitError = new Error('The source is rate limiting catalog requests. Try again later or preview a single collection.');
+        rateLimitError = new Error(translate('the_source_is'));
         throw rateLimitError;
       }
       spacing = Math.min(Math.max(spacing, 275 * 2 ** attempt), 1000);
@@ -69,6 +70,7 @@ function storefrontRequests(fetchPage) {
 
 async function publicPages(origin, path, key, fetchPage) {
   const records = new Map();
+  const ids = new Set();
   for (let page = 1; page <= MAX_PAGES; page++) {
     const url = new URL(path, origin);
     url.searchParams.set('limit', String(PAGE_SIZE));
@@ -76,18 +78,18 @@ async function publicPages(origin, path, key, fetchPage) {
     const response = await fetchPage(url.href);
     if (!response.ok) throw new Error(`Source ${url.pathname} returned HTTP ${response.status}.`);
     const rows = (await response.json())[key];
-    if (!Array.isArray(rows)) throw new Error(`The source did not return a public ${key} list.`);
-    const size = records.size;
+    if (!Array.isArray(rows) || rows.length > PAGE_SIZE) throw new Error(`The source did not return a public ${key} list.`);
     for (const row of rows) {
       if (typeof row?.handle !== 'string' || !sourceHandlePattern.test(row.handle) || typeof row.title !== 'string' || !row.title.trim()) {
         throw new Error(`The source returned an invalid ${key} record.`);
       }
+      if (records.has(row.handle) || row.id != null && ids.has(String(row.id))) throw new Error(translate('source_pagination_repeated'));
+      if (row.id != null) ids.add(String(row.id));
       records.set(row.handle, row);
     }
-    if (rows.length > 0 && records.size === size) throw new Error(`Source pagination repeated for ${url.pathname}.`);
     if (rows.length < PAGE_SIZE) return [...records.values()];
   }
-  throw new Error('Source scan exceeded 50,000 records. Preview one collection at a time.');
+  throw new Error(translate('source_scan_exceeded'));
 }
 
 export function selectProducts(products, percentage) {
@@ -153,7 +155,7 @@ export function toProduct(product, origin, handle = product.handle) {
     if (image.id != null) images.set(String(image.id), files.get(url));
   }
   if (options.length > 3 || variants.length > PAGE_SIZE || files.size > PAGE_SIZE) {
-    throw new Error('Exceeds the per-product option, variant or image limit.');
+    throw new Error(translate('exceeds_the_per'));
   }
 
   const input = {
@@ -173,7 +175,7 @@ export function toProduct(product, origin, handle = product.handle) {
       const price = String(variant.price ?? '');
       const compareAtPrice = String(variant.compare_at_price ?? '');
       if (!/^\d+(\.\d{1,4})?$/.test(price) || (compareAtPrice && !/^\d+(\.\d{1,4})?$/.test(compareAtPrice))) {
-        throw new Error('A variant has an invalid source price.');
+        throw new Error(translate('a_variant_has'));
       }
       const optionValues = options.map(option => {
         const name = variant[`option${option.position}`] ?? (options.length === 1 && option.name === 'Title' ? 'Default Title' : '');
@@ -197,13 +199,13 @@ export function toProduct(product, origin, handle = product.handle) {
 
 export async function prepareImport(source, percentage, destination, fetchPage = fetch) {
   if (!Number.isInteger(percentage) || percentage < 1 || percentage > 100) {
-    throw new Error('Enter a whole percentage from 1 to 100.');
+    throw new Error(translate('enter_a_whole'));
   }
   const url = publicHttps(source.trim());
   const collectionMatch = /^\/collections\/([^/]+)\/?$/i.exec(url.pathname);
   const collectionHandle = collectionMatch && decodeURIComponent(collectionMatch[1]);
   if (url.pathname !== '/' && (!collectionHandle || !sourceHandlePattern.test(collectionHandle))) {
-    throw new Error('Enter a Shopify storefront homepage or collection URL.');
+    throw new Error(translate('enter_a_shopify'));
   }
   const {origin} = url;
   const warnings = [];
@@ -218,7 +220,7 @@ export async function prepareImport(source, percentage, destination, fetchPage =
     destination(),
   ]);
   const sourceOrigin = new Set([target.primaryUrl, `https://${target.domain}`].filter(Boolean).map(value => new URL(value).origin));
-  if (sourceOrigin.has(origin)) throw new Error('Choose a source different from the destination store.');
+  if (sourceOrigin.has(origin)) throw new Error(translate('choose_a_source'));
 
   const selected = new Map();
   const productHandles = new Set(allProducts.map(product => product.handle));
@@ -227,7 +229,7 @@ export async function prepareImport(source, percentage, destination, fetchPage =
     try {
       if (!target.products.has(row.handle)) row.handle = destinationHandle(product, 'product', productHandles);
       const identity=JSON.stringify([origin,row.sourceId]),mapped=target.productMappings?.get(identity);
-      if(target.productMappings?.has(identity)&&!mapped)throw Error('Multiple destination products share this migration identity');
+      if(target.productMappings?.has(identity)&&!mapped)throw Error(translate('multiple_destination_products'));
       const existingId = mapped?.id||target.products.get(row.handle);
       if (existingId) {
         selected.set(product.handle, row.handle);
@@ -253,13 +255,13 @@ export async function prepareImport(source, percentage, destination, fetchPage =
       try {
         if (!target.collections.has(row.handle)) row.handle = destinationHandle(collection, 'collection', collectionHandles);
         const identity=JSON.stringify([origin,row.sourceId]),mapped=target.collectionMappings?.get(identity);
-        if(target.collectionMappings?.has(identity)&&!mapped)throw Error('Multiple destination collections share this migration identity');
+        if(target.collectionMappings?.has(identity)&&!mapped)throw Error(translate('multiple_destination_collections'));
         const existingId = mapped?.id||target.collections.get(row.handle);
         if (existingId) return {...row, existingId,...(mapped?{destinationHandle:mapped.handle}:{})};
         const members = collectionPath ? allProducts : await publicPages(origin, `/collections/${encodeURIComponent(collection.handle)}/products.json`, 'products', request);
         const handles = members.map(product => selected.get(product.handle)).filter(Boolean);
         if (percentage < 100 && !handles.length) return null;
-        if (handles.length > PAGE_SIZE * 10) return {...row, issue: 'More than 2,500 selected members. Preview a smaller sample.'};
+        if (handles.length > PAGE_SIZE * 10) return {...row, issue: translate('more_than_2')};
         const src = imageUrl(collection.image, origin);
         return {...row, handles, input: {
           handle:row.handle,title:row.title,

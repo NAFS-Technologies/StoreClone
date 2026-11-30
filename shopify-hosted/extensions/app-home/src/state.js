@@ -1,3 +1,4 @@
+import {translate} from './i18n.js';
 // App-installation-owned data. Never persist REST credentials, customer records,
 // source bodies, descriptions, price payloads or authorization/consent flags.
 const NS='storeclone',KEY='workspace_v1',MAX_BYTES=110000;
@@ -11,40 +12,40 @@ const size=v=>new TextEncoder().encode(JSON.stringify(v)).byteLength;
 const secretPattern=/(?:ck_|cs_)[a-f0-9]{40}/i;
 export function safeSettings(value={}){
  const url=new URL(value.source);
- if(url.protocol!=='https:'||url.username||url.password||url.port||url.search||url.hash||secretPattern.test(url.href)||url.href.length>1000)throw Error('Use a canonical HTTPS source URL without credentials, query or fragment.');
+ if(url.protocol!=='https:'||url.username||url.password||url.port||url.search||url.hash||secretPattern.test(url.href)||url.href.length>1000)throw Error(translate('use_a_canonical'));
  const platform=value.platform==='woocommerce'?'woocommerce':'shopify';
  const pct=Number(value.percentage),fx=Number(value.fx??1),markup=Number(value.markup??0);
- if(!Number.isInteger(pct)||pct<1||pct>100||!Number.isFinite(fx)||fx<=0||fx>1e6||!Number.isFinite(markup)||markup< -99||markup>1000)throw Error('Invalid percentage, currency multiplier or price adjustment.');
+ if(!Number.isInteger(pct)||pct<1||pct>100||!Number.isFinite(fx)||fx<=0||fx>1e6||!Number.isFinite(markup)||markup< -99||markup>1000)throw Error(translate('invalid_percentage_currency'));
  const settings={platform,source:url.href,percentage:pct,fx,markup,demo:value.demo===true,stock:gid(value.stock,'Location')?value.stock:'',fields:Object.fromEntries(fieldsList.map(k=>[k,value.fields?.[k]!==false])),vendor:clip(value.vendor),type:clip(value.type),suggestions:value.suggestions===true,collectionOnly:value.collectionOnly===true};
- if(secretPattern.test(JSON.stringify(settings)))throw Error('Do not include API credentials in migration settings.');
+ if(secretPattern.test(JSON.stringify(settings)))throw Error(translate('do_not_include'));
  return settings;
 }
 const empty=()=>({version:1,presets:[],history:[],blocked:[],active:null});
 function checkedState(value){
- if(!value||value.version!==1||!Array.isArray(value.presets)||!Array.isArray(value.history)||!Array.isArray(value.blocked??[])||(value.blocked?.length??0)>500||value.presets.length>12||value.history.length>20||size(value)>MAX_BYTES)throw Error('Stored migration state is invalid or exceeds its limit. Do not overwrite it automatically.');
+ if(!value||value.version!==1||!Array.isArray(value.presets)||!Array.isArray(value.history)||!Array.isArray(value.blocked??[])||(value.blocked?.length??0)>500||value.presets.length>12||value.history.length>20||size(value)>MAX_BYTES)throw Error(translate('stored_migration_state'));
  if(value.active&&(!Array.isArray(value.active.rows)||value.active.rows.length>MAX_BATCH||value.active.rows.some(r=>!states.has(r.state)||!['product','collection'].includes(r.kind)||typeof r.handle!=='string')))throw Error('Stored migration journal is invalid.');
  return value;
 }
 export async function readState(query){
  const {currentAppInstallation:app}=await query('query StoreCloneState{currentAppInstallation{id metafield(namespace:"storeclone",key:"workspace_v1"){value compareDigest}}}');
- if(!gid(app?.id,'AppInstallation'))throw Error('Shopify installation identity is unavailable.');
+ if(!gid(app?.id,'AppInstallation'))throw Error(translate('shopify_installation_identity'));
  const meta=app.metafield;
- if(meta&&typeof meta.compareDigest!=='string')throw Error('Shopify compare-and-set is unavailable; migration writes are disabled.');
- let value=empty();if(meta){try{value=JSON.parse(meta.value)}catch{throw Error('Saved migration state could not be decoded. Do not overwrite it.')}}
+ if(meta&&typeof meta.compareDigest!=='string')throw Error(translate('shopify_compare_and'));
+ let value=empty();if(meta){try{value=JSON.parse(meta.value)}catch{throw Error(translate('saved_migration_state'))}}
  return {ownerId:app.id,digest:meta?.compareDigest??null,value:checkedState(value)};
 }
 export async function writeState(query,snapshot,value){
  checkedState(value);
  const encoded=JSON.stringify(value);
- if(secretPattern.test(encoded))throw Error('Migration state may contain credentials; persistence refused.');
+ if(secretPattern.test(encoded))throw Error(translate('migration_state_may'));
  const {metafieldsSet:result}=await query('mutation StoreCloneSave($fields:[MetafieldsSetInput!]!){metafieldsSet(metafields:$fields){metafields{compareDigest} userErrors{code field message}}}',{fields:[{ownerId:snapshot.ownerId,namespace:NS,key:KEY,type:'json',value:encoded,compareDigest:snapshot.digest}]});
- if(result?.userErrors?.length||typeof result?.metafields?.[0]?.compareDigest!=='string')throw Error('Shopify could not checkpoint the migration. Another session may have changed it. Reopen StoreClone before continuing.');
+ if(result?.userErrors?.length||typeof result?.metafields?.[0]?.compareDigest!=='string')throw Error(translate('shopify_could_not'));
  return {ownerId:snapshot.ownerId,digest:result.metafields[0].compareDigest,value};
 }
 export async function savePreset(query,name,settings){
- const label=clip(name,60);if(!label||secretPattern.test(label))throw Error('Enter a preset name without credentials.');
+ const label=clip(name,60);if(!label||secretPattern.test(label))throw Error(translate('enter_a_preset'));
  const s=await readState(query),presets=[...s.value.presets.filter(p=>p.name!==label),{name:label,settings:safeSettings(settings)}];
- if(presets.length>12)throw Error('Remove a saved preset before creating another (limit 12).');
+ if(presets.length>12)throw Error(translate('remove_a_saved'));
  return writeState(query,s,{...s.value,presets});
 }
 export async function removePreset(query,name){
@@ -54,16 +55,16 @@ async function memberFingerprint(row){
  if(row.kind!=='collection'||!row.input)return undefined;
  const ids=JSON.stringify([...new Set(row.handles||[])].sort());
  // Standard worker Web Crypto avoids persisting large membership payloads.
- if(!globalThis.crypto?.subtle){if(ids.length>16000)throw Error('This runtime cannot fingerprint large memberships. Use a smaller collection selection.');return 'exact:'+ids;}
+ if(!globalThis.crypto?.subtle){if(ids.length>16000)throw Error(translate('this_runtime_cannot'));return 'exact:'+ids;}
  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(ids));return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
 }
 export async function journalRows(plan){
  const rows=[...plan.products.map(r=>({...r,kind:'product'})),...plan.collections.map(r=>({...r,kind:'collection'}))];
- if(rows.length>MAX_BATCH)throw Error('Select at most '+MAX_BATCH+' records per checkpointed batch. Split larger catalogs into product-only batches, then migrate collections.');
+ if(rows.length>MAX_BATCH)throw Error('Select at most '+MAX_BATCH+translate('records_per_checkpointed'));
  const keys=new Set();
  return Promise.all(rows.map(async r=>{
    const k=keyOf(r.kind,r.handle);
-   if(keys.has(k)||typeof r.handle!=='string'||r.handle.length>255||secretPattern.test(k))throw Error('Ambiguous or unsafe record handle. Exclude it before importing.');
+   if(keys.has(k)||typeof r.handle!=='string'||r.handle.length>255||secretPattern.test(k))throw Error(translate('ambiguous_or_unsafe'));
    keys.add(k);
    const members=await memberFingerprint(r);
    return {kind:r.kind,handle:r.handle,sourceId:clip(r.sourceId??r.handle,255),state:'pending',...(members?{members}:{})};
@@ -71,12 +72,12 @@ export async function journalRows(plan){
 }
 export const unfinished=a=>!!a&&a.rows.some(r=>['pending','started','retryable','archive_started'].includes(r.state));
 export async function recoveryPlan(plan,journal){
- if(plan.target.domain!==journal.destination||plan.target.currency!==journal.currency||plan.origin!==journal.origin||(plan.platform||'shopify')!==journal.settings.platform)throw Error('Saved migration source, destination or currency differs. Reconnect to the original stores.');
+ if(plan.target.domain!==journal.destination||plan.target.currency!==journal.currency||plan.origin!==journal.origin||(plan.platform||'shopify')!==journal.settings.platform)throw Error(translate('saved_migration_source'));
  function select(kind,rows){
    const byHandle=new Map(rows.map(r=>[r.handle,r]));
    return journal.rows.filter(r=>r.kind===kind).map(r=>{
      const fresh=byHandle.get(r.handle);
-     if(!fresh||clip(fresh.sourceId??fresh.handle,255)!==r.sourceId)return {handle:r.handle,title:r.handle,sourceId:r.sourceId,issue:'Source record is missing or changed identity; no write performed',needsReview:true};
+     if(!fresh||clip(fresh.sourceId??fresh.handle,255)!==r.sourceId)return {handle:r.handle,title:r.handle,sourceId:r.sourceId,issue:translate('source_record_is'),needsReview:true};
      return fresh;
    });
  }
@@ -85,7 +86,7 @@ export async function recoveryPlan(plan,journal){
  const collections=await Promise.all(select('collection',plan.collections).map(async c=>{
    if(!c.input)return c;const next={...c,handles:c.handles.filter(h=>included.has(h))};
    const expected=prior.get(c.handle)?.members;
-   if(expected&&await memberFingerprint({...next,kind:'collection'})!==expected)return {...next,input:undefined,issue:'Collection membership changed since the saved preview; close this record and review a fresh migration.',needsReview:true};
+   if(expected&&await memberFingerprint({...next,kind:'collection'})!==expected)return {...next,input:undefined,issue:translate('collection_membership_changed'),needsReview:true};
    return next;
  }));
  return {...plan,products,collections};
@@ -94,8 +95,8 @@ function resultRow(r){
  const out={kind:r.kind,handle:r.handle,title:r.handle,status:r.state};
  if(gid(r.id,r.kind==='product'?'Product':'Collection'))out.id=r.id;
  if(r.updatedAt&&typeof r.updatedAt==='string')out.updatedAt=r.updatedAt;
- if(r.state==='review')out.detail='Prior outcome uncertain or destination changed; inspect Shopify before taking further action.';
- if(r.state==='archived')out.detail='Archived without deleting the product.';
+ if(r.state==='review')out.detail=translate('prior_outcome_uncertain');
+ if(r.state==='archived')out.detail=translate('archived_without_deleting');
  return out;
 }
 function report(a){
@@ -106,32 +107,33 @@ function report(a){
 function changed(s,active){
  const blocked=new Map((s.blocked||[]).map(r=>[JSON.stringify(r),r]));
  for(const r of active.rows)if(r.state==='review'){const item=[active.origin,r.kind,r.sourceId];blocked.set(JSON.stringify(item),item)}
- if(blocked.size>500)throw Error('Unresolved migration records reached the safety limit. Resolve them before further writes.');
+ if(blocked.size>500)throw Error(translate('unresolved_migration_records'));
  return {...s,active,blocked:[...blocked.values()],history:[report(active),...s.history.filter(h=>h.id!==active.id)].slice(0,20)};
 }
-export async function beginSession(query,plan,settings,{resume=false,now=Date.now(),id}={}){
+export async function beginSession(query,plan,settings,{resume=false,now=Date.now(),id,fullRunId}={}){
  let snapshot=await readState(query);
  let active=snapshot.value.active;
  if(resume){
    if(!active)throw Error('Saved migration no longer exists.');
    await recoveryPlan(plan,active);
    const fresh=await journalRows(plan);
-   if(fresh.length!==active.rows.length||fresh.some((r,i)=>keyOf(r.kind,r.handle)!==keyOf(active.rows[i].kind,active.rows[i].handle)||r.sourceId!==active.rows[i].sourceId||r.members&&r.members!==active.rows[i].members))throw Error('Resume requires the exact saved selection.');
+   if(fresh.length!==active.rows.length||fresh.some((r,i)=>keyOf(r.kind,r.handle)!==keyOf(active.rows[i].kind,active.rows[i].handle)||r.sourceId!==active.rows[i].sourceId||r.members&&r.members!==active.rows[i].members))throw Error(translate('resume_requires_the_2'));
    // A recently claimed batch may still be executing in another Admin tab.
    if(active.rows.some(r=>r.state==='started'||r.state==='archive_started')){
-     if(now-active.updated<15*60*1000)throw Error('Another session may still be processing a batch. Reopen later; do not replay uncertain writes.');
+     if(now-active.updated<15*60*1000)throw Error(translate('another_session_may'));
      active={...active,rows:active.rows.map(r=>r.state==='started'||r.state==='archive_started'?{...r,state:'review'}:r)};
    }
    active={...active,updated:now};
  }else{
-   if(unfinished(active))throw Error('An unfinished migration already exists. Resume or resolve it before starting a new one.');
+   if(unfinished(active))throw Error(translate('an_unfinished_migration'));
    const rows=await journalRows(plan),blocked=new Set((snapshot.value.blocked||[]).map(r=>JSON.stringify(r))),inputs=new Set([...plan.products.map(x=>['product',x]),...plan.collections.map(x=>['collection',x])].filter(([,x])=>x.input).map(([k,x])=>keyOf(k,x.handle)));
-   if(rows.some(r=>blocked.has(JSON.stringify([plan.origin,r.kind,r.sourceId]))&&inputs.has(keyOf(r.kind,r.handle))))throw Error('Selection contains a previous uncertain write. Exclude that record and inspect it in Shopify Admin; it will not be replayed.');
-   active={id:typeof id==='string'&&/^[a-z0-9-]{1,80}$/.test(id)?id:String(now)+'-'+Math.random().toString(36).slice(2),origin:plan.origin,destination:plan.target.domain,currency:plan.target.currency,settings:safeSettings(settings),rows,updated:now};
+   if(rows.some(r=>blocked.has(JSON.stringify([plan.origin,r.kind,r.sourceId]))&&inputs.has(keyOf(r.kind,r.handle))))throw Error(translate('selection_contains_a'));
+   if(fullRunId!==undefined&&!/^[a-f0-9-]{16,80}$/.test(fullRunId))throw Error('Invalid full migration identity.');
+   active={id:typeof id==='string'&&/^[a-z0-9-]{1,80}$/.test(id)?id:String(now)+'-'+Math.random().toString(36).slice(2),...(fullRunId?{fullRunId}:{}),origin:plan.origin,destination:plan.target.domain,currency:plan.target.currency,settings:safeSettings(settings),rows,updated:now};
  }
  // Reserve capacity before writes, including worst-case result IDs, timestamps and new blocked identities.
  const projected={...active,rows:active.rows.map(r=>({...r,state:'review',id:'gid://shopify/'+(r.kind==='product'?'Product':'Collection')+'/99999999999999999999',updatedAt:'9999-12-31T23:59:59.999Z'}))};
- if(size(changed(snapshot.value,projected))>MAX_BYTES)throw Error('The journal is too large to checkpoint safely. Select a smaller batch or clear reviewed records.');
+ if(size(changed(snapshot.value,projected))>MAX_BYTES)throw Error(translate('the_journal_is'));
  snapshot=await writeState(query,snapshot,changed(snapshot.value,active));
  // No automatic compare-and-set retry. A losing session stops before any further mutation.
  const save=async rows=>{
@@ -144,7 +146,7 @@ export async function beginSession(query,plan,settings,{resume=false,now=Date.no
    async claim(batch){
      const wanted=new Set(batch.map(r=>keyOf(r.kind,r.handle)));
      const rows=snapshot.value.active.rows;
-     if([...wanted].some(k=>!rows.some(r=>keyOf(r.kind,r.handle)===k&&['pending','retryable'].includes(r.state))))throw Error('Checkpoint already claimed; refresh before continuing.');
+     if([...wanted].some(k=>!rows.some(r=>keyOf(r.kind,r.handle)===k&&['pending','retryable'].includes(r.state))))throw Error(translate('checkpoint_already_claimed'));
      await save(rows.map(r=>wanted.has(keyOf(r.kind,r.handle))?{...r,state:'started'}:r));
    },
    async finish(results){
@@ -159,20 +161,27 @@ export async function beginSession(query,plan,settings,{resume=false,now=Date.no
 }
 export async function abandonPending(query,now=Date.now()){
  const s=await readState(query),a=s.value.active;if(!a)throw Error('No saved migration.');
- if(a.rows.some(r=>['started','archive_started'].includes(r.state))&&now-a.updated<15*60*1000)throw Error('A batch may still be active; wait until its outcome can be reviewed.');
+ if(a.rows.some(r=>['started','archive_started'].includes(r.state))&&now-a.updated<15*60*1000)throw Error(translate('a_batch_may'));
  const rows=a.rows.map(r=>['started','archive_started'].includes(r.state)?{...r,state:'review'}:['pending','retryable'].includes(r.state)?{...r,state:'skipped'}:r);
  return writeState(query,s,changed(s.value,{...a,rows,updated:now}));
+}
+// A paused full run may rescan only its own records that were never dispatched.
+// Keep every uncertain claim blocked; the same journal CAS stops stale sessions.
+export async function releaseFullRunBatch(query,runId){
+ const s=await readState(query),a=s.value.active;if(!unfinished(a))return;
+ if(a.fullRunId!==runId||a.rows.some(r=>['started','archive_started'].includes(r.state)))throw Error(translate('resolve_the_catalog_2'));
+ return writeState(query,s,changed(s.value,{...a,rows:a.rows.map(r=>['pending','retryable'].includes(r.state)?{...r,state:'skipped'}:r),updated:Date.now()}));
 }
 export function journalResults(active){return active?.rows.filter(r=>!['pending','started','archive_started'].includes(r.state)).map(resultRow)||[]}
 export async function archiveDraft(query,handle){
  let s=await readState(query),a=s.value.active;
- if(unfinished(a))throw Error('Finish or close the migration before archiving drafts.');
+ if(unfinished(a))throw Error(translate('finish_or_close'));
  const row=a?.rows.find(r=>r.kind==='product'&&r.handle===handle);
- if(!row||row.state!=='created'||!gid(row.id,'Product')||!row.updatedAt)throw Error('Only an unchanged draft created by this migration can be archived.');
+ if(!row||row.state!=='created'||!gid(row.id,'Product')||!row.updatedAt)throw Error(translate('only_an_unchanged'));
  const {product}=await query('query StoreCloneArchiveCheck($id:ID!){product(id:$id){id handle status updatedAt metafield(namespace:"$app",key:"storeclone_source_identity"){value}}}',{id:row.id});
  const owner=JSON.stringify([a.origin,row.sourceId]);
  const matchesOwner=p=>{try{return JSON.stringify(JSON.parse(p.metafield.value))===owner}catch{return false}};
- if(product?.id!==row.id||product.handle!==row.handle||product.status!=='DRAFT'||product.updatedAt!==row.updatedAt||!matchesOwner(product))throw Error('The draft changed or is unavailable. Review it in Shopify; no rollback applied.');
+ if(product?.id!==row.id||product.handle!==row.handle||product.status!=='DRAFT'||product.updatedAt!==row.updatedAt||!matchesOwner(product))throw Error(translate('the_draft_changed'));
  const update=async state=>{
    a={...a,updated:Date.now(),rows:a.rows.map(r=>r===row||r.kind==='product'&&r.handle===handle?{...r,state}:r)};
    s=await writeState(query,s,changed(s.value,a));
@@ -184,8 +193,8 @@ export async function archiveDraft(query,handle){
    if(p?.id!==row.id||p.handle!==row.handle||p.status!=='DRAFT'||p.updatedAt!==row.updatedAt||!matchesOwner(p))throw Error('The draft changed before archive.');
    const {productUpdate:r}=await query('mutation StoreCloneArchive($product:ProductUpdateInput!){productUpdate(product:$product){product{id status} userErrors{field message}}}',{product:{id:row.id,status:'ARCHIVED'}});
    if(r?.userErrors?.length||r?.product?.id!==row.id||r.product.status!=='ARCHIVED')throw Error('Archive not verified.');
- }catch{await update('review');throw Error('Archive not confirmed; inspect the product in Shopify Admin. No automatic retry.')}
+ }catch{await update('review');throw Error(translate('archive_not_confirmed'))}
  await update('archived');return s;
 }
 
-export async function resolveBlocked(query,origin,kind,sourceId){const s=await readState(query);if(unfinished(s.value.active))throw Error('Close the active batch before resolving previous uncertain records.');return writeState(query,s,{...s.value,blocked:(s.value.blocked||[]).filter(r=>JSON.stringify(r)!==JSON.stringify([origin,kind,sourceId]))});}
+export async function resolveBlocked(query,origin,kind,sourceId){const s=await readState(query);if(unfinished(s.value.active))throw Error(translate('close_the_active'));return writeState(query,s,{...s.value,blocked:(s.value.blocked||[]).filter(r=>JSON.stringify(r)!==JSON.stringify([origin,kind,sourceId]))});}

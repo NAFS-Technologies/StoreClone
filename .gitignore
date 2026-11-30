@@ -3,3 +3,8 @@ node_modules/
 *.sqlite*
 data/
 coverage/
+
+# Shopify CLI generated output
+shopify-hosted/.shopify/
+shopify-hosted/extensions/*/dist/
+shopify-hosted/extensions/*/manifest.json

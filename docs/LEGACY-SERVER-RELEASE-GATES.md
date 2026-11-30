@@ -1,0 +1,53 @@
+# Optional server release gates
+
+Historical release requirements for the root-level server implementation. For the active Shopify-hosted app, use [RELEASE-GATES.md](RELEASE-GATES.md).
+
+# Release gates
+
+## Gate A — functional development-store validation
+
+- Install into two fresh development stores; verify App Bridge, token claims, managed install, offline exchange and refresh, source pairing/revocation and HMAC webhook delivery.
+- Test actual storefront endpoints on stores using current themes, market currency, pagination, password-protected stores and unavailable collections.
+- Validate all GraphQL documents against API 2026-10 and execute real imports (simple/default variant, three options, multi-variant, collection membership, images, SEO, taxonomy, inventory/cost/location mapping).
+- Re-scan destination after mutation; reconcile actual fields and media status. Check draft/unpublished behavior. Test repeated confirmation, stale preview, partial mutation failures and process interruption.
+- Confirm least-privilege staff behavior and shop deletion; verify public app security/compliance requirements.
+- Test embedded mobile/desktop UI, keyboard workflow, accessible labels and confirmation dialog.
+- Confirm theme block installs and renders in an unpublished Online Store 2.0 theme.
+
+## Gate B — fidelity and control
+
+- Stable bulk JSONL discovery and imports; performance and memory tests at 5k, 20k, 50k products.
+- Precise field-level variant overrides, full safe variant creation/update, image append/replace, cost and stock update with compare-and-set, per-field before/after diff, durable compensating rollback with post-write concurrency guards.
+- Automated collection conditions using current collection source schema; metafield definitions and reference remapping, metaobjects, variants >250, shipping/tax, video and 3D media, navigation and rich content.
+- Staged media download/upload, content hashes, image reconciliation, linked image handling, theme-aware slider/banner mapping and destination preview.
+- Connected-store destination picker via explicit authorization without cross-tenant access, location and taxonomy selectors, currency handling and optional publishing with exact channel selection.
+
+## Gate C — production architecture
+
+- Migrate queue/database to PostgreSQL and Valkey-backed workers, tenant-scoped rate limiting, job leasing, safe resumability/retries, cancellation, job progress and reports.
+- Add retention policy, source link revocation cleanup, credential rotation and backups, observability, secure deployment, abuse prevention, load tests and disaster recovery.
+- Validate policy and IP/content permission workflows, accessibility, Shopify App Store listing/billing, terms and privacy policy. No public release before gates pass.
+
+## Intentional boundaries
+
+No password or anti-bot bypass, no third-party paid-theme cloning, no unlicensed media reuse, no access to orders/customers/payments, no automatic live theme changes, no automatic publishing of new products. Do not label a submitted GraphQL mutation as verified until destination reconciliation completes.
+
+## Catalog fidelity iteration
+
+Implemented portable product, variant and collection metafields, digest-based updates, explicit product-reference remapping, legacy simple automated rules converted to modern collection sources, user-supplied price conversion rate, independent variant fields, compare-and-swap stock updates, post-write verification and guarded rollback for supported existing-product scalar/variant/quantity fields. Do not claim full lossless fidelity: metaobject definitions/entries, non-product references, rich media, larger variant catalogs, image replacement and full rollback remain open. Live Shopify tests are mandatory.
+
+## Durability iteration
+
+Exclusive worker leasing, per-record import checkpoint ledger, interruption-safe continuation, safe stop, tenant daily/active quotas, source-authorized scheduled incremental previews, and explicit destination admin switching have been implemented. A 50k-record synthetic ledger test is included. Outstanding: true bulk JSONL discovery/ingestion, distributed workers and storage, live 5k/20k/50k benchmarks, managed billing, production App Store approval, and automatic scheduled writes (not enabled for safety).
+
+## Preflight (read-only)
+
+Run the credential-safe `npm run preflight:shopify` against two distinct development shops, using authorized Admin API tokens in a private environment. It verifies API version and access scopes, collects the actual statically resolvable `api.gql` call documents and validates their syntax and schema against each store. A nonzero exit blocks release. It does not execute mutations, test merchant session/token exchange, staff authorization, webhook delivery, media uploads, or embedded UX. Record its result, then perform the complete Gate A fixture migration and reconciliation; never use production stores as test fixtures.
+
+## Workspace UI iteration
+
+Native catalog views, detail pages, persistent drafts and save bar, per-product conflict choices, resource picker, banner metadata and ordering, onboarding progress and persistent operations routes have been implemented. Drafts preserve source snapshots, not live stock. Individual fields cannot widen global selected fields; a new preview and explicit confirmation are required. Complete embedded browser QA, accessibility verification, native picker permissions and theme-editor activation before production. Background notifications and automated retry of uncertain writes are not enabled; use history and fresh preview for recovery.
+
+## Control center and synchronization iteration
+
+The server-backed application includes CSV and signed catalog-only backup sources, readiness checks, bulk rules, snapshot comparison and checkpoint-derived analytics. Automatic matched-product sync is opt-in and disabled by default until validated in Shopify development stores. Read-only Shopify App Pricing integration requires an approved public app, Partner credentials and configured plans; actual subscription enforcement, usage billing and commercial approval are not yet enabled. Compact catalog pagination and bounded checkpoint summaries reduce UI/network work, but PostgreSQL/distributed workers, Shopify Bulk API, full rollback, live load benchmarks, accessibility and production compliance remain release gates. The separate Shopify-hosted extension does not share the server-backed capabilities.

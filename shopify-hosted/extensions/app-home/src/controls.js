@@ -1,3 +1,4 @@
+import {translate} from './i18n.js';
 export function matches(row,query){
  const q=String(query||'').trim().toLowerCase();
  return !q||[row.title,row.handle,row.input?.vendor,row.input?.productType,row.issue,...(row.input?.variants||[]).map(v=>v.inventoryItem?.sku)].some(v=>String(v||'').toLowerCase().includes(q));
@@ -21,7 +22,7 @@ export function mappingSuggestions(plan){
 }
 export function transformPlan(plan,{markup=0,vendor='',type='',fields={},suggestions=false}={}){
  const multiplier=1+Number(markup)/100;
- if(!Number.isFinite(multiplier)||multiplier<0.01||multiplier>11)throw Error('Price adjustment must be between -99% and 1000%.');
+ if(!Number.isFinite(multiplier)||multiplier<0.01||multiplier>11)throw Error(translate('price_adjustment_must'));
  const maps={vendor:new Map(),productType:new Map()};
  if(suggestions)for(const s of mappingSuggestions(plan))maps[s.field].set(s.source,s.target);
  const products=plan.products.map(r=>{
@@ -45,8 +46,8 @@ export function transformPlan(plan,{markup=0,vendor='',type='',fields={},suggest
 
 export function collectionsOnly(plan,{all=false}={}){
  const deps=new Map(plan.products.filter(p=>p.existingId&&!p.issue).map(p=>[p.handle,{handle:p.handle,destinationHandle:p.destinationHandle,existingId:p.existingId,sourceId:p.sourceId??p.handle}]));
- const candidates=plan.collections.map(c=>!c.input?c:c.handles.some(h=>!deps.has(h))?{...c,input:undefined,issue:'Some members are not yet present at destination; import products first',needsReview:true}:c);
+ const candidates=plan.collections.map(c=>!c.input?c:c.handles.some(h=>!deps.has(h))?{...c,input:undefined,issue:translate('some_members_are'),needsReview:true}:c);
  const ready=candidates.filter(c=>c.input&&!c.issue),collections=all?candidates:ready.slice(0,250);
- const warnings=[...plan.warnings];if(!all&&candidates.some(c=>c.issue))warnings.push('Collections with missing or unsupported members are excluded; migrate the missing products first.');
+ const warnings=[...plan.warnings];if(!all&&candidates.some(c=>c.issue))warnings.push(translate('collections_with_missing'));
  return {...plan,products:[],collections,dependencies:[...deps.values()],warnings};
 }
