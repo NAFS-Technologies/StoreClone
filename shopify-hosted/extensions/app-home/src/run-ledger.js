@@ -51,19 +51,19 @@ export function compactReport(r){
   for(const k of ['pageFingerprint','previousPageFingerprint'])if(m[k]!==undefined){if(!hash(m[k]))throw Error(translate('z4r'));row[k]=m[k]}
   return row;
  })};
- if(keyPattern.test(JSON.stringify(out)))throw Error(translate('z4s'));
+ if(keyPattern.test(JSON.stringify(out)))throw Error(translate('z8f'));
  return out;
 }
 function validate(value){
  if(!value||value.version!==2||!safeId(value.id)||!hash(value.fingerprint)||!statuses.has(value.report?.state)||!Array.isArray(value.report.modules)||value.report.modules.length>20||value.report.modules.some(m=>!allowedEntities.has(m.entity)||!statuses.has(m.state)||!Array.isArray(m.exceptions)||m.exceptions.length>25)||value.lease!==null&&(!safeId(value.lease?.id)||!Number.isSafeInteger(value.lease?.updated)))throw Error(translate('z4t'));
  if(value.history&&(!Array.isArray(value.history)||value.history.length>5||value.history.some(r=>!statuses.has(r?.state)||!Array.isArray(r.modules)||r.modules.length>20||r.modules.some(m=>!allowedEntities.has(m.entity)||!statuses.has(m.state)))))throw Error(translate('z4u'));
- if(value.watermarks&&Object.entries(value.watermarks).some(([k,v])=>!deltaEntities.includes(k)||typeof v!=='string'||!Number.isFinite(Date.parse(v))))throw Error(translate('z4v'));
+ if(value.watermarks&&Object.entries(value.watermarks).some(([k,v])=>!deltaEntities.includes(k)||typeof v!=='string'||!Number.isFinite(Date.parse(v))))throw Error(translate('z4r'));
  const raw=JSON.stringify(value);if(keyPattern.test(raw)||new TextEncoder().encode(raw).byteLength>MAX_BYTES)throw Error(translate('z4w'));
  return value.settings?{...value,settings:resumeSettings(value.settings)}:value;
 }
 export async function readRunLedger(query){
  const {currentAppInstallation:a}=await query('query FullRunLedger{currentAppInstallation{id metafield(namespace:"storeclone",key:"full_run_v2"){value compareDigest}}}');
- if(!/^gid:\/\/shopify\/AppInstallation\/\d+$/.test(a?.id||'')||a.metafield&&typeof a.metafield.compareDigest!=='string')throw Error(translate('z4x'));
+ if(!/^gid:\/\/shopify\/AppInstallation\/\d+$/.test(a?.id||'')||a.metafield&&typeof a.metafield.compareDigest!=='string')throw Error(translate('z12'));
  return {ownerId:a.id,digest:a.metafield?.compareDigest??null,value:a.metafield?validate(JSON.parse(a.metafield.value)):null};
 }
 async function save(query,snapshot,value){
@@ -89,7 +89,7 @@ export async function openRunLedger(query,preview,report,{resume=false,now=Date.
   if(!previous||previous.fingerprint!==signature||!['running','paused','interrupted'].includes(previous.report.state))throw Error(translate('z50'));
   value={...previous,lease,report:{...previous.report,state:'running'}};
  }else{
-  if(previous&&['running','paused','interrupted'].includes(previous.report.state))throw Error(translate('z51'));
+  if(previous&&['running','paused','interrupted'].includes(previous.report.state))throw Error(translate('z8v'));
   value={version:2,id:crypto.randomUUID(),fingerprint:signature,lease,settings:resumeSettings(preview.config),report:compactReport(report),watermarks:previous?.report.origin===report.origin?previous.watermarks||{}:{},history:previousRunSummaries(previous)};
  }
  snapshot=await save(query,snapshot,value);

@@ -237,7 +237,7 @@ export async function readHistoryLock(query=adminQuery){
  const {currentAppInstallation:a}=await query('query HistoryLock{currentAppInstallation{id metafield(namespace:"storeclone",key:"history_pending_v1"){value compareDigest}}}');
  const m=a.metafield;let pending=null,recent=[],cursor=null;
  if(!/^gid:\/\/shopify\/AppInstallation\/\d+$/.test(a?.id||'')||m&&typeof m.compareDigest!=='string')throw Error(translate('z12'));
- if(m){const v=JSON.parse(m.value);if(v.pending!==null&&(!/^[a-f0-9]{64}$/.test(v.pending?.token||'')||!Object.hasOwn(access,v.pending?.entity)))throw Error(translate('z13'));pending=v.pending;recent=v.recent||[];cursor=v.cursor||null;if(cursor&&(!/^[a-f0-9]{64}$/.test(cursor.key)||!/^[a-f0-9]{64}$/.test(cursor.fingerprint)||typeof cursor.outcomes!=='string'||!/^[csr]{0,100}$/.test(cursor.outcomes)))throw Error(translate('z14'));if(!Array.isArray(recent)||recent.length>500||recent.some(t=>! /^[a-f0-9]{64}$/.test(t)))throw Error(translate('z15'));}
+ if(m){const v=JSON.parse(m.value);if(v.pending!==null&&(!/^[a-f0-9]{64}$/.test(v.pending?.token||'')||!Object.hasOwn(access,v.pending?.entity)))throw Error(translate('z13'));pending=v.pending;recent=v.recent||[];cursor=v.cursor||null;if(cursor&&(!/^[a-f0-9]{64}$/.test(cursor.key)||!/^[a-f0-9]{64}$/.test(cursor.fingerprint)||typeof cursor.outcomes!=='string'||!/^[csr]{0,100}$/.test(cursor.outcomes)))throw Error(translate('z14'));if(!Array.isArray(recent)||recent.length>500||recent.some(t=>! /^[a-f0-9]{64}$/.test(t)))throw Error(translate('z4u'));}
  return {ownerId:a.id,compareDigest:m?.compareDigest??null,pending,recent,cursor};
 }
 async function writeLock(query,lock,pending,recent=lock.recent,cursor=lock.cursor){
@@ -299,7 +299,7 @@ async function action(plan,row,query){
  }
  if(entity==='redirects'){
   const {product}=await query('query HistoryRedirectProduct($id:ID!){product(id:$id){id handle status}}',{id:p.id});
-  if(!product||product.status!=='ACTIVE'||'/products/'+product.handle!==p.input.target)throw Error(translate('z1k'));
+  if(!product||product.status!=='ACTIVE'||'/products/'+product.handle!==p.input.target)throw Error(translate('z4a'));
   const {urlRedirects}=await query('query HistoryRedirect($q:String!){urlRedirects(first:10,query:$q){nodes{id path target} pageInfo{hasNextPage}}}',{q:'path:'+quote(p.input.path)});
   const match=urlRedirects.nodes.find(x=>x.path===p.input.path);
   if(match?.target===p.input.target)return null;
@@ -311,14 +311,14 @@ async function action(plan,row,query){
 export async function executeAdditional(plan,{query=adminQuery,confirmed=false,stop=()=>false,progress=()=>{},resumeKey}={}){
  if(!confirmed||exportOnly(plan.entity))throw Error(translate('z1o'));
  const shop=await verifyAccess(query,plan.entity);
- if(shop.myshopifyDomain!==plan.shop.myshopifyDomain||shop.currencyCode!==plan.shop.currencyCode)throw Error(translate('z1p'));
+ if(shop.myshopifyDomain!==plan.shop.myshopifyDomain||shop.currencyCode!==plan.shop.currencyCode)throw Error(translate('z6h'));
  let lock=await readHistoryLock(query);if(lock.pending)throw Error(translate('z1q'));
  let cursor=null;
  if(resumeKey){
   if(plan.records.length>100||!/^[a-f0-9]{64}$/.test(resumeKey))throw Error(translate('z1r'));
   const signature=await fingerprint(plan.records.map(r=>[r.position,r.token,r.revision||'']));
   if(lock.cursor?.key===resumeKey){
-   if(lock.cursor.fingerprint!==signature||lock.cursor.outcomes.length>plan.records.length)throw Error(translate('z1s'));
+   if(lock.cursor.fingerprint!==signature||lock.cursor.outcomes.length>plan.records.length)throw Error(translate('z4k'));
    cursor=lock.cursor;
   }else{
    cursor={key:resumeKey,fingerprint:signature,outcomes:''};
@@ -390,7 +390,7 @@ export async function executeAdditionalSeries(first,conn,{confirmed=false,query=
    if(stop())return await finish('paused');
    if(page!==first.page){
     plan=await scanAdditional(conn,{entity:first.entity,page,blogHandle,authorized:true,expectedTotal:first.total,previousLastId:plan.lastSourceId,mappedProducts:first.mapping,options:first.options||{}},query,fetcher);
-    if(plan.shop.myshopifyDomain!==first.shop.myshopifyDomain||plan.shop.currencyCode!==first.shop.currencyCode)throw Error(translate('z1w'));
+    if(plan.shop.myshopifyDomain!==first.shop.myshopifyDomain||plan.shop.currencyCode!==first.shop.currencyCode)throw Error(translate('z6h'));
    }
    // Persist the current source page before sending writes. On reload the
    // merchant must preview it again; a started mutation still has its CAS lock.

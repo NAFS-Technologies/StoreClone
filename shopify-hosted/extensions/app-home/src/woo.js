@@ -33,7 +33,7 @@ export function wooRead(conn,fetcher=fetch){
     }
     if(!response.ok)throw Error(translate('t10')+response.status+translate('z7a'));
     // Keep upstream bodies and errors out of UI diagnostics.
-    let body;try{body=await response.json()}catch{throw Error(translate('z7b'))}
+    let body;try{body=await response.json()}catch{throw Error(translate('z7c'))}
     if(!body||typeof body!=='object'||body.code)throw Error(translate('z7c'));
     return {body,total:response.headers?.get('x-wp-total'),pages:response.headers?.get('x-wp-totalpages')};
   }
@@ -41,12 +41,12 @@ export function wooRead(conn,fetcher=fetch){
 export async function wooPages(read,path,{cap=MAX,params={},onPage=()=>{},stop=()=>false,limit=cap}={}){
   const out=[];let total=null,last=0;
   for(let page=1;page<=Math.ceil(cap/PAGE)+1;page++){
-    if(stop())throw Error(translate('z7d'));
+    if(stop())throw Error(translate('y1t'));
     const r=await read(path,{per_page:PAGE,page,orderby:'id',order:'asc',...params});
     if(!Array.isArray(r.body)||r.body.length>PAGE)throw Error(translate('z7e'));
     if(r.total!=null||r.pages!=null){
       const n=Number(r.total),p=Number(r.pages);
-      if(r.total==null||r.pages==null||!Number.isSafeInteger(n)||n<0||!Number.isSafeInteger(p)||p!==Math.ceil(n/PAGE)||n>cap&&limit===cap)throw Error(translate('z7f'));
+      if(r.total==null||r.pages==null||!Number.isSafeInteger(n)||n<0||!Number.isSafeInteger(p)||p!==Math.ceil(n/PAGE)||n>cap&&limit===cap)throw Error(translate('z7k'));
       if(total!==null&&total!==n)throw Error(translate('z7g'));
       total=n;
     }
@@ -86,7 +86,7 @@ function normalized(p,vars,fx,location){
     const price=money(v.price,fx),compareAtPrice=cash(v.regular_price)&&Number(v.regular_price)>Number(v.price)?money(v.regular_price,fx):undefined;
     let quantity=null;
     if(location){
-      if(isVariable&&(v.manage_stock==='parent'||p.manage_stock===true&&v.manage_stock!==true))throw Error(translate('z7r'));
+      if(isVariable&&(v.manage_stock==='parent'||p.manage_stock===true&&v.manage_stock!==true))throw Error(translate('z68'));
       if(v.manage_stock===true){if(!Number.isSafeInteger(v.stock_quantity))throw Error(translate('z7s'));quantity=v.stock_quantity}
     }
     stock.push({quantity,policy:['yes','notify'].includes(v.backorders??p.backorders)?'CONTINUE':'DENY'});
@@ -124,12 +124,12 @@ function productMetadata(p,variants,input,fx,units){
 }
 
 export async function prepareWooImport(conn,{percentage=100,fx=1,location='',demo=false,fields={},auditExisting=false,onPage=()=>{},stop=()=>false}={},destination,fetcher=fetch){
-  if(!Number.isInteger(percentage)||percentage<1||percentage>100)throw Error(translate('z7t'));
+  if(!Number.isInteger(percentage)||percentage<1||percentage>100)throw Error(translate('y1r'));
   if(!Number.isFinite(fx)||fx<=0||fx>1000000)throw Error(translate('z7u'));
   const read=wooRead(conn,fetcher),target=await destination();
   const sourceCurrency=(await read('settings/general/woocommerce_currency')).body.value;
-  if(!/^[A-Z]{3}$/.test(sourceCurrency||''))throw Error(translate('z7v'));
-  if(location&&!target.locations?.some(l=>l.id===location))throw Error(translate('z7w'));
+  if(!/^[A-Z]{3}$/.test(sourceCurrency||''))throw Error(translate('z42'));
+  if(location&&!target.locations?.some(l=>l.id===location))throw Error(translate('y1s'));
   const raw=await wooPages(read,'products',{onPage:(n,t)=>onPage('Products',n,t),stop});
   const categories=await wooPages(read,'products/categories',{onPage:(n,t)=>onPage('Categories',n,t),stop});
   const sampled=selectProducts(raw.map(p=>({...p,product_type:arr(p.categories)[0]?.name||''})),percentage);
@@ -141,13 +141,13 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
    for(const k of ['weight','dimension'])try{const r=await read('settings/products/woocommerce_'+k+'_unit');units[k]=r.body.value}catch{warnings.push('WooCommerce '+k+translate('z7x'))}
   }
   for(const p of selected){
-    if(stop())throw Error(translate('z7d'));
+    if(stop())throw Error(translate('y1t'));
     const handle=safeSlug(p.slug,p.id),row={handle,title:str(p.name)||'Product '+p.id,sourceId:'woo:'+p.id};
     try{
       if(handleCounts.get(handle)>1||seen.has(handle))throw Error(translate('z7y'));
       seen.add(handle);
       const identity=JSON.stringify([conn.url,row.sourceId]),mapped=target.productMappings?.get(identity);
-      if(target.productMappings?.has(identity)&&!mapped)throw Error(translate('z7z'));
+      if(target.productMappings?.has(identity)&&!mapped)throw Error(translate('y2v'));
       const existingId=mapped?.id||target.products.get(handle);
       if(existingId&&(!auditExisting||!mapped)){products.push({...row,existingId,...(mapped?{destinationHandle:mapped.handle}:{})});}
       else{
@@ -176,9 +176,9 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
       if(occupied.has(handle))handle=safeSlug(handle+'-'+kind+'-'+c.id,c.id);
       occupied.add(handle);
       const row={handle,title:c.name,sourceId:'woo:'+kind+':'+c.id,...(!handles.length?{emptySource:true}:{})};
-      const identity=JSON.stringify([conn.url,row.sourceId]),mapped=target.collectionMappings?.get(identity);if(target.collectionMappings?.has(identity)&&!mapped){collections.push({...row,issue:translate('z81')});continue}
+      const identity=JSON.stringify([conn.url,row.sourceId]),mapped=target.collectionMappings?.get(identity);if(target.collectionMappings?.has(identity)&&!mapped){collections.push({...row,issue:translate('y2w')});continue}
       const existingId=mapped?.id||target.collections.get(handle);if(existingId&&(!auditExisting||!mapped)){collections.push({...row,existingId,...(mapped?{destinationHandle:mapped.handle}:{})});continue}
-      if(handles.length>2500){collections.push({...row,issue:translate('z82')});continue}
+      if(handles.length>2500){collections.push({...row,issue:translate('y2x')});continue}
       let image;try{if(c.image?.src&&fields.images!==false)image={src:publicHttps(c.image.src,conn.url).href,altText:str(c.image.alt)}}catch{}
       const input={handle,title:c.name,descriptionHtml:descriptionHtml(c.description),...(fields.metadata!==false&&sourceSeo(c)?{seo:sourceSeo(c)}:{}),...(image?{image}:{})};
       if(existingId)collections.push({...row,existingId,destinationHandle:mapped.handle,handles,expectedInput:input});else collections.push({...row,handles,input});

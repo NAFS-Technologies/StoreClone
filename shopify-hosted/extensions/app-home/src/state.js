@@ -39,7 +39,7 @@ export async function writeState(query,snapshot,value){
  const encoded=JSON.stringify(value);
  if(secretPattern.test(encoded))throw Error(translate('z8f'));
  const {metafieldsSet:result}=await query('mutation StoreCloneSave($fields:[MetafieldsSetInput!]!){metafieldsSet(metafields:$fields){metafields{compareDigest} userErrors{code field message}}}',{fields:[{ownerId:snapshot.ownerId,namespace:NS,key:KEY,type:'json',value:encoded,compareDigest:snapshot.digest}]});
- if(result?.userErrors?.length||typeof result?.metafields?.[0]?.compareDigest!=='string')throw Error(translate('z8g'));
+ if(result?.userErrors?.length||typeof result?.metafields?.[0]?.compareDigest!=='string')throw Error(translate('z16'));
  return {ownerId:snapshot.ownerId,digest:result.metafields[0].compareDigest,value};
 }
 export async function savePreset(query,name,settings){

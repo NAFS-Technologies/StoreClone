@@ -147,7 +147,7 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
           if (created.handle !== row.handle) throw new Error(`Shopify created handle ${created.handle}. Inspect the catalog before retrying.`);
           return {...item, status: 'created', id: created.id,...(created.updatedAt?{updatedAt:created.updatedAt}:{})};
         } catch (error) {
-          return {...item, status: !attempted&&persistent?'retryable':'review', detail: attempted&&persistent?translate('y2i'):error.message};
+          return {...item, status: !attempted&&persistent?'retryable':'review', detail: attempted&&persistent?translate('z1'):error.message};
         }
       }));
       results.push(...batch);

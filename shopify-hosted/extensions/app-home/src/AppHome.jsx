@@ -152,7 +152,7 @@ function StoreClone(){
   async function savePrefs(value){
     if(!identity)return;
     const pct=Number(value.percentage);
-    if(!Number.isInteger(pct)||pct<1||pct>100){toast(translate('y1z'),true);return false}
+    if(!Number.isInteger(pct)||pct<1||pct>100){toast(translate('y1r'),true);return false}
     try{const storage=runtime()?.storage;if(!storage?.set)throw Error(translate('q11'));await storage.set('storeclone:prefs:v1:'+identity.myshopifyDomain,value);setPrefs(value);toast(translate('q12'));return true}catch{toast(translate('y20'),true);return false}
   }
   async function inspectDestination(kind,id){

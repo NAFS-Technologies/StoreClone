@@ -4,7 +4,10 @@ import {readFile,readdir} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 const base=new URL('../',import.meta.url);
-const messages=JSON.parse(await readFile(new URL('extensions/app-home/locales/en.default.json',base),'utf8'));
+const locale=await readFile(new URL('extensions/app-home/locales/en.default.json',base));
+const messages=JSON.parse(locale.toString('utf8'));
+const localeBytes=Math.max(locale.length,Buffer.byteLength(JSON.stringify(JSON.stringify(messages))));
+assert.ok(localeBytes<=30*1024,'English locale exceeds Shopify’s 30 KB budget ('+localeBytes+' bytes)');
 const sourceRoot=new URL('extensions/app-home/src/',base);
 const keys=new Set();
 for(const name of (await readdir(sourceRoot)).filter(f=>/\.(?:js|jsx)$/.test(f))){
@@ -29,6 +32,6 @@ for(const name of ['shopify.app.toml','shopify.app.gear-and-go.toml']){
 const result=await build({entryPoints:[fileURLToPath(new URL('extensions/app-home/src/AppHome.jsx',base))],bundle:true,write:false,format:'esm',platform:'browser',jsx:'automatic',jsxImportSource:'preact',target:'es2022',minify:true,logLevel:'warning'});
 const js=result.outputFiles[0].contents,compressed=gzipSync(js,{level:9}).length;
 console.log('Hosted App Home bundle: '+js.length+' bytes minified, '+compressed+' bytes gzip (64 KiB Shopify limit).');
-console.log(keys.size+' native locale messages validated; '+(64*1024-compressed)+' bytes of bundle headroom.');
+console.log(keys.size+' native locale messages validated ('+localeBytes+' bytes); '+(64*1024-compressed)+' bytes of bundle headroom.');
 assert.ok(compressed<=64*1024,'Hosted bundle exceeds Shopify compressed limit');
 console.log('PASS: offline extension compilation and compressed size check; authenticated Shopify CLI build/deploy remain separate.');

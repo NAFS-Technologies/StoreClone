@@ -26,7 +26,7 @@ async function inventoryQuantity(query,id,location){
  return q;
 }
 export async function previewMappedProduct(source,origin,mapping,read,query,{location='',fields={title:true,descriptionHtml:true,vendor:true,productType:true,seo:true,prices:true,cost:true}}={}){
- if(!['simple','variable'].includes(source.type)||source.downloadable||!text(source.name))throw Error(translate('z62'));
+ if(!['simple','variable'].includes(source.type)||source.downloadable||!text(source.name))throw Error(translate('z7l'));
  if(!mapping?.id)throw Error(translate('z63'));
  const {product:dest}=await query(PRODUCT,{id:mapping.id});
  verifyIdentity(dest,origin,source.id);
@@ -42,7 +42,7 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
  const patches=[],quantities=[],used=new Set(),variantBefore=[],additions=[],sourceSkus=new Set(),combos=new Set();
  const images=[];if(fields.fillImages&&dest.status==='DRAFT'&&dest.media?.nodes?.length===0){for(const i of list(source.images)){try{const url=publicHttps(i.src);if(url.origin===new URL(origin).origin&&!url.search&&!url.hash&&/\.(?:jpe?g|png|webp|gif)$/i.test(url.pathname)&&!images.some(x=>x.originalSource===url.href))images.push({originalSource:url.href,mediaContentType:'IMAGE',alt:text(i.alt).slice(0,255)})}catch{}}if(images.length>250)throw Error(translate('z66'));}
  for(const v of raw){
-  if(v.downloadable||source.type==='variable'&&v.status&&v.status!=='publish')throw Error(translate('z67'));
+  if(v.downloadable||source.type==='variable'&&v.status&&v.status!=='publish')throw Error(translate('z7o'));
   if(location){
    if(source.type==='variable'&&(v.manage_stock==='parent'||source.manage_stock===true&&v.manage_stock!==true))throw Error(translate('z68'));
    if(v.manage_stock===true&&!Number.isSafeInteger(v.stock_quantity))throw Error(translate('z69'));
@@ -54,9 +54,9 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
    if(attrs.length!==opts.length||attrs.some(a=>!opts.some(o=>o.name===a.name)))throw Error(translate('z6b'));
    const optionValues=opts.map(o=>{const a=attrs.find(a=>a.name===o.name),values=list(v.attributes).filter(b=>a.id?b.id===a.id:b.name===a.name);if(values.length!==1||!text(values[0].option))throw Error(translate('ty'));return {optionId:o.id,name:text(values[0].option)}});
    const tuple=JSON.stringify(optionValues.map(o=>o.name));
-   if(combos.has(tuple)||dest.variants.nodes.some(d=>JSON.stringify(opts.map(o=>d.selectedOptions?.find(x=>x.name===o.name)?.value))===tuple))throw Error(translate('z6c'));
+   if(combos.has(tuple)||dest.variants.nodes.some(d=>JSON.stringify(opts.map(o=>d.selectedOptions?.find(x=>x.name===o.name)?.value))===tuple))throw Error(translate('z7q'));
    combos.add(tuple);
-   const price=money(v.price),regular=money(v.regular_price);if(price===null||regular===null)throw Error(translate('z6d'));
+   const price=money(v.price),regular=money(v.regular_price);if(price===null||regular===null)throw Error(translate('z6f'));
    const inventoryItem={sku,tracked:true,requiresShipping:v.virtual!==true},addition={optionValues,price,inventoryItem,inventoryPolicy:'DENY',published:false};
    if(Number(regular)>Number(price))addition.compareAtPrice=regular;
    if(v.global_unique_id)addition.barcode=v.global_unique_id;
@@ -89,10 +89,10 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
 export async function mappedProductAction(payload,query){
  const {product:p}=await query(PRODUCT,{id:payload.id});verifyIdentity(p,payload.origin,payload.sourceId);
  if(p.updatedAt!==payload.updatedAt||p.handle!==payload.handle||p.variants.pageInfo.hasNextPage||!same(p.variants.nodes.map(v=>v.id),payload.variantIds))throw Error(translate('z6h'));
- for(const [k,v] of Object.entries(payload.before))if(!same(v,scalarValue(p,k,v)))throw Error(translate('z6i'));
+ for(const [k,v] of Object.entries(payload.before))if(!same(v,scalarValue(p,k,v)))throw Error(translate('z6h'));
  for(const v of payload.variantBefore){
   const a=p.variants.nodes.find(a=>a.id===v.id);
-  if(!a||v.sku!==a.sku||'price' in v&&!sameMoney(v.price,a.price)||'compareAtPrice' in v&&!sameMoney(v.compareAtPrice,a.compareAtPrice??null)||'cost' in v&&!sameMoney(v.cost,a.inventoryItem?.unitCost?.amount??null))throw Error(translate('z6j'));
+  if(!a||v.sku!==a.sku||'price' in v&&!sameMoney(v.price,a.price)||'compareAtPrice' in v&&!sameMoney(v.compareAtPrice,a.compareAtPrice??null)||'cost' in v&&!sameMoney(v.cost,a.inventoryItem?.unitCost?.amount??null))throw Error(translate('z6h'));
  }
  for(const q of payload.quantities)if(await inventoryQuantity(query,q.inventoryItemId,q.locationId)!==q.changeFromQuantity)throw Error(translate('z6k'));
  if(payload.images?.length&&(p.status!=='DRAFT'||p.media?.nodes?.length!==0))throw Error(translate('z6l'));
@@ -150,7 +150,7 @@ export async function previewCustomerMerge(p,id,query){
 export async function customerMergeAction(p,query){
  if(!p||!Object.keys(p.patch).length&&!p.addresses?.length&&!p.tags?.length)return null;
  const {customer:c}=await query(CUSTOMER,{id:p.id});
- if(!c||c.updatedAt!==p.updatedAt||c.defaultEmailAddress?.emailAddress?.toLowerCase()!==p.mail)throw Error(translate('z6y'));
+ if(!c||c.updatedAt!==p.updatedAt||c.defaultEmailAddress?.emailAddress?.toLowerCase()!==p.mail)throw Error(translate('z6h'));
  for(const k of Object.keys(p.patch))if(k==='phone'?c.defaultPhoneNumber?.phoneNumber:c[k])throw Error(translate('z6z'));
  const addresses=missingAddresses(p.addresses,c);
  return async()=>{

@@ -20,7 +20,7 @@ export function publicHttps(value, base) {
   const url = new URL(value, base);
   if (url.protocol !== 'https:' || url.username || url.password || url.port ||
       !/[.][a-z]{2,}$/i.test(url.hostname) || /\.(localhost|local|internal|test)$/i.test(url.hostname)) {
-    throw new Error(translate('yy28'));
+    throw new Error(translate('y1p'));
   }
   return url;
 }

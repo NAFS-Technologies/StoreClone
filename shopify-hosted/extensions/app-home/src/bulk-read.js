@@ -34,7 +34,7 @@ export async function bulkCatalog(kind,query,{fetcher=fetch,stop=()=>false,progr
  if(!Object.hasOwn(docs,kind))throw Error(translate('e_bulk_84'));
  if(stop())throw Error(translate('q2b'));
  const {bulkOperationRunQuery:r}=await query('mutation CatalogBulkRead($document:String!){bulkOperationRunQuery(query:$document){bulkOperation{id status} userErrors{field code}}}',{document:docs[kind]});
- const id=r?.bulkOperation?.id;if(r?.userErrors?.length||!/^gid:\/\/shopify\/BulkOperation\/\d+$/.test(id||''))throw Error(translate('e_bulk_85'));
+ const id=r?.bulkOperation?.id;if(r?.userErrors?.length||!/^gid:\/\/shopify\/BulkOperation\/\d+$/.test(id||''))throw Error(translate('e_bulk_86'));
  let op;
  for(let i=0;i<polls;i++){
   if(stop())throw Error(translate('scan_stopped_the'));

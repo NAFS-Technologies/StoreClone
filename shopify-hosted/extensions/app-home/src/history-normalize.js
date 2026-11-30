@@ -65,7 +65,7 @@ export function normalizeOrder(o,tag,currency,{terminal=false,refundDetails=[]}=
   const refundTransactions=[];
   if(refunds.length||o.status==='refunded'){
    if(!terminal||!paid||!refunds.length||refundDetails.length!==refunds.length||refunds.some(r=>!integer(r.id))||new Set(refunds.map(r=>r.id)).size!==refunds.length||cancellation||!['completed','processing','refunded','on-hold'].includes(o.status))throw Error(translate('z5k'));
-   for(const r of refunds){const d=refundDetails.find(x=>x.id===r.id),when=date(d?.date_created_gmt);if(!d||!when||when<paidAt||Date.parse(when)>Date.now()||typeof r.total!=='string'||!r.total.startsWith('-'))throw Error(translate('z5l'));const n=cents(r.total.slice(1));if(n<=0||cents(d.amount)!==n)throw Error(translate('z5m'));refundTotal+=n;refundTransactions.push({kind:'REFUND',status:'SUCCESS',gateway:'Imported WooCommerce history',processedAt:when,amountSet:bag(n,currency)});}
+   for(const r of refunds){const d=refundDetails.find(x=>x.id===r.id),when=date(d?.date_created_gmt);if(!d||!when||when<paidAt||Date.parse(when)>Date.now()||typeof r.total!=='string'||!r.total.startsWith('-'))throw Error(translate('z5l'));const n=cents(r.total.slice(1));if(n<=0||cents(d.amount)!==n)throw Error(translate('z5n'));refundTotal+=n;refundTransactions.push({kind:'REFUND',status:'SUCCESS',gateway:'Imported WooCommerce history',processedAt:when,amountSet:bag(n,currency)});}
    if(refundTotal>sourceTotal||o.status==='refunded'&&refundTotal!==sourceTotal)throw Error(translate('z5n'));
    financialStatus=refundTotal===sourceTotal?'REFUNDED':'PARTIALLY_REFUNDED';
   }
@@ -114,7 +114,7 @@ export function reviewExport(r,handle){
 export function refundExport(o){
  if(!rows(o.refunds).length)throw Error(translate('z5x'));
  const refunded=rows(o.refunds).reduce((n,r)=>{if(typeof r.total!=='string'||!r.total.startsWith('-'))throw Error(translate('z5y'));return n+cents(r.total.slice(1))},0);
- if(refunded>cents(o.total)||!/^[A-Z]{3}$/.test(o.currency))throw Error(translate('z5z'));
+ if(refunded>cents(o.total)||!/^[A-Z]{3}$/.test(o.currency))throw Error(translate('z5n'));
  return {order_number:String(o.number||o.id),source_order_id:o.id,currency:o.currency,order_total:o.total,refund_total:amount(refunded),source_status:o.status,refund_ids:o.refunds.map(r=>r.id).join('|')};
 }
 export function exportCsv(records){
