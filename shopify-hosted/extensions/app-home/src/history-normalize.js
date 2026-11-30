@@ -15,57 +15,58 @@ export function normalizedPhone(value,country){
  }
  return /^\+[1-9]\d{6,14}$/.test(p)?p:undefined;
 }
-export const cents=x=>{if(typeof x!=='string'||! /^\d+(\.\d{1,2})?$/.test(x))throw Error(translate('unsupported_money_precision'));const [w,f='']=x.split('.');const n=Number(w)*100+Number(f.padEnd(2,'0'));if(!Number.isSafeInteger(n)||n>99999999999)throw Error('Money out of range');return n};
+export const cents=x=>{if(typeof x!=='string'||! /^\d+(\.\d{1,2})?$/.test(x))throw Error(translate('z54'));const [w,f='']=x.split('.');const n=Number(w)*100+Number(f.padEnd(2,'0'));if(!Number.isSafeInteger(n)||n>99999999999)throw Error(translate('z55'));return n};
 const amount=n=>(n/100).toFixed(2);
 const bag=(n,currency)=>({shopMoney:{amount:amount(n),currencyCode:currency}});
 function address(a){
   if(!a||!text(a.address_1)||!text(a.country))return undefined;
-  if(!/^[A-Z]{2}$/.test(a.country))throw Error(translate('e_hist_22'));
+  if(!/^[A-Z]{2}$/.test(a.country))throw Error(translate('z56'));
   return omitEmpty({firstName:text(a.first_name),lastName:text(a.last_name),company:text(a.company),address1:text(a.address_1),address2:text(a.address_2),city:text(a.city),countryCode:a.country,provinceCode:text(a.state,30),zip:text(a.postcode,30),phone:normalizedPhone(a.phone,a.country)});
 }
 export function normalizeCustomer(c,tag){
   const mail=email(c.email),phone=normalizedPhone(c.billing?.phone,c.billing?.country);
-  if(!mail&&!phone)throw Error(translate('e_hist_23'));
+  if(!mail&&!phone)throw Error(translate('z57'));
   const billing=address(c.billing),shipping=address(c.shipping);
   const addresses=[billing,shipping].filter(Boolean).filter((v,i,a)=>a.findIndex(x=>JSON.stringify(x)===JSON.stringify(v))===i);
   return {input:omitEmpty({email:mail,firstName:text(c.first_name),lastName:text(c.last_name),phone,tags:[tag,'storeclone-woocommerce']}),addresses};
 }
 export function normalizeOrder(o,tag,currency,{terminal=false,refundDetails=[]}={}){
-  if(o.currency!==currency)throw Error(translate('order_currency_differs'));
+  if(o.currency!==currency)throw Error(translate('z58'));
   const cancellation=['cancelled','failed'].includes(o.status),refunds=rows(o.refunds);
-  if(!['completed','processing','on-hold','pending'].includes(o.status)&&!(terminal&&(cancellation||o.status==='refunded'))||refunds.length&&!terminal)throw Error(translate('cancelled_failed_refunded'));
-  if(cancellation&&(o.date_paid_gmt||refunds.length))throw Error(translate('paid_cancelled_order'));
-  if(rows(o.fee_lines).length)throw Error(translate('order_has_fees'));
+  if(!['completed','processing','on-hold','pending'].includes(o.status)&&!(terminal&&(cancellation||o.status==='refunded'))||refunds.length&&!terminal)throw Error(translate('z59'));
+  if(cancellation&&(o.date_paid_gmt||refunds.length))throw Error(translate('z5a'));
+  if(rows(o.fee_lines).length)throw Error(translate('z5b'));
   const processedAt=date(o.date_created_gmt);
-  if(!processedAt)throw Error(translate('e_hist_24'));
+  if(!processedAt)throw Error(translate('z5c'));
   const paidAt=date(o.date_paid_gmt),paid=!!paidAt,completedAt=date(o.date_completed_gmt);
-  if(o.date_paid_gmt&&!paidAt||o.date_completed_gmt&&!completedAt||paidAt&&paidAt<processedAt||completedAt&&completedAt<processedAt||[processedAt,paidAt,completedAt].some(d=>d&&Date.parse(d)>Date.now()))throw Error(translate('historical_order_dates'));
-  if(o.status==='completed'&&!paid&&cents(o.total)>0)throw Error(translate('completed_order_has'));
+  if(o.date_paid_gmt&&!paidAt||o.date_completed_gmt&&!completedAt||paidAt&&paidAt<processedAt||completedAt&&completedAt<processedAt||[processedAt,paidAt,completedAt].some(d=>d&&Date.parse(d)>Date.now()))throw Error(translate('z5d'));
+  if(o.status==='completed'&&!paid&&cents(o.total)>0)throw Error(translate('z5e'));
   const sourceTotal=cents(o.total),sourceTax=cents(o.total_tax),sourceDiscount=cents(o.discount_total),sourceShipping=cents(o.shipping_total);
   let lineTotal=0,shippingTotal=0,discountTotal=0,taxTotal=0;
-  const tax=(value,net,title)=>{const n=cents(value);taxTotal+=n;if(!n)return [];if(!net)throw Error(translate('tax_on_a'));return [{title,rate:(n/net).toFixed(8),priceSet:bag(n,currency)}]};
+  const tax=(value,net,title)=>{const n=cents(value);taxTotal+=n;if(!n)return [];if(!net)throw Error(translate('z5f'));return [{title,rate:(n/net).toFixed(8),priceSet:bag(n,currency)}]};
   const lineItems=rows(o.line_items).map(l=>{
-    if(!integer(l.quantity)||!text(l.name))throw Error('Invalid order line item');
+    if(!integer(l.quantity)||!text(l.name))throw Error(translate('z5g'));
     const net=cents(l.total),subtotal=cents(l.subtotal);
-    if(subtotal<net||net%l.quantity!==0)throw Error(translate('order_line_price'));
+    if(subtotal<net||net%l.quantity!==0)throw Error(translate('z5h'));
     discountTotal+=subtotal-net;lineTotal+=net;
     const taxLines=tax(l.total_tax,net,'WooCommerce item tax');
     // Net prices preserve exact historical totals without reapplying live discounts.
     return {title:text(l.name),sku:text(l.sku)||undefined,quantity:l.quantity,priceSet:bag(net/l.quantity,currency),taxable:taxLines.length>0,taxLines,sourceProductId:l.product_id,sourceVariationId:l.variation_id,originalSubtotal:amount(subtotal)};
   });
-  if(!lineItems.length||lineItems.length>250)throw Error(translate('e_hist_25'));
+  if(!lineItems.length||lineItems.length>250)throw Error(translate('z5i'));
   const shippingLines=rows(o.shipping_lines).map(l=>{const net=cents(l.total);shippingTotal+=net;return {title:text(l.method_title)||'Shipping',priceSet:bag(net,currency),taxLines:tax(l.total_tax,net,'WooCommerce shipping tax')}});
-  if(shippingTotal!==sourceShipping||discountTotal!==sourceDiscount||taxTotal!==sourceTax||lineTotal+shippingTotal+taxTotal!==sourceTotal)throw Error(translate('e_hist_26'));
+  if(shippingTotal!==sourceShipping||discountTotal!==sourceDiscount||taxTotal!==sourceTax||lineTotal+shippingTotal+taxTotal!==sourceTotal)throw Error(translate('z5j'));
   const mail=email(o.billing?.email);
   let financialStatus=paid?'PAID':'PENDING',refundTotal=0;
   const refundTransactions=[];
   if(refunds.length||o.status==='refunded'){
-   if(!terminal||!paid||!refunds.length||refundDetails.length!==refunds.length||refunds.some(r=>!integer(r.id))||new Set(refunds.map(r=>r.id)).size!==refunds.length||cancellation||!['completed','processing','refunded','on-hold'].includes(o.status))throw Error(translate('refund_history_incomplete'));
-   for(const r of refunds){const d=refundDetails.find(x=>x.id===r.id),when=date(d?.date_created_gmt);if(!d||!when||when<paidAt||Date.parse(when)>Date.now()||typeof r.total!=='string'||!r.total.startsWith('-'))throw Error(translate('refund_date_or'));const n=cents(r.total.slice(1));if(n<=0||cents(d.amount)!==n)throw Error(translate('e_hist_27'));refundTotal+=n;refundTransactions.push({kind:'REFUND',status:'SUCCESS',gateway:'Imported WooCommerce history',processedAt:when,amountSet:bag(n,currency)});}
-   if(refundTotal>sourceTotal||o.status==='refunded'&&refundTotal!==sourceTotal)throw Error(translate('e_hist_28'));
+   if(!terminal||!paid||!refunds.length||refundDetails.length!==refunds.length||refunds.some(r=>!integer(r.id))||new Set(refunds.map(r=>r.id)).size!==refunds.length||cancellation||!['completed','processing','refunded','on-hold'].includes(o.status))throw Error(translate('z5k'));
+   for(const r of refunds){const d=refundDetails.find(x=>x.id===r.id),when=date(d?.date_created_gmt);if(!d||!when||when<paidAt||Date.parse(when)>Date.now()||typeof r.total!=='string'||!r.total.startsWith('-'))throw Error(translate('z5l'));const n=cents(r.total.slice(1));if(n<=0||cents(d.amount)!==n)throw Error(translate('z5m'));refundTotal+=n;refundTransactions.push({kind:'REFUND',status:'SUCCESS',gateway:'Imported WooCommerce history',processedAt:when,amountSet:bag(n,currency)});}
+   if(refundTotal>sourceTotal||o.status==='refunded'&&refundTotal!==sourceTotal)throw Error(translate('z5n'));
    financialStatus=refundTotal===sourceTotal?'REFUNDED':'PARTIALLY_REFUNDED';
   }
   const attributes=[{key:'WooCommerce order number',value:text(String(o.number||o.id))},{key:'WooCommerce status',value:o.status},{key:'WooCommerce payment method',value:text(o.payment_method_title||o.payment_method)},{key:'WooCommerce original discount',value:amount(sourceDiscount)}];
+  if(completedAt)attributes.push({key:'WooCommerce completed UTC',value:completedAt});
   if(cancellation||refundTotal)attributes.push({key:'WooCommerce terminal history',value:o.status},{key:'WooCommerce original modified date',value:text(o.date_modified_gmt)||processedAt});
   if(refundTotal)attributes.push({key:'WooCommerce recorded refund total',value:amount(refundTotal)});
   if(rows(o.coupon_lines).length)attributes.push({key:'WooCommerce coupon codes',value:rows(o.coupon_lines).map(c=>text(c.code,50)).join(', ').slice(0,255)});
@@ -75,20 +76,20 @@ export function normalizeOrder(o,tag,currency,{terminal=false,refundDetails=[]}=
 export function normalizeCoupon(c,currency,sourceCurrency,mapping){
   const products=rows(c.product_ids),collections=rows(c.product_categories);
   // Never broaden exclusions, mixed scopes, email restrictions or prior usage.
-  if(!['percent','fixed_cart','fixed_product'].includes(c.discount_type)||c.free_shipping||c.exclude_sale_items||c.individual_use===false||['excluded_product_ids','excluded_product_categories','email_restrictions'].some(k=>rows(c[k]).length)||Number(c.maximum_amount)>0||Number(c.limit_usage_to_x_items)>0||Number(c.usage_count)>0||Number(c.usage_limit_per_user)>1||products.length&&collections.length)throw Error(translate('coupon_restrictions_or'));
-  if((products.length||collections.length)&&(!mapping||products.length!==rows(mapping.productIds).length||collections.length!==rows(mapping.collectionIds).length||products.length>250||collections.length>250))throw Error(translate('e_hist_29'));
-  if(c.discount_type==='fixed_cart'&&(products.length||collections.length))throw Error(translate('cart_discount_restricted'));
+  if(!['percent','fixed_cart','fixed_product'].includes(c.discount_type)||c.free_shipping||c.exclude_sale_items||c.individual_use===false||['excluded_product_ids','excluded_product_categories','email_restrictions'].some(k=>rows(c[k]).length)||Number(c.maximum_amount)>0||Number(c.limit_usage_to_x_items)>0||Number(c.usage_count)>0||Number(c.usage_limit_per_user)>1||products.length&&collections.length)throw Error(translate('z5o'));
+  if((products.length||collections.length)&&(!mapping||products.length!==rows(mapping.productIds).length||collections.length!==rows(mapping.collectionIds).length||products.length>250||collections.length>250))throw Error(translate('z5p'));
+  if(c.discount_type==='fixed_cart'&&(products.length||collections.length))throw Error(translate('z5q'));
   const code=text(c.code,100),value=cents(c.amount);
-  if(!code||value<=0||c.discount_type==='percent'&&value>10000||c.discount_type!=='percent'&&sourceCurrency!==currency)throw Error(translate('e_hist_30'));
+  if(!code||value<=0||c.discount_type==='percent'&&value>10000||c.discount_type!=='percent'&&sourceCurrency!==currency)throw Error(translate('z5r'));
   const endsAt=date(c.date_expires_gmt);
-  if(endsAt&&new Date(endsAt)<=new Date())throw Error(translate('e_hist_31'));
+  if(endsAt&&new Date(endsAt)<=new Date())throw Error(translate('z5s'));
   const startsAt='2099-01-01T00:00:00.000Z';
   const items=products.length?{products:{productsToAdd:mapping.productIds}}:collections.length?{collections:{add:mapping.collectionIds}}:{all:true};
   const input={title:code,code,startsAt,customerSelection:{all:true},customerGets:{items,value:c.discount_type==='percent'?{percentage:value/10000}:{discountAmount:{amount:amount(value),appliesOnEachItem:c.discount_type==='fixed_product'}}},appliesOncePerCustomer:Number(c.usage_limit_per_user)===1};
   // WooCommerce minimum spend can include tax. Preserve it as review metadata
   // on an inactive discount instead of silently claiming identical eligibility.
   if(Number(c.minimum_amount)>0){
-   if(!mapping||sourceCurrency!==currency||products.length||collections.length)throw Error(translate('coupon_minimum_subtotal'));
+   if(!mapping||sourceCurrency!==currency||products.length||collections.length)throw Error(translate('z5t'));
    input.minimumRequirement={subtotal:{greaterThanOrEqualToSubtotal:amount(cents(c.minimum_amount))}};
    input.tags=['storeclone-review-minimum-subtotal'];
   }
@@ -99,16 +100,16 @@ export function normalizeCoupon(c,currency,sourceCurrency,mapping){
 
 // Keep review export values safe for spreadsheets and omit identity by default.
 export function reviewExport(r,handle){
- if(r.status!=='approved'||!Number.isInteger(r.rating)||r.rating<1||r.rating>5||!handle)throw Error(translate('review_is_unapproved'));
- const d=date(r.date_created_gmt);if(!d)throw Error('Review date unavailable');
+ if(r.status!=='approved'||!Number.isInteger(r.rating)||r.rating<1||r.rating>5||!handle)throw Error(translate('z5u'));
+ const d=date(r.date_created_gmt);if(!d)throw Error(translate('z5v'));
  const body=text(String(r.review||'').replace(/<[^>]*>/g,' '),5000);
- if(!body)throw Error('Review body is empty');
+ if(!body)throw Error(translate('z5w'));
  return {product_handle:handle,title:'',body,rating:r.rating,review_date:d.slice(0,10).split('-').reverse().join('/'),reviewer_name:'',reviewer_email:'',curated:'not-yet'};
 }
 export function refundExport(o){
- if(!rows(o.refunds).length)throw Error('No recorded refunds');
- const refunded=rows(o.refunds).reduce((n,r)=>{if(typeof r.total!=='string'||!r.total.startsWith('-'))throw Error('Invalid refund value');return n+cents(r.total.slice(1))},0);
- if(refunded>cents(o.total)||!/^[A-Z]{3}$/.test(o.currency))throw Error(translate('e_hist_32'));
+ if(!rows(o.refunds).length)throw Error(translate('z5x'));
+ const refunded=rows(o.refunds).reduce((n,r)=>{if(typeof r.total!=='string'||!r.total.startsWith('-'))throw Error(translate('z5y'));return n+cents(r.total.slice(1))},0);
+ if(refunded>cents(o.total)||!/^[A-Z]{3}$/.test(o.currency))throw Error(translate('z5z'));
  return {order_number:String(o.number||o.id),source_order_id:o.id,currency:o.currency,order_total:o.total,refund_total:amount(refunded),source_status:o.status,refund_ids:o.refunds.map(r=>r.id).join('|')};
 }
 export function exportCsv(records){

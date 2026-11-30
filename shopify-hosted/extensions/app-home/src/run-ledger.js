@@ -18,7 +18,7 @@ export function advanceWatermarks(previous,report,window={}){
  for(const m of report.modules){
   if(!deltaEntities.includes(m.entity)||m.state!=='complete'||m.review||m.auditMissing||m.processed!==m.total)continue;
   const end=window.modified_before||report.startedAt,old=marks[m.entity];
-  if(!Number.isFinite(Date.parse(end))||old&&window.modified_after&&Date.parse(window.modified_after)>Date.parse(old))continue;
+  if(!Number.isFinite(Date.parse(end))||window.modified_after&&(!old||Date.parse(window.modified_after)>Date.parse(old)))continue;
   if(!old||Date.parse(end)>Date.parse(old))marks[m.entity]=end;
  }
  return marks;
@@ -32,7 +32,7 @@ export function savedChangeWindow(ledger,origin,selected,now=Date.now()){
 const keyPattern=/(?:ck_|cs_)[a-f0-9]{40}/i;
 function resumeSettings(c){
  const fx=Number(c.fx??1),stock=c.stock||'',blogHandle=c.blogHandle||'';
- if(!Number.isFinite(fx)||fx<=0||fx>1e6||stock&&!/^gid:\/\/shopify\/Location\/\d+$/.test(stock)||blogHandle&&!/^[a-z0-9][a-z0-9-]{0,254}$/.test(blogHandle))throw Error(translate('e_run__73'));
+ if(!Number.isFinite(fx)||fx<=0||fx>1e6||stock&&!/^gid:\/\/shopify\/Location\/\d+$/.test(stock)||blogHandle&&!/^[a-z0-9][a-z0-9-]{0,254}$/.test(blogHandle))throw Error(translate('z4q'));
  return {selected:[...new Set((c.selected||[]).filter(k=>allowedEntities.has(k)))],fx,stock,blogHandle,window:cutoverWindow(c.window?.modified_after,c.window?.modified_before),...Object.fromEntries(['demo','bulk','addVariants','fillImages','mergeCollections'].map(k=>[k,c[k]===true])),fields:Object.fromEntries(['images','description','vendor','tags','collections','metadata'].map(k=>[k,c.fields?.[k]!==false])),updateFields:Object.fromEntries(['title','descriptionHtml','vendor','productType','seo','prices','cost'].map(k=>[k,c.updateFields?.[k]!==false]))};
 }
 export async function fingerprint(value){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value)))),b=>b.toString(16).padStart(2,'0')).join('')}
@@ -45,31 +45,31 @@ export function compactReport(r){
  const out={origin:r.origin,destination:r.destination,startedAt:r.startedAt,finishedAt:r.finishedAt,demo:r.demo===true,state:r.state,modules:r.modules.map(m=>{
   const row={entity:m.entity,total:m.total??null,state:m.state};
   for(const k of ['processed','created','skipped','review','exported','verified','mapped','auditMissing','nextPage','omittedExceptions'])row[k]=n(m[k]);
-  row.exceptions=(m.exceptions||[]).slice(0,25).map(x=>({...(x.handle?{handle:clip(x.handle,255)}:{}),...(x.page?{page:n(x.page)}:{}),...(x.position?{position:n(x.position)}:{}),reason:[translate('historical_order_address'),translate('incremental_existing_order'),translate('incremental_missing_source')].includes(x.reason)?x.reason:'Review source and destination.'}));
+  row.exceptions=(m.exceptions||[]).slice(0,25).map(x=>({...(x.handle?{handle:clip(x.handle,255)}:{}),...(x.page?{page:n(x.page)}:{}),...(x.position?{position:n(x.position)}:{}),reason:[translate('z0'),translate('z1e'),translate('z43')].includes(x.reason)?x.reason:'Review source and destination.'}));
   row.omittedExceptions+=Math.max(0,(m.exceptions||[]).length-row.exceptions.length);
   if(m.pageBase)row.pageBase=Object.fromEntries(['processed','created','skipped','review','verified','exported','omittedExceptions'].map(k=>[k,n(m.pageBase[k])]));
-  for(const k of ['pageFingerprint','previousPageFingerprint'])if(m[k]!==undefined){if(!hash(m[k]))throw Error(translate('e_run__74'));row[k]=m[k]}
+  for(const k of ['pageFingerprint','previousPageFingerprint'])if(m[k]!==undefined){if(!hash(m[k]))throw Error(translate('z4r'));row[k]=m[k]}
   return row;
  })};
- if(keyPattern.test(JSON.stringify(out)))throw Error(translate('checkpoint_may_contain'));
+ if(keyPattern.test(JSON.stringify(out)))throw Error(translate('z4s'));
  return out;
 }
 function validate(value){
- if(!value||value.version!==2||!safeId(value.id)||!hash(value.fingerprint)||!statuses.has(value.report?.state)||!Array.isArray(value.report.modules)||value.report.modules.length>20||value.report.modules.some(m=>!allowedEntities.has(m.entity)||!statuses.has(m.state)||!Array.isArray(m.exceptions)||m.exceptions.length>25)||value.lease!==null&&(!safeId(value.lease?.id)||!Number.isSafeInteger(value.lease?.updated)))throw Error(translate('stored_full_migration'));
- if(value.history&&(!Array.isArray(value.history)||value.history.length>5||value.history.some(r=>!statuses.has(r?.state)||!Array.isArray(r.modules)||r.modules.length>20||r.modules.some(m=>!allowedEntities.has(m.entity)||!statuses.has(m.state)))))throw Error(translate('e_run__75'));
- if(value.watermarks&&Object.entries(value.watermarks).some(([k,v])=>!deltaEntities.includes(k)||typeof v!=='string'||!Number.isFinite(Date.parse(v))))throw Error(translate('e_run__76'));
- const raw=JSON.stringify(value);if(keyPattern.test(raw)||new TextEncoder().encode(raw).byteLength>MAX_BYTES)throw Error(translate('full_migration_checkpoint'));
+ if(!value||value.version!==2||!safeId(value.id)||!hash(value.fingerprint)||!statuses.has(value.report?.state)||!Array.isArray(value.report.modules)||value.report.modules.length>20||value.report.modules.some(m=>!allowedEntities.has(m.entity)||!statuses.has(m.state)||!Array.isArray(m.exceptions)||m.exceptions.length>25)||value.lease!==null&&(!safeId(value.lease?.id)||!Number.isSafeInteger(value.lease?.updated)))throw Error(translate('z4t'));
+ if(value.history&&(!Array.isArray(value.history)||value.history.length>5||value.history.some(r=>!statuses.has(r?.state)||!Array.isArray(r.modules)||r.modules.length>20||r.modules.some(m=>!allowedEntities.has(m.entity)||!statuses.has(m.state)))))throw Error(translate('z4u'));
+ if(value.watermarks&&Object.entries(value.watermarks).some(([k,v])=>!deltaEntities.includes(k)||typeof v!=='string'||!Number.isFinite(Date.parse(v))))throw Error(translate('z4v'));
+ const raw=JSON.stringify(value);if(keyPattern.test(raw)||new TextEncoder().encode(raw).byteLength>MAX_BYTES)throw Error(translate('z4w'));
  return value.settings?{...value,settings:resumeSettings(value.settings)}:value;
 }
 export async function readRunLedger(query){
  const {currentAppInstallation:a}=await query('query FullRunLedger{currentAppInstallation{id metafield(namespace:"storeclone",key:"full_run_v2"){value compareDigest}}}');
- if(!/^gid:\/\/shopify\/AppInstallation\/\d+$/.test(a?.id||'')||a.metafield&&typeof a.metafield.compareDigest!=='string')throw Error(translate('shopify_full_run'));
+ if(!/^gid:\/\/shopify\/AppInstallation\/\d+$/.test(a?.id||'')||a.metafield&&typeof a.metafield.compareDigest!=='string')throw Error(translate('z4x'));
  return {ownerId:a.id,digest:a.metafield?.compareDigest??null,value:a.metafield?validate(JSON.parse(a.metafield.value)):null};
 }
 async function save(query,snapshot,value){
  const raw=JSON.stringify(validate(value));
  const {metafieldsSet:r}=await query('mutation FullRunSave($fields:[MetafieldsSetInput!]!){metafieldsSet(metafields:$fields){metafields{compareDigest} userErrors{code field}}}',{fields:[{ownerId:snapshot.ownerId,namespace:'storeclone',key:KEY,type:'json',value:raw,compareDigest:snapshot.digest}]});
- if(r?.userErrors?.length||typeof r?.metafields?.[0]?.compareDigest!=='string')throw Error(translate('another_session_changed'));
+ if(r?.userErrors?.length||typeof r?.metafields?.[0]?.compareDigest!=='string')throw Error(translate('z4y'));
  return {ownerId:snapshot.ownerId,digest:r.metafields[0].compareDigest,value};
 }
 export function previousRunSummaries(previous){
@@ -82,14 +82,14 @@ export function cutoverReady(selected,demo,confirmed){return confirmed&&!demo&&[
 export async function openRunLedger(query,preview,report,{resume=false,now=Date.now()}={}){
  let snapshot=await readRunLedger(query);const previous=snapshot.value,signature=await previewFingerprint(preview);
  const lease={id:crypto.randomUUID(),updated:now};
- if(previous?.lease&&now-previous.lease.updated<LEASE)throw Error(translate('another_full_migration'));
+ if(previous?.lease&&now-previous.lease.updated<LEASE)throw Error(translate('z4z'));
  let value;
  if(resume){
-  if(previous&&!previous.settings)throw Error(translate('older_checkpoint'));
-  if(!previous||previous.fingerprint!==signature||!['running','paused','interrupted'].includes(previous.report.state))throw Error(translate('resume_requires_the'));
+  if(previous&&!previous.settings)throw Error(translate('z2q'));
+  if(!previous||previous.fingerprint!==signature||!['running','paused','interrupted'].includes(previous.report.state))throw Error(translate('z50'));
   value={...previous,lease,report:{...previous.report,state:'running'}};
  }else{
-  if(previous&&['running','paused','interrupted'].includes(previous.report.state))throw Error(translate('an_unfinished_full'));
+  if(previous&&['running','paused','interrupted'].includes(previous.report.state))throw Error(translate('z51'));
   value={version:2,id:crypto.randomUUID(),fingerprint:signature,lease,settings:resumeSettings(preview.config),report:compactReport(report),watermarks:previous?.report.origin===report.origin?previous.watermarks||{}:{},history:previousRunSummaries(previous)};
  }
  snapshot=await save(query,snapshot,value);
@@ -99,10 +99,10 @@ export async function openRunLedger(query,preview,report,{resume=false,now=Date.
  }};
 }
 export async function closeRunLedger(query,confirmed=false,now=Date.now()){
- if(!confirmed)throw Error(translate('confirm_closing_the'));
+ if(!confirmed)throw Error(translate('z52'));
  const s=await readRunLedger(query);
  if(!s.value)return;
- if(s.value.lease&&now-s.value.lease.updated<LEASE)throw Error(translate('a_full_migration'));
+ if(s.value.lease&&now-s.value.lease.updated<LEASE)throw Error(translate('z53'));
  await save(query,s,{...s.value,lease:null,report:{...s.value.report,state:'review'}});
 }
 export function reportRows(report){
