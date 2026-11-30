@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {prepareImport} from '../shopify-hosted/extensions/app-home/src/catalog.js';
 import {importCatalog} from '../shopify-hosted/extensions/app-home/src/admin.js';
+import {checkHistoricalOrders} from '../shopify-hosted/extensions/app-home/src/additional.js';
 
 const source = 'https://source.example.com';
 const domain = 'destination.myshopify.com';
@@ -26,6 +27,25 @@ const destination = () => ({
 const fetchPage = async url => ({
   ok: true,
   json: async () => new URL(url).pathname === '/collections.json' ? {collections} : {products},
+});
+
+test('historical order access reads only a timestamp after checking the installed scope', async () => {
+  const check = (handles, nodes) => checkHistoricalOrders(async (operation, variables) => {
+    if (operation.startsWith('query HistoryPermissions')) {
+      return {currentAppInstallation: {accessScopes: handles.map(handle => ({handle}))}};
+    }
+    assert.ok(handles.includes('read_all_orders'));
+    assert.match(operation, /orders\(first:1,sortKey:CREATED_AT,query:\$q\)\{nodes\{createdAt\}\}/);
+    const cutoff = variables.q.match(/^created_at:<'(.+)'$/)?.[1];
+    const ageInDays = (Date.now() - Date.parse(cutoff)) / 86400000;
+    assert.ok(ageInDays >= 60 && ageInDays < 61);
+    return {orders: {nodes}};
+  });
+  const handles = ['write_orders', 'read_all_orders'];
+  assert.equal(await check(handles, [{createdAt: '2020-01-01T00:00:00Z'}]), true);
+  assert.equal(await check(handles, []), false);
+  await assert.rejects(check(handles, [{createdAt: new Date().toISOString()}]), /outside the requested date range/);
+  await assert.rejects(check(['write_orders'], []), /Missing Shopify permissions: read_all_orders/);
 });
 
 test('hosted preview samples across types and creates only confirmed new drafts and collections', async () => {

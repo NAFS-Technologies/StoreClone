@@ -25,6 +25,16 @@ export async function verifyAccess(query,entity){
  if(missing.length)throw Error('Missing Shopify permissions: '+missing.join(', ')+'. Update the app registration and reauthorize.');
  return shop;
 }
+export async function checkHistoricalOrders(query = adminQuery) {
+  await verifyAccess(query, 'orders_audit');
+  const cutoff = Date.now() - 60 * 24 * 60 * 60 * 1000;
+  const {orders} = await query('query HistoricalOrderAccess($q:String!){orders(first:1,sortKey:CREATED_AT,query:$q){nodes{createdAt}}}', {
+    q: `created_at:<'${new Date(cutoff).toISOString()}'`,
+  });
+  const [order] = orders.nodes;
+  if (order && !(Date.parse(order.createdAt) < cutoff)) throw Error('Order outside the requested date range.');
+  return Boolean(order);
+}
 export async function sourcePage(conn,entity,page,fetcher,params={},perPage=100){
  const path={refund_archive:'orders',orders_audit:'orders',reviews:'products/reviews',redirects:'products',product_updates:'products',customer_merge:'customers',category_menu:'products/categories'}[entity]||entity;
  if(['pages','posts','media'].includes(entity)){

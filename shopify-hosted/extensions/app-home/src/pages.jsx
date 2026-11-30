@@ -1,4 +1,5 @@
 import {useEffect,useMemo,useState} from 'preact/hooks';
+import {checkHistoricalOrders} from './additional.js';
 import {migrationPath,resourceStatus,filterResources,pageRows} from './workspace.js';
 
 const fmt=n=>Number(n||0).toLocaleString();
@@ -189,14 +190,32 @@ export function Activity({activePlan:p,activeId,phase,results,busy,progress,erro
 }
 export function Settings({identity,prefs,save,saved,pending,archive,clearBlock,busy,error}){
   const [form,setForm]=useState(prefs),[saving,setSaving]=useState(false),[archiveConfirm,setArchiveConfirm]=useState(false),[resolveConfirm,setResolveConfirm]=useState(false);
+  const [orderCheck,setOrderCheck]=useState(null);
   useEffect(()=>setForm(prefs),[prefs]);
   const dirty=JSON.stringify(form)!==JSON.stringify(prefs);
   async function submit(){setSaving(true);try{await save(form)}finally{setSaving(false)}}
+  async function verifyOrders(){
+    setOrderCheck({pending:true});
+    try{
+      const hasOlderOrder=await checkHistoricalOrders();
+      setOrderCheck(hasOlderOrder
+        ? {tone:'success',message:'Verified an order older than 60 days.'}
+        : {tone:'info',message:'read_all_orders granted. No orders older than 60 days found.'});
+    }catch(error){
+      setOrderCheck({tone:'critical',message:error.message});
+    }
+  }
   return <s-page heading="Settings">
     <s-button slot="primary-action" variant="primary" disabled={!dirty||saving} loading={saving} onClick={submit}>Save</s-button>
     {dirty&&<s-button slot="secondary-actions" onClick={()=>setForm(prefs)} disabled={saving}>Discard</s-button>}
     <s-section heading="Migration defaults"><s-stack gap="base"><s-number-field label="Products to sample (%)" value={form.percentage} min={1} max={100} step={1} onInput={e=>setForm({...form,percentage:inputValue(e)})}/><s-checkbox label="Demo migration by default" checked={form.demo} onChange={e=>setForm({...form,demo:checkedValue(e)})}/><FieldChoices fields={form.fields} setFields={fields=>setForm({...form,fields})}/></s-stack></s-section>
     <Notice error={error}/>
+    <s-section heading="Historical order access">
+      <s-stack gap="base">
+        <s-button onClick={verifyOrders} loading={orderCheck?.pending}>Verify historical order access</s-button>
+        {orderCheck?.message&&<s-banner tone={orderCheck.tone}>{orderCheck.message}</s-banner>}
+      </s-stack>
+    </s-section>
     {!pending&&saved?.active?.rows?.some(r=>r.kind==='product'&&r.state==='created'&&r.updatedAt)&&<s-section heading="Archive selected migration drafts"><s-paragraph>Only unchanged drafts from the latest batch qualify; no product, image or collection is deleted.</s-paragraph><s-checkbox label="I have reviewed these drafts and want to archive individual products." checked={archiveConfirm} onChange={e=>setArchiveConfirm(checkedValue(e))}/><Table rows={saved.active.rows.filter(r=>r.kind==='product'&&r.state==='created'&&r.updatedAt)} columns={[{label:'Product'},{label:'Action'}]} renderRow={r=>[r.handle,<s-button disabled={!!busy||!archiveConfirm} onClick={()=>{setArchiveConfirm(false);archive(r.handle)}}>Archive draft</s-button>]}/></s-section>}
     {!pending&&!!saved?.blocked?.length&&<s-section heading="Uncertain outcomes"><s-paragraph>Inspect Shopify before clearing a block. Clearing permits a fresh preview; it does not replay a write.</s-paragraph><s-checkbox label="I manually reviewed the destination record." checked={resolveConfirm} onChange={e=>setResolveConfirm(checkedValue(e))}/><Table rows={saved.blocked} columns={[{label:'Source identity'},{label:'Action'}]} renderRow={r=>[r.join(' · '),<s-button disabled={!!busy||!resolveConfirm} onClick={()=>{setResolveConfirm(false);clearBlock(r)}}>Clear block</s-button>]}/></s-section>}
     <s-section heading="Data and privacy"><s-paragraph>Migration checkpoints, history and named presets are stored in Shopify. Device-local previews and preferences contain no source credentials or raw catalog payloads. Imports require this extension to remain open.</s-paragraph></s-section>
