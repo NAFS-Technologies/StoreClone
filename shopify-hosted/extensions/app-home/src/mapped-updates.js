@@ -175,12 +175,12 @@ export async function customerMergeAction(p,query){
 }
 
 export function mappedGroups(p){
- return Object.keys(p.scalar).concat(p.patches.length?['prices','cost']:[],p.quantities.length?'stock':[],p.additions?.length?'additions':[],p.images?.length?'images':[]);
+ return Object.keys(p.scalar).concat('prices','cost','stock','additions','images');
 }
 export function selectMappedGroups(p,accept){
  const q={...p,scalar:Object.fromEntries(Object.entries(p.scalar).filter(([k])=>accept(k)))};
- q.patches=p.patches.map(v=>{const a={...v};if(!accept('prices')){delete a.price;delete a.compareAtPrice}if(!accept('cost'))delete a.inventoryItem;return a}).filter(v=>Object.keys(v).length>1);
- for(const [k,g] of [['quantities','stock'],['additions','additions'],['images','images']])q[k]=accept(g)?p[k]||[]:[];
+ q.patches=p.patches.map(v=>Object.fromEntries(Object.entries(v).filter(([k])=>k==='id'||accept(k==='inventoryItem'?'cost':'prices')))).filter(v=>Object.keys(v).length>1);
+ for(const k of ['quantities','additions','images'])q[k]=accept(k==='quantities'?'stock':k)?p[k]||[]:[];
  q.changeCount=Object.keys(q.scalar).length+q.patches.length+q.quantities.length+q.additions.length+q.images.length;
  return q;
 }
