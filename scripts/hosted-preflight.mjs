@@ -2,7 +2,7 @@ import {readFileSync,readdirSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {parseExpressionAt} from 'acorn';
 import {parse} from 'graphql';
-import {checkShop,requiredScopes} from './shopify-preflight.mjs';
+import {checkShop,requiredScopes,readOnlyGql} from './shopify-preflight.mjs';
 
 const DYNAMIC={
  HistoryContent:[
@@ -45,10 +45,16 @@ export function hostedConfig(env=process.env){
  if(!/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(domain)||typeof token!=='string'||!token.trim())throw Error('Configure an authorized development-store domain and Admin API token.');
  return {role:'hosted-development',domain,token};
 }
+export async function verifyDevelopmentShop(config,options={}){
+ const {shop}=await readOnlyGql(config,'query HostedDevelopmentGuard{shop{myshopifyDomain plan{partnerDevelopment}}}',options);
+ if(shop?.myshopifyDomain?.toLowerCase()!==config.domain||shop.plan?.partnerDevelopment!==true)throw Error('Select an authorized Shopify partner development store.');
+ return true;
+}
 async function main(){
  const documents=hostedDocuments();
  if(process.argv.includes('--syntax-only')){console.log('Parsed '+documents.length+' hosted GraphQL documents; no network or mutations.');return;}
  const config=hostedConfig(),scopes=requiredScopes(readFileSync(new URL('../shopify-hosted/shopify.app.toml',import.meta.url),'utf8'));
+ await verifyDevelopmentShop(config);
  const result=await checkShop(config,documents,scopes);
  console.log(JSON.stringify(result,null,2));
  if(!result.passed)process.exitCode=1;

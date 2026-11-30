@@ -45,3 +45,11 @@ Measure representative live throughput, memory, rate limits and long foreground 
 ## Evidence boundaries
 
 A successful build, green CI and inspection of an older installed version are separate evidence. Record the exact version/store used for live verification. A submitted mutation becomes verified only after reconciliation; a merged PR does not mean installed stores are updated.
+
+## Repeatable scale benchmark and development preflight
+
+Run `npm run benchmark:hosted` (Node 24). The CI scale job processes 132,000 synthetic customers and 198,000 synthetic orders through the actual paged normalization path and 100,001 refund-archive rows through the full checkpointed export path, including pause/resume. It reports retained heap samples, elapsed time and source-read count. It does not simulate real Shopify writes, API latency, external automations or rate limits, and the Node heap measurements are not Shopify browser measurements.
+
+For the read-only live API gate, configure the GitHub environment `storeclone-development` with required reviewers, main-branch deployment restriction, variable `STORECLONE_HOSTED_TEST_SHOP` (a partner development shop's myshopify.com domain), and secret `STORECLONE_HOSTED_TEST_TOKEN` (an authorized token from that development installation). Run **Validate hosted development-store API** from Actions on main. The preflight refuses a non-development or mismatched shop, verifies the pinned API version, validates granted scopes and introspects the GraphQL schema. It performs no mutations and prints no tokens or customer data. Do not add real store credentials to source code.
+
+After the API gate passes, install the exact release version in a development store, use synthetic WooCommerce fixtures, and complete the write/side-effect cases above. Shopify documents a five-order-per-minute creation limit for trial/development stores: https://shopify.dev/docs/api/admin-graphql/latest/mutations/orderCreate. Do not use that rate or the synthetic benchmark rate to predict paid-store migration duration. Measure a representative authorized migration separately. The extension remains foreground-only.
