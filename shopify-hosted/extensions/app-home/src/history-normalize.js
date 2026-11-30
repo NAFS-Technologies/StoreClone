@@ -7,20 +7,28 @@ const email=x=>/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text(x))?text(x).toLowerCase():
 const date=x=>{if(typeof x!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)?$/.test(x))return undefined;const d=new Date(/Z$|[+-]\d\d:\d\d$/.test(x)?x:x+'Z'),calendar=new Date(x.slice(0,19)+'Z');return Number.isFinite(d.getTime())&&Number.isFinite(calendar.getTime())&&calendar.toISOString().slice(0,19)===x.slice(0,19)?d.toISOString():undefined};
 const quote=x=>'"'+String(x).replace(/\\/g,'\\\\').replace(/"/g,'\\"')+'"';
 const integer=x=>Number.isSafeInteger(x)&&x>0;
+export function normalizedPhone(value,country){
+ let p=text(value).replace(/[\s().-]/g,'');
+ if(country==='BD'){
+  if(/^01[3-9]\d{8}$/.test(p))p='+880'+p.slice(1);
+  else if(/^(?:00)?8801[3-9]\d{8}$/.test(p))p='+'+p.replace(/^00/,'');
+ }
+ return /^\+[1-9]\d{6,14}$/.test(p)?p:undefined;
+}
 export const cents=x=>{if(typeof x!=='string'||! /^\d+(\.\d{1,2})?$/.test(x))throw Error(translate('unsupported_money_precision'));const [w,f='']=x.split('.');const n=Number(w)*100+Number(f.padEnd(2,'0'));if(!Number.isSafeInteger(n)||n>99999999999)throw Error('Money out of range');return n};
 const amount=n=>(n/100).toFixed(2);
 const bag=(n,currency)=>({shopMoney:{amount:amount(n),currencyCode:currency}});
 function address(a){
   if(!a||!text(a.address_1)||!text(a.country))return undefined;
   if(!/^[A-Z]{2}$/.test(a.country))throw Error('Unsupported address country');
-  return omitEmpty({firstName:text(a.first_name),lastName:text(a.last_name),company:text(a.company),address1:text(a.address_1),address2:text(a.address_2),city:text(a.city),countryCode:a.country,provinceCode:text(a.state,30),zip:text(a.postcode,30),phone:/^\+[1-9]\d{6,14}$/.test(text(a.phone))?a.phone:undefined});
+  return omitEmpty({firstName:text(a.first_name),lastName:text(a.last_name),company:text(a.company),address1:text(a.address_1),address2:text(a.address_2),city:text(a.city),countryCode:a.country,provinceCode:text(a.state,30),zip:text(a.postcode,30),phone:normalizedPhone(a.phone,a.country)});
 }
 export function normalizeCustomer(c,tag){
-  const mail=email(c.email);
-  if(!mail)throw Error('Customer has no usable email address');
+  const mail=email(c.email),phone=normalizedPhone(c.billing?.phone,c.billing?.country);
+  if(!mail&&!phone)throw Error('Customer has no usable email address or phone number');
   const billing=address(c.billing),shipping=address(c.shipping);
   const addresses=[billing,shipping].filter(Boolean).filter((v,i,a)=>a.findIndex(x=>JSON.stringify(x)===JSON.stringify(v))===i);
-  return {input:omitEmpty({email:mail,firstName:text(c.first_name),lastName:text(c.last_name),phone:/^\+[1-9]\d{6,14}$/.test(text(c.billing?.phone))?c.billing.phone:undefined,tags:[tag,'storeclone-woocommerce']}),addresses};
+  return {input:omitEmpty({email:mail,firstName:text(c.first_name),lastName:text(c.last_name),phone,tags:[tag,'storeclone-woocommerce']}),addresses};
 }
 export function normalizeOrder(o,tag,currency,{terminal=false,refundDetails=[]}={}){
   if(o.currency!==currency)throw Error(translate('order_currency_differs'));

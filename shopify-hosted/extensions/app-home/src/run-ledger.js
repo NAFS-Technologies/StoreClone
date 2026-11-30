@@ -9,6 +9,26 @@ const safeId=v=>typeof v==='string'&&/^[a-f0-9-]{16,80}$/.test(v);
 const hash=v=>/^[a-f0-9]{64}$/.test(v||'');
 const clip=(v,n)=>String(v??'').slice(0,n);
 const n=v=>Number.isSafeInteger(v)&&v>=0?v:0;
+const deltaEntities=['orders','orders_audit','product_updates'];
+// Advance only completed, fully accounted-for modules. Interrupted, demo and
+// gapped windows must not move the checkpoint. Keep the same source only.
+export function advanceWatermarks(previous,report,window={}){
+ const marks={...previous};
+ if(report.demo||report.state==='interrupted'||report.state==='paused')return marks;
+ for(const m of report.modules){
+  if(!deltaEntities.includes(m.entity)||m.state!=='complete'||m.review||m.auditMissing||m.processed!==m.total)continue;
+  const end=window.modified_before||report.startedAt,old=marks[m.entity];
+  if(!Number.isFinite(Date.parse(end))||old&&window.modified_after&&Date.parse(window.modified_after)>Date.parse(old))continue;
+  if(!old||Date.parse(end)>Date.parse(old))marks[m.entity]=end;
+ }
+ return marks;
+}
+export function savedChangeWindow(ledger,origin,selected,now=Date.now()){
+ const keys=deltaEntities.filter(k=>selected.includes(k)),marks=ledger?.watermarks;
+ if(ledger?.report.origin!==origin||!keys.length||keys.some(k=>!Number.isFinite(Date.parse(marks?.[k]))))return null;
+ const start=Math.min(...keys.map(k=>Date.parse(marks[k])))-300000;
+ return start<now?{modifiedAfter:new Date(start).toISOString(),modifiedBefore:new Date(now).toISOString()}:null;
+}
 const keyPattern=/(?:ck_|cs_)[a-f0-9]{40}/i;
 function resumeSettings(c){
  const fx=Number(c.fx??1),stock=c.stock||'',blogHandle=c.blogHandle||'';
@@ -25,7 +45,7 @@ export function compactReport(r){
  const out={origin:r.origin,destination:r.destination,startedAt:r.startedAt,finishedAt:r.finishedAt,demo:r.demo===true,state:r.state,modules:r.modules.map(m=>{
   const row={entity:m.entity,total:m.total??null,state:m.state};
   for(const k of ['processed','created','skipped','review','exported','verified','mapped','auditMissing','nextPage','omittedExceptions'])row[k]=n(m[k]);
-  row.exceptions=(m.exceptions||[]).slice(0,25).map(x=>({...(x.handle?{handle:clip(x.handle,255)}:{}),...(x.page?{page:n(x.page)}:{}),...(x.position?{position:n(x.position)}:{}),reason:x.reason===translate('historical_order_address')?x.reason:'Review source and destination.'}));
+  row.exceptions=(m.exceptions||[]).slice(0,25).map(x=>({...(x.handle?{handle:clip(x.handle,255)}:{}),...(x.page?{page:n(x.page)}:{}),...(x.position?{position:n(x.position)}:{}),reason:[translate('historical_order_address'),translate('incremental_existing_order')].includes(x.reason)?x.reason:'Review source and destination.'}));
   row.omittedExceptions+=Math.max(0,(m.exceptions||[]).length-row.exceptions.length);
   if(m.pageBase)row.pageBase=Object.fromEntries(['processed','created','skipped','review','verified','exported','omittedExceptions'].map(k=>[k,n(m.pageBase[k])]));
   for(const k of ['pageFingerprint','previousPageFingerprint'])if(m[k]!==undefined){if(!hash(m[k]))throw Error('Invalid source page checkpoint.');row[k]=m[k]}
@@ -36,6 +56,7 @@ export function compactReport(r){
 }
 function validate(value){
  if(!value||value.version!==2||!safeId(value.id)||!hash(value.fingerprint)||!statuses.has(value.report?.state)||!Array.isArray(value.report.modules)||value.report.modules.length>20||value.report.modules.some(m=>!allowedEntities.has(m.entity)||!statuses.has(m.state)||!Array.isArray(m.exceptions)||m.exceptions.length>25)||value.lease!==null&&(!safeId(value.lease?.id)||!Number.isSafeInteger(value.lease?.updated)))throw Error(translate('stored_full_migration'));
+ if(value.watermarks&&Object.entries(value.watermarks).some(([k,v])=>!deltaEntities.includes(k)||typeof v!=='string'||!Number.isFinite(Date.parse(v))))throw Error('Invalid change checkpoint.');
  const raw=JSON.stringify(value);if(keyPattern.test(raw)||new TextEncoder().encode(raw).byteLength>MAX_BYTES)throw Error(translate('full_migration_checkpoint'));
  return value.settings?{...value,settings:resumeSettings(value.settings)}:value;
 }
@@ -61,12 +82,12 @@ export async function openRunLedger(query,preview,report,{resume=false,now=Date.
   value={...previous,lease,report:{...previous.report,state:'running'}};
  }else{
   if(previous&&['running','paused','interrupted'].includes(previous.report.state))throw Error(translate('an_unfinished_full'));
-  value={version:2,id:crypto.randomUUID(),fingerprint:signature,lease,settings:resumeSettings(preview.config),report:compactReport(report)};
+  value={version:2,id:crypto.randomUUID(),fingerprint:signature,lease,settings:resumeSettings(preview.config),report:compactReport(report),watermarks:previous?.report.origin===report.origin?previous.watermarks||{}:{}};
  }
  snapshot=await save(query,snapshot,value);
  return {id:value.id,get report(){return structuredClone(snapshot.value.report)},async checkpoint(next,{finish=false}={}){
   const report=compactReport(next);
-  snapshot=await save(query,snapshot,{...snapshot.value,lease:finish?null:{...lease,updated:Date.now()},report});
+  snapshot=await save(query,snapshot,{...snapshot.value,lease:finish?null:{...lease,updated:Date.now()},report,...(finish?{watermarks:advanceWatermarks(snapshot.value.watermarks,report,preview.config.window)}:{})});
  }};
 }
 export async function closeRunLedger(query,confirmed=false,now=Date.now()){

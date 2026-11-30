@@ -342,5 +342,11 @@
   "more_than_2_2": "More than 2,500 selected members; use a smaller migration sample",
   "differ_verify_the": " differ; verify the conversion multiplier.",
   "older_checkpoint": "This older checkpoint cannot resume safely. Reconcile pending writes, close it and start a fresh preview. Imported records are kept.",
-  "pause_finishes_batch": "Keep the app open. Pausing finishes the current record or catalog batch."
+  "pause_finishes_batch": "Keep the app open. Pausing finishes the current record or catalog batch.",
+  "incremental_heading": "WooCommerce incremental migration",
+  "incremental_intro": "Run a fresh scan for new catalog and customer records. Modified-date filters apply only to orders, order reconciliation and explicitly mapped product updates. Existing order differences require review; nothing is deleted automatically.",
+  "incremental_saved_window": "Use last reconciled change window",
+  "incremental_no_window": "No common reconciled change window for the selected modules and source. Enter both UTC boundaries manually or leave them blank for a full scan.",
+  "incremental_existing_order": "Existing order differs from WooCommerce. Inspect the financial reconciliation CSV; no payment, refund or fulfillment was triggered.",
+  "incremental_phone_conflict": "Phone-only customer matches an existing record without the same source identity. Review before linking."
 }

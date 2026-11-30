@@ -10,6 +10,7 @@ The app targets Shopify API **2026-10**. Automated checks and a successful build
 | --- | --- |
 | Migrations | Scan a public Shopify storefront/collection or authorized WooCommerce catalog, select records, review mappings and confirm draft creation. |
 | Full migration | Connect WooCommerce, select catalog/customer/sales/content/export modules, review counts and permissions, then process in dependency order. |
+| Incremental migration | Reuse the last fully reconciled UTC change window for supported modules, scan new catalog/customer records, update selected mapped fields and reconcile orders. |
 | Additional data | Reconcile or selectively process one source page, including mapped-product updates and customer detail merges. |
 | Source catalogs | Find prior source summaries and make a fresh scan. |
 | Settings | Save defaults, verify historical-order access, review uncertain writes and archive eligible unchanged drafts from the latest catalog batch. |
@@ -42,6 +43,10 @@ Shopify historical order creation can change an associated customer's default ad
 4. Inspect the preview. Demo/sample mode performs a bounded real import after confirmation: up to 20 draft products and 5 records per other eligible module.
 5. Confirm and keep the app open. Save each CSV batch before acknowledging it. Pause finishes the current record or catalog batch.
 6. Review exceptions, destination totals, media processing and memberships. Configure checkout, review apps and theme placement separately; publish drafts after verification.
+
+## Incremental migration
+
+Open **Incremental migration**, authorize the same WooCommerce source, select modules and choose **Use last reconciled change window**. The window covers modified orders, order reconciliation and mapped product updates only, with a five-minute overlap. A module advances its saved timestamp only when all its records have been accounted for without exceptions; interrupted/demo runs and gaps cannot advance it. If no common timestamp exists, enter both UTC dates manually or scan without a window. Only the most recent source's watermarks are retained. Catalog and customer modules still scan the source; reviews are explicit CSV exports with a stable source review ID for external deduplication. Existing orders with lifecycle differences remain reconciliation exceptions, not automatic payment/refund/fulfillment writes. Phone-only creation requires a valid international phone; ambiguous phone matches require review. Nothing is deleted automatically.
 
 ## Checkpoints and recovery
 
