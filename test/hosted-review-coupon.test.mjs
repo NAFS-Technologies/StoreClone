@@ -28,3 +28,21 @@ test('coupon updates require explicit consent and same mapped inactive unused el
  await (await couponAction(p,d.query,true))();assert.equal(d.writes,1);assert.equal(await couponAction(p,d.query,true),null);
  for(const patch of [{status:'ACTIVE'},{asyncUsageCount:1},{tags:[]},{context:{__typename:'DiscountCustomers'}},{minimumRequirement:{__typename:'DiscountMinimumSubtotal'}}]){const d=fixture(patch);await assert.rejects(couponAction(p,d.query,true),/discount/i);assert.equal(d.writes,0)}
 });
+
+test('coupon creation verifies the mutation result without waiting for search indexing',async()=>{
+ for(const code of ['summer','unrelated']){
+  let created=false;
+  const query=async(q)=>{
+   assert.equal(created,false,'A freshly created coupon need not be searchable yet');
+   if(q.startsWith('query HistoryCoupon'))return {codeDiscountNodeByCode:null};
+   if(q.startsWith('query MappedCoupon'))return {codeDiscountNodes:{nodes:[],pageInfo:{hasNextPage:false}}};
+   assert.match(q,/^mutation HistoryCouponCreate/);created=true;
+   const codeDiscount={tags:[tag],status:'SCHEDULED',startsAt,usageLimit:10,appliesOncePerCustomer:false,codes:{nodes:[{code}],pageInfo:{hasNextPage:false}},customerGets:{value:{__typename:'DiscountPercentage',percentage:0.2}}};
+   return {discountCodeBasicCreate:{codeDiscountNode:{id:'new-coupon',codeDiscount},userErrors:[]}};
+  };
+  const create=await couponAction(p,query);
+  if(code===p.input.code)assert.equal((await create()).id,'new-coupon');
+  else await assert.rejects(create(),/discount/i);
+  assert.equal(created,true);
+ }
+});

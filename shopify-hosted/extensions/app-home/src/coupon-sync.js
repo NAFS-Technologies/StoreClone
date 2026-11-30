@@ -3,6 +3,7 @@ import {cents} from './history-normalize.js';
 const conflict=()=>Object.assign(Error(translate('y3a')),{reviewReason:translate('y3a')});
 const valueEqual=(v,w,c)=>w.percentage!==undefined?v?.__typename==='DiscountPercentage'&&v.percentage===w.percentage:v?.__typename==='DiscountAmount'&&v.amount.currencyCode===c&&cents(v.amount.amount)===cents(w.discountAmount.amount)&&v.appliesOnEachItem===w.discountAmount.appliesOnEachItem;
 const matches=(v,p)=>valueEqual(v.customerGets.value,p.input.customerGets.value,p.currency)&&v.appliesOncePerCustomer===p.input.appliesOncePerCustomer&&v.usageLimit===(p.input.usageLimit??null);
+const sameCode=(v,p)=>v?.tags?.includes(p.sourceTag)&&v.codes.nodes.length===1&&!v.codes.pageInfo.hasNextPage&&v.codes.nodes[0].code.toLowerCase()===p.input.code.toLowerCase();
 export async function couponAction(p,query,allowUpdate=false){
  const read=async()=>{
   const {codeDiscountNodeByCode:code}=await query('query HistoryCoupon($code:String!){codeDiscountNodeByCode(code:$code){id}}',{code:p.input.code});
@@ -14,13 +15,15 @@ export async function couponAction(p,query,allowUpdate=false){
  };
  if(!/^scwoo-[a-f0-9]{48}$/.test(p.sourceTag||''))throw conflict();
  const before=await read(),valid=n=>{
-  const v=n?.codeDiscount;return v?.__typename==='DiscountCodeBasic'&&v.status==='SCHEDULED'&&Date.parse(v.startsAt)===Date.parse(p.input.startsAt)&&v.asyncUsageCount===0&&v.endsAt==null&&!v.minimumRequirement&&!p.input.minimumRequirement&&v.context.__typename==='DiscountBuyerSelectionAll'&&Object.values(v.combinesWith).every(x=>x===false)&&v.codes.nodes.length===1&&!v.codes.pageInfo.hasNextPage&&v.codes.nodes[0].code.toLowerCase()===p.input.code.toLowerCase()&&v.customerGets.items.__typename==='AllDiscountItems'&&p.input.customerGets.items.all===true&&JSON.stringify(v.tags.filter(t=>t.startsWith('storeclone-original-expiry-')).sort())===JSON.stringify(p.input.tags.filter(t=>t.startsWith('storeclone-original-expiry-')).sort());
+  const v=n?.codeDiscount;return v?.__typename==='DiscountCodeBasic'&&v.status==='SCHEDULED'&&Date.parse(v.startsAt)===Date.parse(p.input.startsAt)&&v.asyncUsageCount===0&&v.endsAt==null&&!v.minimumRequirement&&!p.input.minimumRequirement&&v.context.__typename==='DiscountBuyerSelectionAll'&&Object.values(v.combinesWith).every(x=>x===false)&&sameCode(v,p)&&v.customerGets.items.__typename==='AllDiscountItems'&&p.input.customerGets.items.all===true&&JSON.stringify(v.tags.filter(t=>t.startsWith('storeclone-original-expiry-')).sort())===JSON.stringify(p.input.tags.filter(t=>t.startsWith('storeclone-original-expiry-')).sort());
  };
  if(!before)return async()=>{
   if(await read())throw conflict();
-  const {discountCodeBasicCreate:r}=await query('mutation HistoryCouponCreate($input:DiscountCodeBasicInput!){discountCodeBasicCreate(basicCodeDiscount:$input){codeDiscountNode{id} userErrors{field}}}',{input:p.input});
-  if(!r?.codeDiscountNode?.id||r.userErrors?.length)throw conflict();
-  const after=await read();if(after?.id!==r.codeDiscountNode.id)throw conflict();return after;
+  // Shopify's code and tag search indexes can lag the successful mutation.
+  const {discountCodeBasicCreate:r}=await query('mutation HistoryCouponCreate($input:DiscountCodeBasicInput!){discountCodeBasicCreate(basicCodeDiscount:$input){codeDiscountNode{id codeDiscount{... on DiscountCodeBasic{tags status startsAt usageLimit appliesOncePerCustomer codes(first:2){nodes{code} pageInfo{hasNextPage}} customerGets{value{__typename ... on DiscountPercentage{percentage} ... on DiscountAmount{amount{amount currencyCode} appliesOnEachItem}}}}}} userErrors{field}}}',{input:p.input});
+  const created=r?.codeDiscountNode, discount=created?.codeDiscount;
+  if(!created?.id||r.userErrors?.length||!sameCode(discount,p)||discount.status!=='SCHEDULED'||Date.parse(discount.startsAt)!==Date.parse(p.input.startsAt)||!matches(discount,p))throw conflict();
+  return created;
  };
  if(!valid(before))throw conflict();
  if(matches(before.codeDiscount,p))return null;
