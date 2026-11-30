@@ -55,7 +55,7 @@ export function sourcePageFingerprint(entity, rows) {
   return fingerprint(rows);
 }
 function pageCheck(r,page){
- if(!Array.isArray(r.body)||r.body.length>100||r.body.some((x,i)=>!Number.isSafeInteger(x.id)||x.id<=0||i&&r.body[i-1].id>=x.id))throw Error('Source pagination is invalid.');
+ if(!Array.isArray(r.body)||r.body.length>100||r.body.some((x,i)=>!Number.isSafeInteger(x.id)||x.id<=0||i&&r.body[i-1].id>=x.id))throw Error(translate('e_addi_1'));
  if(r.total==null||r.pages==null)throw Error(translate('expose_x_wp'));
  const total=Number(r.total),pages=Number(r.pages);
  if(!Number.isSafeInteger(total)||total<0||total>200000||pages!==Math.ceil(total/100)||r.body.length!==Math.min(100,Math.max(0,total-(page-1)*100))||page>Math.max(1,pages))throw Error(translate('source_page_count'));
@@ -64,11 +64,11 @@ function pageCheck(r,page){
 function contentInput(r,entity,blogId){
  if(r.status!=='publish'||r.content?.protected||! /^[a-z0-9][a-z0-9-]{0,254}$/.test(r.slug||''))throw Error('Unsupported content');
  const title=String(r.title?.rendered||'').replace(/<[^>]*>/g,'').trim().slice(0,255),body=descriptionHtml(r.content?.rendered);
- if(!title||!body||body.length>500000)throw Error('Missing or oversized content');
+ if(!title||!body||body.length>500000)throw Error(translate('e_addi_2'));
  return {title,handle:r.slug,body,isPublished:false,...(entity==='posts'?{blogId,author:{name:'Imported WordPress author'},summary:descriptionHtml(r.excerpt?.rendered)}:{})};
 }
 function oldPath(url,origin){
- const u=publicHttps(url);if(u.origin!==new URL(origin).origin||u.search||u.hash||u.pathname==='/'||u.pathname.includes('//')||/^\/(?:admin|apps|cart|checkout|orders|services|shop|account|policies|tools|community|products|collections|pages|blogs)(?:\/|$)/i.test(u.pathname)||!/^\/[a-zA-Z0-9._~%/-]+$/.test(u.pathname))throw Error('Unsafe source redirect path');
+ const u=publicHttps(url);if(u.origin!==new URL(origin).origin||u.search||u.hash||u.pathname==='/'||u.pathname.includes('//')||/^\/(?:admin|apps|cart|checkout|orders|services|shop|account|policies|tools|community|products|collections|pages|blogs)(?:\/|$)/i.test(u.pathname)||!/^\/[a-zA-Z0-9._~%/-]+$/.test(u.pathname))throw Error(translate('e_addi_3'));
  return u.pathname.replace(/\/+$/,'');
 }
 function mappedProduct(mapping,origin,id){
@@ -84,7 +84,7 @@ async function resolveBlog(query,handle){
 }
 export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=false,authorized=false,expectedTotal,previousLastId,mappedProducts,options={}},query=adminQuery,fetcher=fetch){
  if(!authorized)throw Error(translate('confirm_authorization_to'));
- if(!Number.isSafeInteger(page)||page<1||page>2000)throw Error('Select a source page from 1 to 2,000.');
+ if(!Number.isSafeInteger(page)||page<1||page>2000)throw Error(translate('e_addi_4'));
  const shop=await verifyAccess(query,entity);
  const params=cutoverWindow(options.modifiedAfter,options.modifiedBefore);
  if(params.modified_after&&!['orders','orders_audit','product_updates'].includes(entity))throw Error(translate('utc_change_windows'));
@@ -120,7 +120,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
   try{
    if(entity==='customers')record.payload=normalizeCustomer(r,tag);
    else if(entity==='orders')record.payload=await normalizeHistorical(r,tag,shop.currencyCode,read,options);
-   else if(entity==='coupons')record.payload=normalizeCoupon(r,shop.currencyCode,sourceCurrency,{productIds:list(r.product_ids).map(id=>mappedProduct(mapping,conn.url,id).id),collectionIds:list(r.product_categories).map(id=>{const c=catalog?.collectionMappings?.get(JSON.stringify([conn.url,'woo:category:'+id]));if(!c?.id)throw Error('Coupon category mapping missing.');return c.id})});
+   else if(entity==='coupons')record.payload=normalizeCoupon(r,shop.currencyCode,sourceCurrency,{productIds:list(r.product_ids).map(id=>mappedProduct(mapping,conn.url,id).id),collectionIds:list(r.product_categories).map(id=>{const c=catalog?.collectionMappings?.get(JSON.stringify([conn.url,'woo:category:'+id]));if(!c?.id)throw Error(translate('e_addi_5'));return c.id})});
    else if(entity==='reviews')record.payload={...reviewExport(r,mappedProduct(mapping,conn.url,r.product_id).handle),...reviewExtras(r,conn.url,options),source_review_id:baseToken};
    else if(entity==='refund_archive'){if(!list(r.refunds).length){record.skip=true}else record.payload=refundExport(r)}
    else if(entity==='customer_merge'){
@@ -248,8 +248,8 @@ const LOCK='history_pending_v1';
 export async function readHistoryLock(query=adminQuery){
  const {currentAppInstallation:a}=await query('query HistoryLock{currentAppInstallation{id metafield(namespace:"storeclone",key:"history_pending_v1"){value compareDigest}}}');
  const m=a.metafield;let pending=null,recent=[],cursor=null;
- if(!/^gid:\/\/shopify\/AppInstallation\/\d+$/.test(a?.id||'')||m&&typeof m.compareDigest!=='string')throw Error('Shopify checkpoint unavailable.');
- if(m){const v=JSON.parse(m.value);if(v.pending!==null&&(!/^[a-f0-9]{64}$/.test(v.pending?.token||'')||!Object.hasOwn(access,v.pending?.entity)))throw Error('Migration lock is invalid.');pending=v.pending;recent=v.recent||[];cursor=v.cursor||null;if(cursor&&(!/^[a-f0-9]{64}$/.test(cursor.key)||!/^[a-f0-9]{64}$/.test(cursor.fingerprint)||typeof cursor.outcomes!=='string'||!/^[csr]{0,100}$/.test(cursor.outcomes)))throw Error('Stored record cursor invalid.');if(!Array.isArray(recent)||recent.length>500||recent.some(t=>! /^[a-f0-9]{64}$/.test(t)))throw Error(translate('migration_history_checkpoint'));}
+ if(!/^gid:\/\/shopify\/AppInstallation\/\d+$/.test(a?.id||'')||m&&typeof m.compareDigest!=='string')throw Error(translate('e_addi_6'));
+ if(m){const v=JSON.parse(m.value);if(v.pending!==null&&(!/^[a-f0-9]{64}$/.test(v.pending?.token||'')||!Object.hasOwn(access,v.pending?.entity)))throw Error(translate('e_addi_7'));pending=v.pending;recent=v.recent||[];cursor=v.cursor||null;if(cursor&&(!/^[a-f0-9]{64}$/.test(cursor.key)||!/^[a-f0-9]{64}$/.test(cursor.fingerprint)||typeof cursor.outcomes!=='string'||!/^[csr]{0,100}$/.test(cursor.outcomes)))throw Error(translate('e_addi_8'));if(!Array.isArray(recent)||recent.length>500||recent.some(t=>! /^[a-f0-9]{64}$/.test(t)))throw Error(translate('migration_history_checkpoint'));}
  return {ownerId:a.id,compareDigest:m?.compareDigest??null,pending,recent,cursor};
 }
 async function writeLock(query,lock,pending,recent=lock.recent,cursor=lock.cursor){
@@ -269,14 +269,14 @@ async function action(plan,row,query){
  if(entity==='category_menu'){
   const {menus}=await query('query WooCategoryMenu{menus(first:250){nodes{id handle} pageInfo{hasNextPage}}}');
   if(menus.nodes.some(m=>m.handle===p.handle))return null;
-  if(menus.pageInfo.hasNextPage)throw Error('Menu list exceeds safe lookup limit.');
-  return async()=>{const r=checked(await query('mutation WooCategoryMenuCreate($title:String!,$handle:String!,$items:[MenuItemCreateInput!]!){menuCreate(title:$title,handle:$handle,items:$items){menu{id handle} userErrors{field}}}',p),'menuCreate','menu');if(r.handle!==p.handle)throw Error('Menu handle not verified.');return r;};
+  if(menus.pageInfo.hasNextPage)throw Error(translate('e_addi_9'));
+  return async()=>{const r=checked(await query('mutation WooCategoryMenuCreate($title:String!,$handle:String!,$items:[MenuItemCreateInput!]!){menuCreate(title:$title,handle:$handle,items:$items){menu{id handle} userErrors{field}}}',p),'menuCreate','menu');if(r.handle!==p.handle)throw Error(translate('e_addi_10'));return r;};
  }
  if(entity==='media'){
   const {files}=await query('query WooMediaLookup($q:String!){files(first:5,query:$q){nodes{id fileStatus} pageInfo{hasNextPage}}}',{q:'filename:'+quote(p.filename)});
-  if(files.nodes.length===1&&!files.pageInfo.hasNextPage){if(files.nodes[0].fileStatus==='FAILED')throw Error('Prior media processing failed.');return null;}
-  if(files.nodes.length||files.pageInfo.hasNextPage)throw Error('Media filename match ambiguous.');
-  return async()=>{const {fileCreate:r}=await query('mutation WooMediaCreate($files:[FileCreateInput!]!){fileCreate(files:$files){files{id fileStatus} userErrors{field}}}',{files:[p]});if(r?.userErrors?.length||r?.files?.length!==1||!r.files[0].id||r.files[0].fileStatus==='FAILED')throw Error('Media submission not confirmed.');return r.files[0];};
+  if(files.nodes.length===1&&!files.pageInfo.hasNextPage){if(files.nodes[0].fileStatus==='FAILED')throw Error(translate('e_addi_11'));return null;}
+  if(files.nodes.length||files.pageInfo.hasNextPage)throw Error(translate('e_addi_12'));
+  return async()=>{const {fileCreate:r}=await query('mutation WooMediaCreate($files:[FileCreateInput!]!){fileCreate(files:$files){files{id fileStatus} userErrors{field}}}',{files:[p]});if(r?.userErrors?.length||r?.files?.length!==1||!r.files[0].id||r.files[0].fileStatus==='FAILED')throw Error(translate('e_addi_13'));return r.files[0];};
  }
  if(entity==='customers'){
   if(await exactCustomer(query,p.input.email,p.input.tags?.[0],p.input.phone))return null;
@@ -289,7 +289,7 @@ async function action(plan,row,query){
    if(orderMatches(p,actual[0]))return null;
    if(plan.options?.recordManualPayments){const action=await manualPaymentAction(p,actual[0],query);if(action)return action}
   }throw Object.assign(Error(translate('incremental_existing_order')),{reviewReason:translate('incremental_existing_order')});}
-  if(orders.nodes.length||orders.pageInfo.hasNextPage)throw Error('Order duplicate lookup ambiguous.');
+  if(orders.nodes.length||orders.pageInfo.hasNextPage)throw Error(translate('e_addi_14'));
   const customer=await historicalCustomer(p,plan.origin,query);
   const order={...p.input,lineItems:await historicalLines(plan,p.lineItems,query)};
   if(customer)order.customer={toAssociate:{id:customer}};
@@ -310,8 +310,8 @@ async function action(plan,row,query){
   const post=entity==='posts',resource=post?'articles':'pages',field=post?'article':'page',type=post?'Article':'Page';
   const data=await query('query HistoryContent($q:String!){'+resource+'(first:10,query:$q){nodes{id handle '+(post?'blog{id}':'')+'} pageInfo{hasNextPage}}}',{q:'handle:'+quote(p.input.handle)+(post?' blog_id:'+p.input.blogId.split('/').at(-1):'')});
   const found=data[resource];if(found.nodes.some(x=>x.handle===p.input.handle&&(!post||x.blog.id===p.input.blogId)))return null;
-  if(found.nodes.length||found.pageInfo.hasNextPage)throw Error('Content handle ambiguous.');
-  return async()=>{const r=checked(await query('mutation HistoryContentCreate($input:'+type+'CreateInput!){'+field+'Create('+field+':$input){'+field+'{id isPublished} userErrors{field}}}',{input:p.input}),field+'Create',field);if(r.isPublished!==false)throw Error('Publication status not verified.');return r;};
+  if(found.nodes.length||found.pageInfo.hasNextPage)throw Error(translate('e_addi_15'));
+  return async()=>{const r=checked(await query('mutation HistoryContentCreate($input:'+type+'CreateInput!){'+field+'Create('+field+':$input){'+field+'{id isPublished} userErrors{field}}}',{input:p.input}),field+'Create',field);if(r.isPublished!==false)throw Error(translate('e_addi_16'));return r;};
  }
  if(entity==='redirects'){
   const {product}=await query('query HistoryRedirectProduct($id:ID!){product(id:$id){id handle status}}',{id:p.id});
@@ -319,15 +319,15 @@ async function action(plan,row,query){
   const {urlRedirects}=await query('query HistoryRedirect($q:String!){urlRedirects(first:10,query:$q){nodes{id path target} pageInfo{hasNextPage}}}',{q:'path:'+quote(p.input.path)});
   const match=urlRedirects.nodes.find(x=>x.path===p.input.path);
   if(match?.target===p.input.target)return null;
-  if(match||urlRedirects.pageInfo.hasNextPage)throw Error('Existing redirect conflict.');
-  return async()=>{const r=checked(await query('mutation HistoryRedirectCreate($input:UrlRedirectInput!){urlRedirectCreate(urlRedirect:$input){urlRedirect{id path target} userErrors{field}}}',{input:p.input}),'urlRedirectCreate','urlRedirect');if(r.path!==p.input.path||r.target!==p.input.target)throw Error('Redirect target not verified.');return r;};
+  if(match||urlRedirects.pageInfo.hasNextPage)throw Error(translate('e_addi_17'));
+  return async()=>{const r=checked(await query('mutation HistoryRedirectCreate($input:UrlRedirectInput!){urlRedirectCreate(urlRedirect:$input){urlRedirect{id path target} userErrors{field}}}',{input:p.input}),'urlRedirectCreate','urlRedirect');if(r.path!==p.input.path||r.target!==p.input.target)throw Error(translate('e_addi_18'));return r;};
  }
- throw Error('Unsupported write module.');
+ throw Error(translate('e_addi_19'));
 }
 export async function executeAdditional(plan,{query=adminQuery,confirmed=false,stop=()=>false,progress=()=>{},resumeKey}={}){
  if(!confirmed||exportOnly(plan.entity))throw Error(translate('explicit_write_confirmation'));
  const shop=await verifyAccess(query,plan.entity);
- if(shop.myshopifyDomain!==plan.shop.myshopifyDomain||shop.currencyCode!==plan.shop.currencyCode)throw Error('Destination changed. Rescan.');
+ if(shop.myshopifyDomain!==plan.shop.myshopifyDomain||shop.currencyCode!==plan.shop.currencyCode)throw Error(translate('e_addi_20'));
  let lock=await readHistoryLock(query);if(lock.pending)throw Error(translate('an_earlier_write'));
  let cursor=null;
  if(resumeKey){
@@ -406,7 +406,7 @@ export async function executeAdditionalSeries(first,conn,{confirmed=false,query=
    if(stop())return await finish('paused');
    if(page!==first.page){
     plan=await scanAdditional(conn,{entity:first.entity,page,blogHandle,authorized:true,expectedTotal:first.total,previousLastId:plan.lastSourceId,mappedProducts:first.mapping,options:first.options||{}},query,fetcher);
-    if(plan.shop.myshopifyDomain!==first.shop.myshopifyDomain||plan.shop.currencyCode!==first.shop.currencyCode)throw Error('Destination changed during migration.');
+    if(plan.shop.myshopifyDomain!==first.shop.myshopifyDomain||plan.shop.currencyCode!==first.shop.currencyCode)throw Error(translate('e_addi_21'));
    }
    // Persist the current source page before sending writes. On reload the
    // merchant must preview it again; a started mutation still has its CAS lock.
