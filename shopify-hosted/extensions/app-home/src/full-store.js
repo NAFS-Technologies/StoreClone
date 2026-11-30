@@ -16,6 +16,20 @@ const special=new Set(['category_menu','configuration']);
 const chunks=(rows,n)=>Array.from({length:Math.ceil(rows.length/n)},(_,i)=>rows.slice(i*n,(i+1)*n));
 const sourceKey=(origin,row)=>JSON.stringify([origin,row.sourceId??row.handle]);
 const updateFields=['title','descriptionHtml','vendor','productType','seo','prices','cost'];
+export function additionalOptions(entity,c,auditExisting=false){
+ const options={};
+ if(['orders','orders_audit','product_updates'].includes(entity)){
+  const modifiedAfter=c.window?.modified_after??c.modifiedAfter,modifiedBefore=c.window?.modified_before??c.modifiedBefore;
+  if(modifiedAfter||modifiedBefore)Object.assign(options,{modifiedAfter,modifiedBefore});
+ }
+ if(entity==='product_updates')Object.assign(options,{location:c.stock,updateFields:{...c.updateFields,addVariants:c.addVariants,fillImages:c.fillImages}});
+ if(entity==='reviews')Object.assign(options,{reviewerIdentity:c.reviewerIdentity,reviewBaseline:c.reviewBaseline});
+ if(entity==='coupons'&&c.updateCoupons)options.updateCoupons=true;
+ if(entity==='orders'||entity==='orders_audit')options.terminalOrders=c.terminalOrders;
+ if(entity==='orders')for(const k of ['recordManualPayments','recordLifecycle'])if(c[k])options[k]=true;
+ if(entity==='orders'&&auditExisting)options.auditExisting=true;
+ return options;
+}
 export function fullStoreConfig(input){
  const selected=orderedModules.filter(k=>input.selected?.includes(k));
  if(!selected.length)throw Error(translate('z3u'));
@@ -211,7 +225,7 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
     summary.state=ok?(summary.review||summary.auditMissing?'review':'complete'):'interrupted';
     if(!ok){report.state=stop()?'paused':'interrupted';await publish();break;}
    }else{
-    const options={...(summary.entity==='product_updates'?{location:config.stock,updateFields:{...config.updateFields,addVariants:config.addVariants,fillImages:config.fillImages}}:{}),...(summary.entity==='orders'?{auditExisting:true,...(config.recordManualPayments?{recordManualPayments:true}:{}),...(config.recordLifecycle?{recordLifecycle:true}:{})}:{}),...(summary.entity==='reviews'?{reviewerIdentity:config.reviewerIdentity,reviewBaseline:config.reviewBaseline}:{}),...(summary.entity==='coupons'&&config.updateCoupons?{updateCoupons:true}:{}),...(['orders','orders_audit'].includes(summary.entity)?{terminalOrders:config.terminalOrders}:{}),...(['orders','orders_audit','product_updates'].includes(summary.entity)&&config.window.modified_after?{modifiedAfter:config.window.modified_after,modifiedBefore:config.window.modified_before}:{})};
+    const options=additionalOptions(summary.entity,config,true);
     const page=Math.max(1,summary.nextPage||1);
     if(page>1&&special.has(summary.entity)){summary.state=summary.review?'review':'complete';await publish();continue;}
     if(summary.total!=null&&!special.has(summary.entity)&&page>Math.max(1,Math.ceil(summary.total/100))){summary.state=summary.review?'review':'complete';await publish();continue;}
