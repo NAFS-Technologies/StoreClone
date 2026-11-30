@@ -97,8 +97,8 @@ function normalized(p,vars,fx,location){
 }
 
 // Google for WooCommerce's documented attribute IDs, not arbitrary plugin state.
-function googleAttributes(row){
- const fields=metadata(row),values={};
+function googleAttributes(fields){
+ const values={};
  for(const k of ['brand','mpn','gtin','color','material','pattern','size']){
   const v=fields.get('_wc_gla_'+k)?.trim();if(v&&v.length<=255&&!/[<>\r\n]/.test(v))values[k]=v;
  }
@@ -107,7 +107,7 @@ function googleAttributes(row){
 function productMetadata(p,variants,input,fx,units){
  const plain=(x,n)=>descriptionHtml(String(x||'')).replace(/<[^>]*>/g,' ').trim().slice(0,n);
  const seo=sourceSeo(p);if(seo)input.seo=seo;
- const metafields=googleAttributes(p),short=plain(p.short_description,20000);
+ const metafields=googleAttributes(metadata(p)),short=plain(p.short_description,20000);
  if(short)metafields.push({namespace:'woocommerce',key:'short_description',type:'multi_line_text_field',value:short});
  const attrs=arr(p.attributes).filter(a=>!a.variation&&str(a.name).trim()).slice(0,100).map(a=>({name:str(a.name).slice(0,255),values:arr(a.options).slice(0,100).map(v=>str(v).slice(0,255)).filter(Boolean)}));
  if(attrs.length&&JSON.stringify(attrs).length<=32000)metafields.push({namespace:'woocommerce',key:'attributes',type:'json',value:JSON.stringify(attrs)});
@@ -119,7 +119,7 @@ function productMetadata(p,variants,input,fx,units){
   if(typeof v.virtual==='boolean')dest.inventoryItem.requiresShipping=!v.virtual;
   const tax=v.tax_status==='parent'?p.tax_status:v.tax_status??p.tax_status;
   if(['taxable','shipping','none'].includes(tax))dest.taxable=tax==='taxable';
-  const shipping=shippingMetadata(p,v,units);Object.assign(dest.inventoryItem,shipping.inventoryItem);const extra=[...shipping.metafields,...(v===p?[]:googleAttributes(v))];if(extra.length)dest.metafields=[...(dest.metafields||[]),...extra];
+  const shipping=shippingMetadata(p,v,units);Object.assign(dest.inventoryItem,shipping.inventoryItem);const extra=[...shipping.metafields,...(v===p?[]:googleAttributes(fields))];if(extra.length)dest.metafields=[...(dest.metafields||[]),...extra];
  }
 }
 

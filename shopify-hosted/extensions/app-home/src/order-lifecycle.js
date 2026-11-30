@@ -28,7 +28,7 @@ export async function lifecycleAction(p,existing,query,matches,cancel,{manual=fa
  const before=await read();
  if(!verified(before))return null;
  const saleInput=p.input.transactions?.[0],unpaid={...p,financialStatus:'PENDING',expectedReceived:0};
- const ready=o=>verified(o)&&o.displayFinancialStatus==='PENDING'&&o.displayFulfillmentStatus===(p.input.fulfillmentStatus||'UNFULFILLED')&&!o.transactions.length&&equal(o.totalOutstandingSet,p.expectedTotal,currency)&&matches(unpaid,o);
+ const ready=o=>verified(o)&&!o.transactions.length&&equal(o.totalOutstandingSet,p.expectedTotal,currency)&&matches(unpaid,o);
  if(manual&&!p.cancellation&&!p.expectedRefund&&p.expectedTotal>0&&p.expectedReceived===p.expectedTotal&&saleInput?.kind==='SALE'&&ready(before)){
   return async()=>{
    if(!ready(await read()))throw fail();
