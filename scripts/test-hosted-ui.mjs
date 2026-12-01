@@ -160,7 +160,7 @@ try{
    const auditPage={id:'gid://shopify/Page/12',__typename:'Page',handle:'wp-guide',title:'WP guide & care',isPublished:false,templateSuffix:null,
     body:'<p><a href="https://source.example.com/help/">Help</a></p><img src="'+inlineUrl+'" alt="Texture">'};
    const readyImage={id:'gid://shopify/MediaImage/21',__typename:'MediaImage',image:{url:inlineUrl},alt:inlineSource.alt_text,fileStatus:'READY',updatedAt:'2026-11-30T00:00:00Z'};
-   const readyVideo={id:'gid://shopify/Video/22',__typename:'Video',filename:videoFilename,alt:'Guide clip',fileStatus:'READY',status:'READY',
+   const readyVideo={id:'gid://shopify/Video/22',__typename:'Video',filename:videoFilename,alt:'Guide clip',fileStatus:'READY',status:'READY',updatedAt:catalogStamp,
     originalSource:{mimeType:'video/mp4'},sources:[{mimeType:'video/mp4',url:'https://cdn.shopify.com/videos/c/vp/fixture.mp4'}]};
    window.fetch=async(input,opts)=>{
      const url=String(input);
@@ -182,6 +182,14 @@ try{
        else if(catalogAction&&query.startsWith('query StoreCloneContentAuditFields')){
          if(JSON.stringify(variables.ids)!==JSON.stringify([auditPage.id]))throw Error('Unexpected WordPress content detail lookup');
          data={shop:auditShop,nodes:[auditPage]};
+       }
+       else if(catalogAction&&query.startsWith('query StoreCloneWordPressFileUpper')){
+         if(variables.filter!=='filename:storeclone-*')throw Error('Unexpected Shopify file upper bound');
+         data={shop:auditShop,files:closedPage([{id:readyVideo.id,updatedAt:readyVideo.updatedAt}])};
+       }
+       else if(catalogAction&&query.startsWith('query StoreCloneWordPressFileIndex')){
+         if(variables.first!==50||variables.filter!=='filename:storeclone-* AND id:<=22')throw Error('Unexpected Shopify file index request');
+         data={shop:auditShop,files:closedPage([readyImage,readyVideo])};
        }
        else if(catalogAction&&query.startsWith('query StoreCloneWordPressFiles')){
          const matches=new Map([[inlineFilename,readyImage],[videoFilename,readyVideo]]);
@@ -220,6 +228,7 @@ try{
          data={shop:auditShop,nodes:ids.map(id=>({id,tracked:true,inventoryLevel:{location:{id:warehouse},quantities:[{name:'available',quantity:7}]}}))};
        }
        else if(catalogAction&&includesAuditCollections()&&query.startsWith('query StoreCloneCollectionCounts')){
+         if(sessionStorage.getItem('mock-collection-unavailable')==='yes')throw Error('Fixture Shopify collection scan unavailable');
          data={shop:auditShop,collectionsCount:exactOne,onlinePublished:exactOne,onlineUnpublished:exactCount(0)};
        }
        else if(catalogAction&&includesAuditCollections()&&query.startsWith('query StoreCloneCollectionCensus')){
@@ -753,7 +762,12 @@ try{
  assert.deepEqual(evidence.reads.filter(read=>read.name==='StoreCloneCollectionPublication').map(read=>read.variables.filter),
   ['published_status:published','published_status:unpublished']);
  assert.deepEqual(evidence.writes,[]);
+ await page.evaluate(()=>sessionStorage.setItem('mock-collection-unavailable','yes'));
+ await action('Audit catalog and collections');
+ await page.getByText('The collection comparison could not finish. Collection fields and memberships remain unverified.',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual((await csvRows(catalogDownload)).map(row=>row.record),['product','variant','product','variant']);
  await page.evaluate(()=>{
+  sessionStorage.removeItem('mock-collection-unavailable');
   sessionStorage.removeItem('mock-catalog-change');
   sessionStorage.removeItem('mock-audit-collections');
  });

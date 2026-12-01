@@ -4,6 +4,7 @@ const COLLECTION_PAGE = 25;
 const INITIAL_MEMBERS = 6;
 const MEMBER_PAGE = 100;
 const PUBLICATION_PAGE = 75;
+const MAX_CENSUS_COUNT = 25_000;
 
 const COUNTS = `query StoreCloneCollectionCounts {
   shop{id name myshopifyDomain currencyCode}
@@ -11,9 +12,9 @@ const COUNTS = `query StoreCloneCollectionCounts {
   onlinePublished:collectionsCount(limit:null,query:"published_status:published"){count precision}
   onlineUnpublished:collectionsCount(limit:null,query:"published_status:unpublished"){count precision}
 }`;
-const COLLECTIONS = `query StoreCloneCollectionCensus($first:Int!,$members:Int!,$filter:String) {
+const COLLECTIONS = `query StoreCloneCollectionCensus($first:Int!,$members:Int!,$after:String) {
   shop{id name myshopifyDomain currencyCode}
-  collections(first:$first,sortKey:ID,query:$filter){
+  collections(first:$first,after:$after,sortKey:ID){
     nodes{
       id handle title descriptionHtml createdAt updatedAt sortOrder templateSuffix
       seo{title description} image{id url altText width height}
@@ -40,7 +41,7 @@ const COLLECTIONS = `query StoreCloneCollectionCensus($first:Int!,$members:Int!,
       productsCount{count precision}
       products(first:$members,sortKey:ID){nodes{id} pageInfo{hasNextPage endCursor}}
     }
-    pageInfo{hasNextPage}
+    pageInfo{hasNextPage endCursor}
   }
 }`;
 const MEMBERS = `query StoreCloneCollectionMembers($id:ID!,$first:Int!,$after:String!) {
@@ -50,11 +51,11 @@ const MEMBERS = `query StoreCloneCollectionMembers($id:ID!,$first:Int!,$after:St
     products(first:$first,after:$after,sortKey:ID){nodes{id} pageInfo{hasNextPage endCursor}}
   }
 }`;
-const PUBLICATION = `query StoreCloneCollectionPublication($first:Int!,$filter:String!) {
+const PUBLICATION = `query StoreCloneCollectionPublication($first:Int!,$filter:String!,$after:String) {
   shop{id name myshopifyDomain currencyCode}
-  collections(first:$first,sortKey:ID,query:$filter){
+  collections(first:$first,after:$after,sortKey:ID,query:$filter){
     nodes{id updatedAt productsCount{count precision}}
-    pageInfo{hasNextPage}
+    pageInfo{hasNextPage endCursor}
   }
 }`;
 
@@ -66,6 +67,9 @@ function idNumber(id, type) {
 }
 
 function exactCount(value, label) {
+  if (Number.isSafeInteger(value?.count) && value.count > MAX_CENSUS_COUNT) {
+    throw Error(`Shopify ${label} count exceeds the 25,000-record cursor audit limit.`);
+  }
   if (value?.precision !== 'EXACT' || !Number.isSafeInteger(value.count) || value.count < 0) {
     throw Error(`Shopify did not return an exact ${label} count.`);
   }
@@ -82,28 +86,31 @@ function censusCounts(data) {
 
 async function readCollections(request, operation, count, first, publication) {
   const records = [];
-  const status = publication ? 'published_status:' + publication : '';
-  let last = 0n;
-  let hasNext;
+  const ids = new Set(), cursors = new Set();
+  let after = null;
   do {
-    const filter = [status, last ? `id:>${last}` : ''].filter(Boolean).join(' AND ') || null;
-    const variables = publication ? {first, filter} : {first, members: INITIAL_MEMBERS, filter};
+    const variables = publication
+      ? {first, after, filter: 'published_status:' + publication}
+      : {first, after, members: INITIAL_MEMBERS};
     const {collections} = await request(operation, variables);
     const nodes = collections?.nodes;
-    hasNext = collections?.pageInfo?.hasNextPage;
-    if (!Array.isArray(nodes) || nodes.length > first || typeof hasNext !== 'boolean' || (hasNext && !nodes.length)) {
+    const {hasNextPage, endCursor} = collections?.pageInfo || {};
+    if (!Array.isArray(nodes) || nodes.length > first || typeof hasNextPage !== 'boolean' ||
+        (hasNextPage && (!nodes.length || typeof endCursor !== 'string' || !endCursor || cursors.has(endCursor)))) {
       throw Error('Shopify returned an incomplete collection page.');
     }
     for (const record of nodes) {
-      const id = idNumber(record?.id, 'Collection');
-      if (id <= last) throw Error('Shopify collection IDs did not advance in ascending order.');
-      last = id;
+      idNumber(record?.id, 'Collection');
+      if (ids.has(record.id)) throw Error('Shopify returned a repeated collection ID.');
+      ids.add(record.id);
       records.push(record);
     }
-    if (records.length > count || hasNext !== (records.length < count)) {
+    if (records.length > count || hasNextPage !== (records.length < count)) {
       throw Error('Shopify collection pages did not match the exact count.');
     }
-  } while (hasNext);
+    after = hasNextPage ? endCursor : null;
+    if (after !== null) cursors.add(after);
+  } while (after !== null);
   return records;
 }
 

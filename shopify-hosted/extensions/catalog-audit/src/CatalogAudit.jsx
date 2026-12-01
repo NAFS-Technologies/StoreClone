@@ -12,6 +12,7 @@ function progressText({phase, kind, done, total, parentsDone, parentsTotal}, sco
   if (phase === 'variations') return `WooCommerce products with variations ${parentsDone} of ${parentsTotal}`;
   if (phase === 'wordpress') return `WordPress ${kind} ${done} of ${total}`;
   if (phase === 'wordpress_media') return `WordPress attachments ${done} of ${total}`;
+  if (phase === 'wordpress_files') return `Shopify files indexed ${done}`;
   if (phase === 'source') return `Shopify storefront pages read ${done}`;
   if (phase === 'shopify-catalog') return `Destination Shopify ${kind} ${done} of ${total}`;
   if (phase === 'shopify-catalog-details') return 'Verifying Shopify catalog media, barcodes, and inventory';

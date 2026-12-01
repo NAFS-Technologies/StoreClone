@@ -53,33 +53,44 @@ export async function prepareCatalogAudit(conn, {query = adminQuery, fetcher = f
   const warnings = [...source.warnings];
   if (includeCollections) {
     onProgress({phase: 'collections'});
-    const [wooCollections, shopifyCollections] = await Promise.all([
+    const [wooResult, shopifyResult] = await Promise.allSettled([
       readWooCollectionAudit(conn, source, {fetcher, stop}),
       readShopifyCollections(shop.myshopifyDomain, {query, stop}),
     ]);
-    if (shopifyCollections.shop.id !== destination.shop.id || shopifyCollections.shop.currencyCode !== destination.shop.currencyCode) {
-      throw Error('The Shopify destination changed during the collection audit.');
+    if (stop()) throw Error('Catalog audit stopped.');
+    if (wooResult.status === 'fulfilled' && shopifyResult.status === 'fulfilled') {
+      const wooCollections = wooResult.value, shopifyCollections = shopifyResult.value;
+      if (shopifyCollections.shop.id !== destination.shop.id || shopifyCollections.shop.currencyCode !== destination.shop.currencyCode) {
+        throw Error('The Shopify destination changed during the collection audit.');
+      }
+      collectionRows = compareCollectionAudit(wooCollections, shopifyCollections, source, destination, {stop});
+      const summaries = collectionRows.filter(row => row.record === 'collection');
+      collections = {
+        source: wooCollections.collections.length,
+        shopify: shopifyCollections.collections.length,
+        audited: summaries.length,
+        matched: summaries.filter(row => row.match === 'matched').length,
+      };
+      warnings.push(...wooCollections.warnings);
+    } else {
+      warnings.push('The collection comparison could not finish. Collection fields and memberships remain unverified.');
     }
-    collectionRows = compareCollectionAudit(wooCollections, shopifyCollections, source, destination, {stop});
-    const summaries = collectionRows.filter(row => row.record === 'collection');
-    collections = {
-      source: wooCollections.collections.length,
-      shopify: shopifyCollections.collections.length,
-      audited: summaries.length,
-      matched: summaries.filter(row => row.match === 'matched').length,
-    };
-    warnings.push(...wooCollections.warnings);
   }
   if (includeRedirects) {
-    const result = await readRedirectAudit(source, destination, {query, stop, onProgress});
-    redirectRows = result.rows;
-    redirects = {
-      shopify: result.shopifyRedirects,
-      matched: redirectRows.filter(row => row.match === 'matched').length,
-      missing: redirectRows.filter(row => row.match === 'missing').length,
-      review: redirectRows.filter(row => !['matched', 'missing', 'destination_only'].includes(row.match)).length,
-    };
-    warnings.push(...result.warnings);
+    try {
+      const result = await readRedirectAudit(source, destination, {query, stop, onProgress});
+      redirectRows = result.rows;
+      redirects = {
+        shopify: result.shopifyRedirects,
+        matched: redirectRows.filter(row => row.match === 'matched').length,
+        missing: redirectRows.filter(row => row.match === 'missing').length,
+        review: redirectRows.filter(row => !['matched', 'missing', 'destination_only'].includes(row.match)).length,
+      };
+      warnings.push(...result.warnings);
+    } catch (cause) {
+      if (stop()) throw cause;
+      warnings.push('The redirect comparison could not finish. Stored paths and targets remain unverified.');
+    }
   }
   return {
     sourceProducts: source.counts.products,

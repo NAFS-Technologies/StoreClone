@@ -63,8 +63,24 @@ function fixture(attachments, files, {pageOverride, shopOverride, lookupOverride
     return {shop:shopOverride ?? shop, ...Object.fromEntries(names.map((name, index) =>
       ['f' + index,{nodes:files.get(name) ?? [],pageInfo:{hasNextPage:false}}]))};
   };
-  return {fetcher, query, pageCalls, lookupCalls};
+  return {fetcher, query, pageCalls, lookupCalls, loadFileIndex:async()=>null};
 }
+
+test('uses a complete file index and clears Shopify verdicts if the index changes', async () => {
+  for (const stable of [true,false]) {
+    const files = new Map([[filename(1),[nativeFile(1,filename(1))]]]);
+    const run = fixture([attachment(1),attachment(2)],files);
+    const report = await readWordPressMediaAudit(source,domain,{...run,loadFileIndex:async()=>({
+      byName:files,complete:true,opaque:0,recheck:async()=>stable
+    })});
+    assert.equal(report.indexed,stable);
+    assert.equal(report.censusComplete,stable);
+    assert.equal(run.lookupCalls.length,0);
+    assert.deepEqual(report.media.map(row=>row.match),stable?['metadata_matched','missing']:['review','review']);
+    assert.equal(report.counts.destinationUnverified,stable?0:2);
+    if (!stable) assert.ok(report.media.every(row=>row.destination_file_id===''&&row.association_match==='unverified'));
+  }
+});
 
 test('checks mapped images and videos and keeps duplicate, wrong-type and unrelated files distinct', async () => {
   const video = (id, extension = 'mp4', mime = 'video/mp4') =>
@@ -92,8 +108,9 @@ test('checks mapped images and videos and keeps duplicate, wrong-type and unrela
     [filename(8),[nativeFile(8,filename(8),'MediaImage',{image:null,fileStatus:'PROCESSING'})]],
     [filename(11),[nativeFile(11,filename(11)),nativeFile(110,'unrelated.jpg')]]
   ]);
-  const {fetcher,query,pageCalls,lookupCalls} = fixture(attachments, files);
-  const result = await readWordPressMediaAudit(source + '/', domain, {fetcher,query});
+  const run = fixture(attachments, files);
+  const {pageCalls,lookupCalls} = run;
+  const result = await readWordPressMediaAudit(source + '/', domain, run);
   assert.deepEqual(pageCalls,[1]);
   assert.equal(lookupCalls[0].length,9);
   assert.deepEqual(result.counts,{publicAttachments:12,media:11,supported:9,unsupported:2,metadataMatched:2,missing:1,review:8,
@@ -131,9 +148,10 @@ test('checks mapped images and videos and keeps duplicate, wrong-type and unrela
 
 test('sees every source page, batches Shopify lookups, and reports a complete census', async () => {
   const rows = Array.from({length:101},(_,i)=>attachment(i + 1));
-  const {fetcher,query,pageCalls,lookupCalls} = fixture(rows,new Map());
+  const run = fixture(rows,new Map());
+  const {pageCalls,lookupCalls} = run;
   const progress = [];
-  const result = await readWordPressMediaAudit(source,domain,{fetcher,query,onProgress:p=>progress.push(p)});
+  const result = await readWordPressMediaAudit(source,domain,{...run,onProgress:p=>progress.push(p)});
   assert.deepEqual(pageCalls,[1,2]);
   assert.deepEqual(lookupCalls.map(batch=>batch.length),[20,20,20,20,20,1]);
   assert.deepEqual(progress.map(p=>[p.done,p.total]),[[100,101],[101,101]]);

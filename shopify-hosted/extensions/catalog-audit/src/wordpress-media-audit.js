@@ -2,6 +2,7 @@ import {adminQuery} from '../../app-home/src/admin.js';
 import {publicHttps} from '../../app-home/src/catalog.js';
 import {mediaInput} from '../../app-home/src/fidelity.js';
 import {positiveId} from '../../app-home/src/values.js';
+import {readWordPressFileIndex} from './wordpress-files-index.js';
 
 const PAGE_SIZE = 100;
 const PAGE_INTERVAL = 250;
@@ -126,9 +127,18 @@ function httpsUrl(value) {
 }
 
 function fileName(file) {
-  if (file.__typename === 'Video') return file.filename || '';
-  const url = httpsUrl(file.__typename === 'MediaImage' ? file.image?.url : file.url);
+  if (typeof file.filename === 'string') return file.filename;
+  const url = httpsUrl(file.__typename === 'MediaImage' ? file.imageOriginalSource?.url || file.image?.url : file.url);
   return url?.pathname.split('/').at(-1) ?? '';
+}
+
+function unverifiedFile(row, reason) {
+  Object.assign(row, {
+    destination_file_id:'', destination_file_type:'', destination_mime_type:'', destination_file_status:'', destination_video_status:'',
+    destination_candidates:'', destination_has_more:'', association_match:'unverified', type_match:'unverified',
+    mime_match:'unverified', alt_match:'unverified', status_match:'unverified',
+    playable_match:row.source_type === 'VIDEO' ? 'unverified' : 'not_applicable', match:'review', reason,
+  });
 }
 
 function fileVerdicts(row, input, connection) {
@@ -178,7 +188,7 @@ function fileVerdicts(row, input, connection) {
 }
 
 export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
-  query = adminQuery, fetcher = fetch, stop = () => false, onProgress = () => {}
+  query = adminQuery, fetcher = fetch, stop = () => false, onProgress = () => {}, loadFileIndex = readWordPressFileIndex
 } = {}) {
   const url = httpsUrl(sourceUrl);
   if (!url || url.search || url.hash || !/^(?:\/[A-Za-z0-9_.~-]+)*\/?$/.test(url.pathname)) {
@@ -213,6 +223,12 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
   const counts = {publicAttachments:0, media:0, supported:0, unsupported:0, metadataMatched:0, missing:0, review:0,
     destinationChecked:0, destinationUnverified:0};
   const census = {initialCount:0, observedCount:0, stoppedPage:null, reason:''};
+  let fileIndex;
+  function retainFileVerdict({position,input}, connection) {
+    const audit = fileVerdicts(media[position], input, connection);
+    media[position] = audit;
+    counts[audit.match === 'metadata_matched' ? 'metadataMatched' : audit.match]++;
+  }
   let lastId = 0, previousCount = 0, nextRead = 0, nextFileRead = 0, fileBatch = FILE_BATCH;
   for (let page = 1; page <= Math.max(1, Math.ceil(census.initialCount / PAGE_SIZE)); page++) {
     const endpoint = new URL(source + '/wp-json/wp/v2/media');
@@ -266,6 +282,21 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
       counts.supported++;
       pending.push({position,input});
     }
+    if (pending.length && fileIndex === undefined) {
+      try { fileIndex = await loadFileIndex(request, {stop, onProgress}); }
+      catch (error) {
+        if (error?.code !== 'THROTTLED') throw error;
+        fileIndex = null;
+      }
+    }
+    if (fileIndex?.complete && fileIndex.opaque === 0) {
+      for (const row of pending) {
+        const matches = fileIndex.byName.get(row.input.filename) || [];
+        retainFileVerdict(row, {nodes:matches.slice(0,2), pageInfo:{hasNextPage:matches.length>2}});
+      }
+      counts.destinationChecked += pending.length;
+      pending.length = 0;
+    }
     for (let offset = 0; offset < pending.length;) {
       const batch = pending.slice(offset, offset + fileBatch);
       const variables = Object.fromEntries(batch.flatMap(({input}, index) => [
@@ -289,18 +320,11 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
         counts.destinationUnverified = pending.length - offset;
         counts.review += counts.destinationUnverified;
         for (const {position} of pending.slice(offset)) {
-          Object.assign(media[position], {
-            association_match:'unverified', destination_candidates:'', destination_has_more:'',
-            reason:'Shopify rate limits prevented the file lookup.',
-          });
+          unverifiedFile(media[position], 'Shopify rate limits prevented the file lookup.');
         }
         break;
       }
-      batch.forEach(({position,input}, index) => {
-        const audit = fileVerdicts(media[position], input, data['f' + index]);
-        media[position] = audit;
-        counts[audit.match === 'metadata_matched' ? 'metadataMatched' : audit.match]++;
-      });
+      batch.forEach((row, index) => retainFileVerdict(row, data['f' + index]));
       counts.destinationChecked += batch.length;
       offset += batch.length;
     }
@@ -309,7 +333,23 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
       destinationChecked:counts.destinationChecked, destinationUnverified:counts.destinationUnverified});
     if (census.stoppedPage !== null) break;
   }
+  let indexed = !!fileIndex?.complete && fileIndex.opaque === 0;
+  if (indexed && fileIndex.recheck) {
+    try { indexed = await fileIndex.recheck(); }
+    catch (error) {
+      if (error?.code !== 'THROTTLED') throw error;
+      indexed = false;
+    }
+    if (!indexed) {
+      const reason = 'The Shopify Files index could not be reverified. File comparisons need review.';
+      census.reason = [census.reason, reason].filter(Boolean).join(' ');
+      for (const row of media) if (row.expected_filename) unverifiedFile(row, reason);
+      counts.destinationChecked = counts.metadataMatched = counts.missing = 0;
+      counts.destinationUnverified = counts.supported;
+      counts.review = counts.supported + counts.unsupported;
+    }
+  }
   await request(SHOP_QUERY);
   counts.media = media.length;
-  return {source, shop, counts, media, censusComplete:!census.reason, census};
+  return {source, shop, counts, media, indexed, censusComplete:!census.reason, census};
 }
