@@ -163,7 +163,7 @@ test('sees every source page, batches Shopify lookups, and reports a complete ce
 test('retries one page, returning only the classified prefix when the failure persists', async () => {
   const rows = Array.from({length:201},(_,i)=>attachment(i + 1));
   await Promise.all([
-    [(_rows,headers)=>Response.json([],{headers}),/complete public media page/,201],
+    [(_rows,headers)=>Response.json({rows:[]},{headers}),/complete public media page/,201],
     [rows=>Response.json(rows),/pagination headers/,201],
     [(_rows,headers)=>Response.json([attachment(100),...rows.slice(101,200)],{headers}),/repeated, unordered or incomplete/,201],
     [()=>{throw Error('private upstream exception');},/could not be reached/,201],
@@ -184,6 +184,78 @@ test('retries one page, returning only the classified prefix when the failure pe
     assert.deepEqual([report.counts.publicAttachments,report.counts.metadataMatched,report.counts.missing],[100,1,99]);
     assert.equal(invalid.lookupCalls.length,5);
   }));
+});
+
+const indexedFiles = async () => ({byName:new Map(), complete:true, opaque:0, recheck:async()=>true});
+
+test('continues past a stable short middle page and reports its unverified positions', async () => {
+  const rows = Array.from({length:235},(_,i)=>attachment(i + 1));
+  const run = fixture(rows,new Map(),{
+    pageOverride:(page,records,headers)=>page===2?Response.json(records.slice(0,78),{headers}):null,
+  });
+  const progress = [];
+  const report = await readWordPressMediaAudit(source,domain,{...run,loadFileIndex:indexedFiles,onProgress:p=>progress.push(p)});
+  assert.deepEqual(run.pageCalls,[1,2,2,3]);
+  assert.deepEqual(progress.map(p=>[p.done,p.total]),[[100,235],[178,235],[213,235]]);
+  assert.deepEqual(report.media.map(row=>row.source_id),[...rows.slice(0,178),...rows.slice(200)].map(row=>row.id));
+  assert.deepEqual([report.counts.publicAttachments,report.counts.destinationChecked,report.counts.missing],[213,213,213]);
+  assert.equal(report.censusComplete,false);
+  assert.deepEqual({count:report.census.omittedPositions,pages:report.census.omittedPages,stopped:report.census.stoppedPage},
+    {count:22,pages:[{page:2,omittedPositions:22}],stopped:null});
+  assert.match(report.census.reason,/22 starting attachment positions unverified/);
+});
+
+test('keeps raw offsets after gaps and excludes uncertain rows across the starting bound', async () => {
+  const rows = Array.from({length:301},(_,i)=>attachment(i + 1));
+  const run = fixture(rows,new Map(),{
+    pageOverride:(page,records,headers)=>page===1?Response.json(records,{headers:{'X-WP-Total':230,'X-WP-TotalPages':3}})
+      :page===2?Response.json(records.slice(0,78),{headers}):page===3?Response.json(records.slice(5),{headers}):null,
+  });
+  const report = await readWordPressMediaAudit(source,domain,{...run,loadFileIndex:indexedFiles});
+  assert.deepEqual(run.pageCalls,[1,2,2,3,3]);
+  assert.deepEqual(report.media.slice(178).map(row=>row.source_id),rows.slice(205,230).map(row=>row.id));
+  assert.deepEqual([report.census.initialCount,report.census.observedCount,report.census.omittedPositions],[230,301,27]);
+  assert.deepEqual(report.census.omittedPages,[{page:2,omittedPositions:22},{page:3,omittedPositions:5}]);
+  assert.match(report.census.reason,/limited to its starting range/);
+  assert.equal(report.censusComplete,false);
+});
+
+test('preserves the previous prefix for unstable, duplicate or rate-limited short-page rechecks', async () => {
+  const rows = Array.from({length:235},(_,i)=>attachment(i + 1));
+  await Promise.all([
+    [(attempt,records,headers)=>Response.json(records.slice(attempt-1,77+attempt),{headers}),/short media page changed/,[1,2,2]],
+    [(attempt,records,headers)=>Response.json(attempt===1?records.slice(0,78):[records[0],...records.slice(0,77)],{headers}),/repeated, unordered or incomplete/,[1,2,2]],
+    [(attempt,records,headers)=>Response.json(records.slice(0,78),{headers:{...headers,'X-WP-Total':234+attempt}}),/short media page changed/,[1,2,2]],
+    [(_attempt,records,headers)=>Response.json(records.slice(0,78),{status:206,headers}),/complete public media page/,[1,2,2]],
+    [()=>Response.json({}, {status:429}),/HTTP 429/,[1,2]],
+    [(attempt,records,headers)=>attempt===1?Response.json(records.slice(0,78),{headers}):Response.json({}, {status:429}),/HTTP 429/,[1,2,2]],
+  ].map(async ([override,reason,calls])=>{
+    let attempts = 0;
+    const run = fixture(rows,new Map(),{
+      pageOverride:(page,records,headers)=>page===2?override(++attempts,records,headers):null,
+    });
+    const report = await readWordPressMediaAudit(source,domain,{...run,loadFileIndex:indexedFiles});
+    assert.deepEqual(run.pageCalls,calls);
+    assert.equal(report.censusComplete,false);
+    assert.equal(report.census.stoppedPage,2);
+    assert.match(report.census.reason,reason);
+    assert.deepEqual(report.media.map(row=>row.source_id),rows.slice(0,100).map(row=>row.id));
+    assert.equal(report.counts.destinationChecked,100);
+  }));
+});
+
+test('honors cancellation during a short-page recheck before later offsets', async () => {
+  const rows = Array.from({length:235},(_,i)=>attachment(i + 1));
+  let cancellation = false, attempts = 0;
+  const run = fixture(rows,new Map(),{
+    pageOverride:(page,records,headers)=>{
+      if(page!==2)return null;
+      if(++attempts===2)cancellation=true;
+      return Response.json(records.slice(0,78),{headers});
+    },
+  });
+  await assert.rejects(readWordPressMediaAudit(source,domain,{...run,loadFileIndex:indexedFiles,stop:()=>cancellation}),/audit stopped/);
+  assert.deepEqual(run.pageCalls,[1,2,2]);
 });
 
 test('recovers a temporary bad page and keeps a growing source within the initial range', async () => {

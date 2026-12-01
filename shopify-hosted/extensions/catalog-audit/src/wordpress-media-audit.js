@@ -93,7 +93,7 @@ async function readAttachmentPage(fetcher, endpoint, page, lastId, previousCount
   } catch {
     return {reason:'The WordPress public media page could not be reached.'};
   }
-  if (!response.ok) return {reason:'WordPress public media returned HTTP ' + response.status + '.'};
+  if (!response.ok) return {status:response.status, reason:'WordPress public media returned HTTP ' + response.status + '.'};
 
   const observedCount = wholeCount(response.headers.get('X-WP-Total'));
   const pages = wholeCount(response.headers.get('X-WP-TotalPages'));
@@ -106,7 +106,7 @@ async function readAttachmentPage(fetcher, endpoint, page, lastId, previousCount
   try { attachments = await response.json(); }
   catch { return {observedCount, reason:'WordPress did not return a readable public media page.'}; }
   const expected = Math.min(PAGE_SIZE, Math.max(0, observedCount - (page - 1) * PAGE_SIZE));
-  if (!Array.isArray(attachments) || attachments.length !== expected) {
+  if (!Array.isArray(attachments) || attachments.length > expected) {
     return {observedCount, reason:'WordPress did not return a complete public media page.'};
   }
   for (const attachment of attachments) {
@@ -117,7 +117,9 @@ async function readAttachmentPage(fetcher, endpoint, page, lastId, previousCount
     }
     lastId = attachment.id;
   }
-  return {attachments, observedCount};
+  const shortfall = expected - attachments.length;
+  return {attachments, observedCount, status:response.status, shortfall,
+    reason:shortfall ? 'WordPress did not return a complete public media page.' : ''};
 }
 
 function httpsUrl(value) {
@@ -223,6 +225,7 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
   const counts = {publicAttachments:0, media:0, supported:0, unsupported:0, metadataMatched:0, missing:0, review:0,
     destinationChecked:0, destinationUnverified:0};
   const census = {initialCount:0, observedCount:0, stoppedPage:null, reason:''};
+  const omittedPages = [];
   let fileIndex;
   function retainFileVerdict({position,input}, connection) {
     const audit = fileVerdicts(media[position], input, connection);
@@ -230,21 +233,31 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
     counts[audit.match === 'metadata_matched' ? 'metadataMatched' : audit.match]++;
   }
   let lastId = 0, previousCount = 0, nextRead = 0, nextFileRead = 0, fileBatch = FILE_BATCH;
-  for (let page = 1; page <= Math.max(1, Math.ceil(census.initialCount / PAGE_SIZE)); page++) {
+  async function readPage(page) {
     const endpoint = new URL(source + '/wp-json/wp/v2/media');
     endpoint.search = new URLSearchParams({
       context:'view', page:String(page), per_page:String(PAGE_SIZE), orderby:'id', order:'asc',
       _fields:'id,media_type,mime_type,source_url,alt_text'
     });
-    let result, observedCount;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      await waitUntil(nextRead);
-      nextRead = Date.now() + PAGE_INTERVAL;
-      result = await readAttachmentPage(fetcher, endpoint.href, page, lastId, previousCount);
-      stopped();
-      if (result.observedCount !== undefined) observedCount = result.observedCount;
-      if (!result.reason) break;
+    await waitUntil(nextRead);
+    nextRead = Date.now() + PAGE_INTERVAL;
+    const result = await readAttachmentPage(fetcher, endpoint.href, page, lastId, previousCount);
+    stopped();
+    return result;
+  }
+  for (let page = 1; page <= Math.max(1, Math.ceil(census.initialCount / PAGE_SIZE)); page++) {
+    let result = await readPage(page);
+    let observedCount = result.observedCount;
+    if (result.reason && result.status !== 429) {
+      const first = result;
       nextRead = Date.now() + PAGE_RETRY_DELAY;
+      result = await readPage(page);
+      observedCount = result.observedCount ?? observedCount;
+      if (first.status === 200 && result.status === 200 && first.shortfall && result.shortfall) {
+        const stable = first.observedCount === result.observedCount && first.shortfall === result.shortfall &&
+          first.attachments.every((attachment, index) => attachment.id === result.attachments[index].id);
+        result.reason = stable ? '' : 'The WordPress short media page changed during its recheck.';
+      }
     }
     if (result.reason) {
       if (page === 1) throw Error(result.reason);
@@ -259,7 +272,13 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
     if (previousCount > census.initialCount) {
       census.reason = 'The WordPress public attachment count grew during the audit. The scan was limited to its starting range.';
     }
-    const attachments = result.attachments.slice(0, census.initialCount - counts.publicAttachments);
+    const offset = (page - 1) * PAGE_SIZE;
+    const startingWindow = Math.min(PAGE_SIZE, census.initialCount - offset);
+    const hasAppendedRows = Math.min(PAGE_SIZE, previousCount - offset) > startingWindow;
+    // Missing rows can shift a final short page across the starting bound.
+    const limit = hasAppendedRows ? Math.max(0, startingWindow - result.shortfall) : startingWindow;
+    const attachments = result.attachments.slice(0, limit);
+    if (attachments.length < startingWindow) omittedPages.push({page, omittedPositions:startingWindow - attachments.length});
     const pending = [];
     for (const attachment of attachments) {
       lastId = attachment.id;
@@ -348,6 +367,12 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
       counts.destinationUnverified = counts.supported;
       counts.review = counts.supported + counts.unsupported;
     }
+  }
+  if (omittedPages.length) {
+    census.omittedPages = omittedPages;
+    census.omittedPositions = omittedPages.reduce((count, page) => count + page.omittedPositions, 0);
+    const reason = `WordPress media left ${census.omittedPositions} starting attachment positions unverified across ${omittedPages.length} short ${omittedPages.length === 1 ? 'page' : 'pages'}.`;
+    census.reason = [census.reason, reason].filter(Boolean).join(' ');
   }
   await request(SHOP_QUERY);
   counts.media = media.length;
