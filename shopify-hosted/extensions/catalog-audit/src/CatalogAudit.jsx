@@ -13,6 +13,8 @@ function progressText({phase, kind, done, total, parentsDone, parentsTotal}, sco
   if (phase === 'wordpress') return `WordPress ${kind} ${done} of ${total}`;
   if (phase === 'wordpress_media') return `WordPress attachments ${done} of ${total}`;
   if (phase === 'source') return `Shopify storefront pages read ${done}`;
+  if (phase === 'shopify-catalog') return `Destination Shopify ${kind} ${done} of ${total}`;
+  if (phase === 'shopify-catalog-details') return 'Verifying Shopify catalog media, barcodes, and inventory';
   if (phase === 'storefront-collections') return `Shopify collections compared ${done} of ${total}`;
   if (phase === 'redirects') return `Shopify redirects ${done} of ${total}`;
   if (phase === 'shopify') return scope === 'catalog' || scope === 'storefront' ? 'Reading Shopify products and variants' : 'Reading Shopify content';
@@ -133,6 +135,7 @@ function CatalogAudit() {
             <s-text>{report.storefrontCounts.source} public source products · {report.storefrontCounts.destination} Shopify products</s-text>
             <s-text>{report.storefrontCounts.owned} exact source links · {report.storefrontCounts.legacy} legacy handle candidates · {report.storefrontCounts.ambiguous} conflicts</s-text>
             <s-text>{report.storefrontCounts.matched} passed public field checks · {report.storefrontCounts.sourceOutsideFootprint} source products outside the observed import footprint</s-text>
+            {report.storefrontCounts.unobserved > 0 && <s-text>{report.storefrontCounts.unobserved} Shopify products require more source evidence</s-text>}
           </>}
           {report.storefrontCollectionCounts && <>
             <s-text>{report.storefrontCollectionCounts.source} public source collections · {report.storefrontCollectionCounts.destination} Shopify collections · {report.storefrontCollectionCounts.matched} passed public field checks</s-text>
@@ -154,6 +157,7 @@ function CatalogAudit() {
           {report.mediaCounts && <>
             <s-text>{report.mediaCounts.publicAttachments} public WordPress attachments · {report.mediaCounts.media} images and videos</s-text>
             <s-text>{report.mediaCounts.metadataMatched} metadata matches · {report.mediaCounts.missing} missing · {report.mediaCounts.review} need review</s-text>
+            {report.mediaCounts.destinationUnverified > 0 && <s-text>{report.mediaCounts.destinationUnverified} Shopify file lookups unverified</s-text>}
           </>}
           {report.warnings.map(warning => <s-banner key={warning} tone="warning">{warning}</s-banner>)}
           {file && <>

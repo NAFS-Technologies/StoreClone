@@ -7,8 +7,31 @@ const PAGE_SIZE = 100;
 const PAGE_INTERVAL = 250;
 const PAGE_RETRY_DELAY = 750;
 const FILE_BATCH = 20;
+const FILE_INTERVAL = 500;
+const REDUCED_FILE_INTERVAL = 1000;
 const SHOP_QUERY = `query StoreCloneWordPressMediaShop{shop{id name myshopifyDomain}}`;
-const FILES = `query StoreCloneWordPressFiles($q0:String,$on0:Boolean!=false,$q1:String,$on1:Boolean!=false,$q2:String,$on2:Boolean!=false,$q3:String,$on3:Boolean!=false,$q4:String,$on4:Boolean!=false,$q5:String,$on5:Boolean!=false,$q6:String,$on6:Boolean!=false,$q7:String,$on7:Boolean!=false,$q8:String,$on8:Boolean!=false,$q9:String,$on9:Boolean!=false,$q10:String,$on10:Boolean!=false,$q11:String,$on11:Boolean!=false,$q12:String,$on12:Boolean!=false,$q13:String,$on13:Boolean!=false,$q14:String,$on14:Boolean!=false,$q15:String,$on15:Boolean!=false,$q16:String,$on16:Boolean!=false,$q17:String,$on17:Boolean!=false,$q18:String,$on18:Boolean!=false,$q19:String,$on19:Boolean!=false){
+const FILES = `query StoreCloneWordPressFiles(
+  $q0:String,$on0:Boolean!=false,
+  $q1:String,$on1:Boolean!=false,
+  $q2:String,$on2:Boolean!=false,
+  $q3:String,$on3:Boolean!=false,
+  $q4:String,$on4:Boolean!=false,
+  $q5:String,$on5:Boolean!=false,
+  $q6:String,$on6:Boolean!=false,
+  $q7:String,$on7:Boolean!=false,
+  $q8:String,$on8:Boolean!=false,
+  $q9:String,$on9:Boolean!=false,
+  $q10:String,$on10:Boolean!=false,
+  $q11:String,$on11:Boolean!=false,
+  $q12:String,$on12:Boolean!=false,
+  $q13:String,$on13:Boolean!=false,
+  $q14:String,$on14:Boolean!=false,
+  $q15:String,$on15:Boolean!=false,
+  $q16:String,$on16:Boolean!=false,
+  $q17:String,$on17:Boolean!=false,
+  $q18:String,$on18:Boolean!=false,
+  $q19:String,$on19:Boolean!=false
+) {
   shop{id name myshopifyDomain}
   f0:files(first:2,query:$q0) @include(if:$on0){nodes{...WordPressAuditFile} pageInfo{hasNextPage}}
   f1:files(first:2,query:$q1) @include(if:$on1){nodes{...WordPressAuditFile} pageInfo{hasNextPage}}
@@ -30,6 +53,26 @@ const FILES = `query StoreCloneWordPressFiles($q0:String,$on0:Boolean!=false,$q1
   f17:files(first:2,query:$q17) @include(if:$on17){nodes{...WordPressAuditFile} pageInfo{hasNextPage}}
   f18:files(first:2,query:$q18) @include(if:$on18){nodes{...WordPressAuditFile} pageInfo{hasNextPage}}
   f19:files(first:2,query:$q19) @include(if:$on19){nodes{...WordPressAuditFile} pageInfo{hasNextPage}}
+}
+fragment WordPressAuditFile on File {
+  id __typename fileStatus alt
+  ... on MediaImage {image{url}}
+  ... on GenericFile {url}
+  ... on Video {filename status originalSource{mimeType} sources{mimeType url}}
+}`;
+const FILES_SMALL = `query StoreCloneWordPressFiles(
+  $q0:String,$on0:Boolean!=false,
+  $q1:String,$on1:Boolean!=false,
+  $q2:String,$on2:Boolean!=false,
+  $q3:String,$on3:Boolean!=false,
+  $q4:String,$on4:Boolean!=false
+) {
+  shop{id name myshopifyDomain}
+  f0:files(first:2,query:$q0) @include(if:$on0){nodes{...WordPressAuditFile} pageInfo{hasNextPage}}
+  f1:files(first:2,query:$q1) @include(if:$on1){nodes{...WordPressAuditFile} pageInfo{hasNextPage}}
+  f2:files(first:2,query:$q2) @include(if:$on2){nodes{...WordPressAuditFile} pageInfo{hasNextPage}}
+  f3:files(first:2,query:$q3) @include(if:$on3){nodes{...WordPressAuditFile} pageInfo{hasNextPage}}
+  f4:files(first:2,query:$q4) @include(if:$on4){nodes{...WordPressAuditFile} pageInfo{hasNextPage}}
 }
 fragment WordPressAuditFile on File {
   id __typename fileStatus alt
@@ -148,6 +191,12 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
   }
   let shop;
   const stopped = () => { if (stop()) throw Error('WordPress media audit stopped.'); };
+  async function waitUntil(next) {
+    stopped();
+    const delay = next - Date.now();
+    if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+    stopped();
+  }
   async function request(operation, variables) {
     stopped();
     const data = await query(operation, variables);
@@ -161,9 +210,10 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
   await request(SHOP_QUERY);
 
   const media = [];
-  const counts = {publicAttachments:0, media:0, supported:0, unsupported:0, metadataMatched:0, missing:0, review:0};
+  const counts = {publicAttachments:0, media:0, supported:0, unsupported:0, metadataMatched:0, missing:0, review:0,
+    destinationChecked:0, destinationUnverified:0};
   const census = {initialCount:0, observedCount:0, stoppedPage:null, reason:''};
-  let lastId = 0, previousCount = 0, nextRead = 0;
+  let lastId = 0, previousCount = 0, nextRead = 0, nextFileRead = 0, fileBatch = FILE_BATCH;
   for (let page = 1; page <= Math.max(1, Math.ceil(census.initialCount / PAGE_SIZE)); page++) {
     const endpoint = new URL(source + '/wp-json/wp/v2/media');
     endpoint.search = new URLSearchParams({
@@ -172,10 +222,7 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
     });
     let result, observedCount;
     for (let attempt = 0; attempt < 2; attempt++) {
-      stopped();
-      const delay = nextRead - Date.now();
-      if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
-      stopped();
+      await waitUntil(nextRead);
       nextRead = Date.now() + PAGE_INTERVAL;
       result = await readAttachmentPage(fetcher, endpoint.href, page, lastId, previousCount);
       stopped();
@@ -219,20 +266,48 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
       counts.supported++;
       pending.push({position,input});
     }
-    for (let offset = 0; offset < pending.length; offset += FILE_BATCH) {
-      const batch = pending.slice(offset, offset + FILE_BATCH);
+    for (let offset = 0; offset < pending.length;) {
+      const batch = pending.slice(offset, offset + fileBatch);
       const variables = Object.fromEntries(batch.flatMap(({input}, index) => [
         ['q' + index, 'filename:' + JSON.stringify(input.filename)], ['on' + index, true],
       ]));
-      const data = await request(FILES, variables);
+      let data;
+      await waitUntil(nextFileRead);
+      nextFileRead = Date.now() + (fileBatch === FILE_BATCH ? FILE_INTERVAL : REDUCED_FILE_INTERVAL);
+      try {
+        data = await request(batch.length <= 5 ? FILES_SMALL : FILES, variables);
+      } catch (error) {
+        stopped();
+        if (error?.code !== 'THROTTLED') throw error;
+        if (fileBatch === FILE_BATCH && batch.length > 1) {
+          fileBatch = Math.min(5, Math.floor(batch.length / 2));
+          nextFileRead = Date.now() + REDUCED_FILE_INTERVAL;
+          continue;
+        }
+        census.stoppedPage = page;
+        census.reason = 'Shopify rate limits stopped the file lookups. Files without a completed lookup need review.';
+        counts.destinationUnverified = pending.length - offset;
+        counts.review += counts.destinationUnverified;
+        for (const {position} of pending.slice(offset)) {
+          Object.assign(media[position], {
+            association_match:'unverified', destination_candidates:'', destination_has_more:'',
+            reason:'Shopify rate limits prevented the file lookup.',
+          });
+        }
+        break;
+      }
       batch.forEach(({position,input}, index) => {
         const audit = fileVerdicts(media[position], input, data['f' + index]);
         media[position] = audit;
         counts[audit.match === 'metadata_matched' ? 'metadataMatched' : audit.match]++;
       });
+      counts.destinationChecked += batch.length;
+      offset += batch.length;
     }
     counts.publicAttachments += attachments.length;
-    onProgress({phase:'wordpress_media', done:counts.publicAttachments, total:census.initialCount});
+    onProgress({phase:'wordpress_media', done:counts.publicAttachments, total:census.initialCount,
+      destinationChecked:counts.destinationChecked, destinationUnverified:counts.destinationUnverified});
+    if (census.stoppedPage !== null) break;
   }
   await request(SHOP_QUERY);
   counts.media = media.length;

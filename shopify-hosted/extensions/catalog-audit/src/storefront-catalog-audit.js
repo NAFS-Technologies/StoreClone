@@ -1,8 +1,10 @@
-import {descriptionHtml,publicHttps,publicPages,storefrontRequests,toProduct} from '../../app-home/src/catalog.js';
+import {descriptionHtml,publicHttps,storefrontRequests,toProduct} from '../../app-home/src/catalog.js';
 import {list,sameJson,text} from '../../app-home/src/values.js';
 
 const UNKNOWN='unverified';
 const NA='not_applicable';
+const PAGE_SIZE=250,MAX_PAGES=200;
+const SOURCE_HANDLE=/^(?!\.{1,2}$)[^/\\?#%\s\p{Cc}\p{Cs}]{1,255}$/u;
 const checked=condition=>condition?'matched':'different';
 const field=(expected,actual)=>expected===undefined||actual===undefined?UNKNOWN:checked(expected===actual);
 const sorted=items=>[...items].sort();
@@ -19,23 +21,61 @@ export async function readStorefrontCatalogAudit(source,{fetcher=fetch,sourceCur
  const url=publicHttps(text(source));
  if(url.pathname!=='/'||url.search||url.hash)throw Error('Enter the public Shopify storefront root URL.');
  if(sourceCurrency&&!/^[A-Z]{3}$/.test(sourceCurrency))throw Error('Enter the currency of the public storefront prices.');
- let nextStart=0,pages=0;
+ let nextStart=0,pages=0,status;
+ const products=[],handles=new Set(),ids=new Set();
+ const result=(complete,details={})=>({
+  origin:url.origin,currency:sourceCurrency,products,counts:{products:products.length,publicPages:pages},
+  coverage:{complete,mode:'offset',...details},
+ });
+ const partial=(reason,error)=>{
+  checkStop(stop);
+  if(!pages)throw error;
+  return result(false,{reason,...(status>=400?{terminalStatus:status}:{})});
+ };
  const request=storefrontRequests(async(raw,options)=>{
   checkStop(stop);
   const delay=nextStart-Date.now();
   if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
   checkStop(stop);
   nextStart=Date.now()+1000;
+  status=undefined;
   const response=await fetcher(raw,{...options,redirect:'error'});
-  checkStop(stop);
-  if(response.ok)onProgress({phase:'source',kind:'storefront-page',done:++pages});
+  status=response.status;
   return response;
  });
- checkStop(stop);
- const products=await publicPages(url.origin,'/products.json','products',request);
- checkStop(stop);
- // The anonymous endpoint does not supply an authoritative total or expose hidden products.
- return {origin:url.origin,currency:sourceCurrency,products,counts:{products:products.length,publicPages:pages}};
+ for(let page=1;page<=MAX_PAGES;page++){
+  checkStop(stop);
+  const listing=new URL('/products.json',url.origin);
+  listing.searchParams.set('limit',PAGE_SIZE);
+  listing.searchParams.set('page',page);
+  let response;
+  try{response=await request(listing.href);}
+  catch(error){return partial(status===429?'source_http':'source_network',error);}
+  checkStop(stop);
+  if(!response.ok){
+   void response.body?.cancel().catch(()=>{});
+   return partial('source_http',Error(`Source ${listing.pathname} returned HTTP ${response.status}.`));
+  }
+  let rows;
+  try{rows=(await response.json())?.products;}
+  catch(error){return partial('invalid_page',error);}
+  checkStop(stop);
+  if(!Array.isArray(rows)||rows.length>PAGE_SIZE)return partial('invalid_page',Error('The source did not return a public products list.'));
+  for(const row of rows){
+   if(typeof row?.handle!=='string'||!SOURCE_HANDLE.test(row.handle)||typeof row.title!=='string'||!row.title.trim())
+    return partial('invalid_page',Error('The source returned an invalid products record.'));
+   const id=row.id==null?'':String(row.id);
+   if(handles.has(row.handle)||id&&ids.has(id))
+    return partial('repeated_record',Error('The source repeated a product during pagination.'));
+   handles.add(row.handle);
+   if(id)ids.add(id);
+  }
+  products.push(...rows);
+  onProgress({phase:'source',kind:'storefront-page',done:++pages});
+  // A valid short page ends the public listing. Hidden products are outside this census.
+  if(rows.length<PAGE_SIZE)return result(true);
+ }
+ return result(false,{reason:'page_limit'});
 }
 
 function index(rows,key){
@@ -200,8 +240,10 @@ export function compareStorefrontCatalogAudit(source,destination,{stop=()=>false
   return entry?.origin===source.origin?entry.sourceId:null;
  });
  const linked=new Set(),referenced=new Set();
+ const partialSource=source.coverage?.complete===false;
  const counts={source:source.products.length,destination:products.length,sourceOutsideFootprint:0,
   sourceUnresolved:0,owned:0,legacy:0,ambiguous:0,destinationOnly:0,matched:0,variants:0,
+  ...(partialSource?{unobserved:0}:{}),
   destinationVariants:products.reduce((count,row)=>count+list(row.variants).length,0)};
  const sameCurrency=/^[A-Z]{3}$/.test(source.currency)&&shop.currencyCode===source.currency;
  for(const target of products){
@@ -216,6 +258,9 @@ export function compareStorefrontCatalogAudit(source,destination,{stop=()=>false
    candidate=exact[0];ownership=candidate.id==null?'handle_marker':'source_marker';counts.owned++;
   }else if(entry.state==='none'&&legacyCandidate&&nativeHandles.get(target.handle)?.length===1&&!nativeOwners.has(sourceIdentity(legacyCandidate))){
    candidate=legacyCandidate;ownership='legacy_handle';counts.legacy++;
+  }else if(partialSource&&(entry.origin===source.origin&&!exact.length&&nativeOwners.get(entry.sourceId)?.length===1||
+    entry.state==='none'&&!handles.length)){
+   ownership='source_unobserved';counts.unobserved++;
   }else if(entry.state==='invalid'||exact.length||handles.length||entry.origin===source.origin){
    ownership='ambiguous';counts.ambiguous++;
   }else {
@@ -226,7 +271,7 @@ export function compareStorefrontCatalogAudit(source,destination,{stop=()=>false
    shopify_video_count:list(target.media?.nodes).filter(row=>['VIDEO','EXTERNAL_VIDEO'].includes(row.mediaContentType)).length,
    public_price_currency:source.currency||'',shopify_currency:shop.currencyCode,source_currency_evidence:source.currency?'supplied':'unverified'};
   if(!candidate){
-   const match=ownership==='ambiguous'?'ambiguous':'destination_only';
+   const match=ownership==='source_unobserved'?UNKNOWN:ownership==='ambiguous'?'ambiguous':'destination_only';
    rows.push({...productBase,match});
    for(const variant of list(target.variants)){
     counts.variants++;

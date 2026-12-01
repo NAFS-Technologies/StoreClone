@@ -32,8 +32,9 @@ const native=(id,handle,owner,patch={})=>({
 });
 const source=(products,currency='')=>({origin,currency,products});
 const destination=products=>({shop,products});
+const firstPage=Array.from({length:250},(_,i)=>product(i+1,'item-'+(i+1)));
 
-test('public storefront census uses only the anonymous product listing, honors rate limits, and rejects incomplete pagination',async()=>{
+test('public storefront census uses only the anonymous product listing and honors rate limits',async()=>{
  const progress=[];
  const found=await readStorefrontCatalogAudit(origin,{sourceCurrency:'GBP',onProgress:event=>progress.push(event),fetcher:async(raw,options)=>{
   const url=new URL(raw);
@@ -43,6 +44,7 @@ test('public storefront census uses only the anonymous product listing, honors r
   return Response.json({products:[product(1,'one')]});
  }});
  assert.deepEqual(found.counts,{products:1,publicPages:1});
+ assert.deepEqual(found.coverage,{complete:true,mode:'offset'});
  assert.equal(found.currency,'GBP');
  assert.deepEqual(progress,[{phase:'source',kind:'storefront-page',done:1}]);
  let limited=0;
@@ -51,9 +53,54 @@ test('public storefront census uses only the anonymous product listing, honors r
   return new Response(null,{status:429,headers:{'Retry-After':'120'}});
  }}),Error);
  assert.equal(limited,1);
- const first=Array.from({length:250},(_,i)=>product(i+1,'item-'+(i+1)));
- await assert.rejects(readStorefrontCatalogAudit(origin,{fetcher:async raw=>Response.json({products:new URL(raw).searchParams.get('page')==='1'?first:[first[0]]})}),Error);
  await assert.rejects(readStorefrontCatalogAudit(origin+'/products/one',{fetcher:()=>assert.fail('Root validation must stop the read')}),/root URL/);
+});
+
+test('a terminal HTTP error preserves the validated prefix without guessing the remaining products',async()=>{
+ const requested=[],progress=[];
+ const census=await readStorefrontCatalogAudit(origin,{onProgress:event=>progress.push(event.done),fetcher:async raw=>{
+  const query=new URL(raw).search;
+  requested.push(query);
+  return query==='?limit=250&page=1'?Response.json({products:firstPage}):new Response(null,{status:400});
+ }});
+ assert.deepEqual(requested,['?limit=250&page=1','?limit=250&page=2']);
+ assert.deepEqual(progress,[1]);
+ assert.deepEqual(census.counts,{products:250,publicPages:1});
+ assert.deepEqual(census.coverage,{complete:false,mode:'offset',reason:'source_http',terminalStatus:400});
+ const result=compareStorefrontCatalogAudit(census,destination([
+  native(1,'item-1',[origin,'1']),
+  native(2,'item-2',[origin,'350']), // Its handle collides with a different observed product.
+  native(3,'unseen-legacy',null),
+  native(4,'duplicate-owner-a',[origin,'500']),
+  native(5,'duplicate-owner-b',[origin,'500']),
+ ]));
+ assert.equal(result.counts.owned,1);
+ assert.equal(result.counts.unobserved,2);
+ assert.equal(result.counts.ambiguous,2);
+ assert.equal(result.counts.destinationOnly,0);
+ assert.deepEqual(result.rows.slice(2,6).map(({ownership,match})=>[ownership,match]),
+  Array.from({length:4},()=>['source_unobserved','unverified']));
+});
+
+test('a repeated record excludes the entire rejected page from the retained source prefix',async()=>{
+ const census=await readStorefrontCatalogAudit(origin,{fetcher:async raw=>Response.json({
+  products:new URL(raw).searchParams.get('page')==='1'?firstPage:[product(251,'new-record'),firstPage[0]],
+ })});
+ assert.deepEqual(census.coverage,{complete:false,mode:'offset',reason:'repeated_record'});
+ assert.equal(census.products.length,250);
+ assert.ok(!census.products.some(row=>row.handle==='new-record'));
+});
+
+test('a browser network failure preserves source evidence after bounded retries',async()=>{
+ let attempts=0;
+ const census=await readStorefrontCatalogAudit(origin,{fetcher:async raw=>{
+  if(new URL(raw).searchParams.get('page')==='1')return Response.json({products:firstPage});
+  attempts++;
+  throw TypeError('Failed to fetch');
+ }});
+ assert.equal(attempts,4);
+ assert.deepEqual(census.counts,{products:250,publicPages:1});
+ assert.deepEqual(census.coverage,{complete:false,mode:'offset',reason:'source_network'});
 });
 
 test('storefront audit shows exact markers, legacy handles, conflicts and destination-only rows independently',()=>{

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {parse} from 'graphql';
 import {readWordPressMediaAudit} from '../shopify-hosted/extensions/catalog-audit/src/wordpress-media-audit.js';
 
 const source = 'https://wordpress.example.com/site';
@@ -25,7 +26,7 @@ function nativeFile(id, name, type = 'MediaImage', fields = {}) {
   return {id:`gid://shopify/${type}/${id}`, __typename:type, fileStatus:'READY', alt:'Alt text', ...typeFields, ...fields};
 }
 
-function fixture(attachments, files, {pageOverride, shopOverride} = {}) {
+function fixture(attachments, files, {pageOverride, shopOverride, lookupOverride} = {}) {
   const pageCalls = [];
   const lookupCalls = [];
   const fetcher = async (target, options) => {
@@ -55,7 +56,10 @@ function fixture(attachments, files, {pageOverride, shopOverride} = {}) {
       return JSON.parse(filter.slice('filename:'.length));
     });
     assert.ok(names.length > 0 && names.length <= 20);
+    const [document] = parse(operation).definitions;
+    assert.equal(document.selectionSet.selections.filter(field=>field.name.value==='files').length,names.length<=5?5:20);
     lookupCalls.push(names);
+    lookupOverride?.(lookupCalls.length);
     return {shop:shopOverride ?? shop, ...Object.fromEntries(names.map((name, index) =>
       ['f' + index,{nodes:files.get(name) ?? [],pageInfo:{hasNextPage:false}}]))};
   };
@@ -92,7 +96,8 @@ test('checks mapped images and videos and keeps duplicate, wrong-type and unrela
   const result = await readWordPressMediaAudit(source + '/', domain, {fetcher,query});
   assert.deepEqual(pageCalls,[1]);
   assert.equal(lookupCalls[0].length,9);
-  assert.deepEqual(result.counts,{publicAttachments:12,media:11,supported:9,unsupported:2,metadataMatched:2,missing:1,review:8});
+  assert.deepEqual(result.counts,{publicAttachments:12,media:11,supported:9,unsupported:2,metadataMatched:2,missing:1,review:8,
+    destinationChecked:9,destinationUnverified:0});
   assert.deepEqual(result.media.map(row=>row.source_id),[1,2,3,4,5,6,7,8,10,11,12]);
   const row = id => result.media.find(record=>record.source_id===id);
   assert.equal(row(1).expected_filename,filename(1));
@@ -192,6 +197,40 @@ test('throws when the first page still fails on retry', async () => {
   assert.deepEqual(invalid.lookupCalls,[]);
 });
 
+const throttled = () => Object.assign(Error('private Shopify throttle detail'),{code:'THROTTLED'});
+
+test('shrinks the actual GraphQL document after a throttle and completes the scan', async () => {
+  const audit=fixture(Array.from({length:5},(_,i)=>attachment(i+1)),new Map(),{
+    lookupOverride:attempt=>{if(attempt===1)throw throttled();},
+  });
+  const report=await readWordPressMediaAudit(source,domain,audit);
+  assert.deepEqual(audit.lookupCalls.map(batch=>batch.length),[5,2,2,1]);
+  assert.equal(report.censusComplete,true);
+  assert.deepEqual([report.counts.destinationChecked,report.counts.destinationUnverified,report.counts.missing],[5,0,5]);
+});
+
+test('preserves successful full and smaller batches when a second throttle stops the scan', async () => {
+  const rows=Array.from({length:101},(_,i)=>attachment(i+1));
+  const ready=new Map([1,21].map(id=>[filename(id),[nativeFile(id,filename(id))]]));
+  const audit=fixture(rows,ready,{
+    lookupOverride:attempt=>{if(attempt===2||attempt===4)throw throttled();},
+  });
+  const progress=[];
+  const report=await readWordPressMediaAudit(source,domain,{...audit,onProgress:entry=>progress.push(entry)});
+  assert.deepEqual(audit.lookupCalls.map(batch=>batch.length),[20,20,5,5]);
+  assert.deepEqual(audit.pageCalls,[1]);
+  assert.equal(report.censusComplete,false);
+  assert.deepEqual([report.census.initialCount,report.census.observedCount,report.census.stoppedPage],[101,101,1]);
+  assert.match(report.census.reason,/Shopify rate limits stopped the file lookups/);
+  assert.doesNotMatch(report.census.reason,/private Shopify throttle detail/);
+  assert.deepEqual(report.counts,{publicAttachments:100,media:100,supported:100,unsupported:0,metadataMatched:2,missing:23,review:75,
+    destinationChecked:25,destinationUnverified:75});
+  assert.deepEqual(progress,[{phase:'wordpress_media',done:100,total:101,destinationChecked:25,destinationUnverified:75}]);
+  assert.deepEqual(report.media.filter(row=>row.match==='metadata_matched').map(row=>row.source_id),[1,21]);
+  assert.deepEqual(report.media.slice(25).map(row=>row.source_id),rows.slice(25,100).map(row=>row.id));
+  assert.ok(report.media.slice(25).every(row=>row.match==='review'&&row.association_match==='unverified'&&row.destination_candidates===''));
+});
+
 test('checks the same Shopify destination for every query and honours stop', async () => {
   const changed = fixture([attachment(1)],new Map(),{shopOverride:{...shop,id:'gid://shopify/Shop/2'}});
   await assert.rejects(readWordPressMediaAudit(source,domain,changed),/destination changed/);
@@ -200,6 +239,10 @@ test('checks the same Shopify destination for every query and honours stop', asy
   await assert.rejects(readWordPressMediaAudit(source,domain,{
     ...stopped, stop:()=>stop, onProgress:()=>{stop=true;}
   }),/audit stopped/);
+  stop=false;
+  const cancelled=fixture([attachment(1),attachment(2)],new Map(),{lookupOverride:()=>{stop=true;throw throttled();}});
+  await assert.rejects(readWordPressMediaAudit(source,domain,{...cancelled,stop:()=>stop}),/audit stopped/);
+  assert.equal(cancelled.lookupCalls.length,1);
   let identityChecks=0;
   const partial=fixture(Array.from({length:101},(_,i)=>attachment(i+1)),new Map(),{
     pageOverride:(page,rows)=>page===2?Response.json(rows):null,

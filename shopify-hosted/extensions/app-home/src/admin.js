@@ -62,7 +62,7 @@ export async function adminQuery(query, variables) {
     if (!data) throw new Error(translate('yy24'));
     return data;
   }
-  throw new Error(translate('y28'));
+  throw Object.assign(new Error(translate('y28')), {code:'THROTTLED'});
 }
 
 async function destinationHandles(query, operation, key, collectTitles) {

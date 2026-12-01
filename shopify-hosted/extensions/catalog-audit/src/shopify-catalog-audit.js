@@ -76,7 +76,7 @@ function censusCounts(data) {
   };
 }
 
-async function readKeyset(request, operation, field, type, expected, first) {
+async function readKeyset(request, operation, field, type, expected, first, onProgress) {
   const records = [];
   let last = '0';
   let more;
@@ -97,6 +97,7 @@ async function readKeyset(request, operation, field, type, expected, first) {
     if (records.length > expected || more !== (records.length < expected)) {
       throw Error(`Shopify ${field} did not match the exact catalog count.`);
     }
+    onProgress({phase: 'shopify-catalog', kind: field === 'products' ? 'products' : 'variants', done: records.length, total: expected});
   } while (more);
   return records;
 }
@@ -188,7 +189,7 @@ async function readInventory(request, items, location) {
   return inventory;
 }
 
-export async function readShopifyCatalog(expectedDomain, {query = adminQuery, location = '', stop = () => false} = {}) {
+export async function readShopifyCatalog(expectedDomain, {query = adminQuery, location = '', stop = () => false, onProgress = () => {}} = {}) {
   const domain = typeof expectedDomain === 'string' ? expectedDomain.trim().toLowerCase() : '';
   if (!/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(domain)) throw Error('Select a Shopify shop before auditing its catalog.');
   if (location) gidNumber(location, 'Location');
@@ -210,7 +211,7 @@ export async function readShopifyCatalog(expectedDomain, {query = adminQuery, lo
   }
 
   const counts = censusCounts(await request(COUNTS));
-  const rawProducts = await readKeyset(request, PRODUCTS, 'products', 'Product', counts.products, 25);
+  const rawProducts = await readKeyset(request, PRODUCTS, 'products', 'Product', counts.products, 25, onProgress);
   const products = rawProducts.map(product => ({...product, variants: []}));
   const byProduct = new Map(products.map(product => [product.id, product]));
   const parentCounts = new Map(products.map(product => [product.id, exactCount(product.variantsCount, 'per-product variant')]));
@@ -218,7 +219,8 @@ export async function readShopifyCatalog(expectedDomain, {query = adminQuery, lo
     throw Error('Shopify per-product variant counts did not match the exact catalog count.');
   }
 
-  const rawVariants = await readKeyset(request, VARIANTS, 'productVariants', 'ProductVariant', counts.variants, 40);
+  const rawVariants = await readKeyset(request, VARIANTS, 'productVariants', 'ProductVariant', counts.variants, 40, onProgress);
+  onProgress({phase: 'shopify-catalog-details'});
   const skus = new Map(), barcodes = new Map(), items = new Map();
   for (const variant of rawVariants) {
     const parent = byProduct.get(variant.product?.id);

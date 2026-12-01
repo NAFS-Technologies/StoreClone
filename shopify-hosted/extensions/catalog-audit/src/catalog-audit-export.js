@@ -46,7 +46,7 @@ export async function prepareCatalogAudit(conn, {query = adminQuery, fetcher = f
   const {shop} = await query(TARGET);
   const source = await readWooCatalogAudit(conn, {fetcher, stop, onProgress});
   onProgress({phase: 'shopify'});
-  const destination = await readShopifyCatalog(shop.myshopifyDomain, {query, location, stop});
+  const destination = await readShopifyCatalog(shop.myshopifyDomain, {query, location, stop, onProgress});
   onProgress({phase: 'compare'});
   const rows = compareCatalogAudit(source, destination, {stop});
   let collectionRows = [], collections = null, redirectRows = [], redirects = null;
@@ -97,15 +97,20 @@ export async function prepareStorefrontCatalogAudit(url, {query = adminQuery, fe
   const {shop} = await query(TARGET);
   const source = await readStorefrontCatalogAudit(url, {fetcher, sourceCurrency, stop, onProgress});
   onProgress({phase: 'shopify'});
-  const destination = await readShopifyCatalog(shop.myshopifyDomain, {query, stop});
+  const destination = await readShopifyCatalog(shop.myshopifyDomain, {query, stop, onProgress});
   onProgress({phase: 'compare'});
   const {counts, rows} = compareStorefrontCatalogAudit(source, destination, {stop});
   const warnings = [
     'This audit uses publicly observable source data. Exact inventory, private records, native videos, and image bytes need separate evidence.',
   ];
+  if (!source.coverage.complete) {
+    const response = source.coverage.terminalStatus ? ` The source returned HTTP ${source.coverage.terminalStatus}.` : '';
+    warnings.unshift(`Partial storefront audit. The report uses the ${source.counts.products} observed source products. Unobserved source products remain unverified.${response}`);
+    if (includeCollections) warnings.push('Collection membership remains unverified because the public source catalog was incomplete.');
+  }
   if (sourceCurrency !== destination.shop.currencyCode) warnings.push('Price verdicts require the source price currency to match Shopify’s store currency.');
   let storefrontCollectionCounts = null, collectionRows = [];
-  if (includeCollections) {
+  if (includeCollections && source.coverage.complete) {
     onProgress({phase: 'collections'});
     try {
       const nativeCollections = await readShopifyCollections(shop.myshopifyDomain, {query, stop});
