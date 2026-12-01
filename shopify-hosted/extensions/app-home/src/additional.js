@@ -340,7 +340,7 @@ export function createHistoricalOrderReviewer(query){
     const {actual,identity,normalized,fields}=await historicalOrderAudit(row,tag,shop,read,query,plan);
     const summary=fields.order_summary_match?orderSummaryFields(normalized,actual):{};
     const match=!normalized?'review':!actual&&identity!=='review'?'missing':fields.match==='matched'&&!auditFieldsMatch(summary)?'review':fields.match;
-    verdicts.push({id:row.id,...fields,...summary,match,...(!normalized?{reason:'invalid_source'}:{})});
+    verdicts.push({id:row.id,destinationId:actual&&orderSourceMatch(actual,tag)?actual.id:undefined,...fields,...summary,match,...(!normalized?{reason:'invalid_source'}:{})});
    }catch{
     if(stop())throw Error(translate('y1t'));
     verdicts.push({id:row.id,match:'review',reason:'destination_unavailable'});

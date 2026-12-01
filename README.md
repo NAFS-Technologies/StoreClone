@@ -33,6 +33,8 @@ If a storefront feed or file lookup stops partway, the report retains completed 
 
 Open **Orders → More actions → StoreClone order audit** for the read-only historical comparison. The audit reconciles source orders against a verified Shopify order census. CSVs contain source identifiers and field verdicts. They omit names, contact details and addresses.
 
+Select **Previously imported StoreClone orders** to check tagged orders without reading the full WooCommerce history. StoreClone verifies each source link against its recorded marker before comparing fields. Unresolved links appear in review.
+
 Open **Discounts → More actions → StoreClone discount audit** to compare WooCommerce coupons, including usage, scope and expiry. The CSV contains store-bound coupon hashes and field verdicts.
 
 ## Supported data

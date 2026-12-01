@@ -2,7 +2,7 @@ import {render} from 'preact';
 import {useEffect, useMemo, useRef, useState} from 'preact/hooks';
 import {WooConnect} from '../../app-home/src/WooConnect.jsx';
 import {csvDownloadUrl} from '../../app-home/src/workspace.js';
-import {prepareOrderAuditCsv} from './order-audit.js';
+import {prepareImportedOrderAuditCsv, prepareOrderAuditCsv} from './order-audit.js';
 
 export default async () => render(<OrderAudit />, document.body);
 
@@ -10,6 +10,7 @@ function OrderAudit() {
   const [source, setSource] = useState('');
   const [session, setSession] = useState(null);
   const [connection, setConnection] = useState(null);
+  const [scope, setScope] = useState('all');
   const [report, setReport] = useState(null);
   const [part, setPart] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -34,7 +35,8 @@ function OrderAudit() {
     setPart(0);
     setStatus('Checking historical order access');
     try {
-      const result = await prepareOrderAuditCsv(connection, {
+      const prepare = scope === 'imported' ? prepareImportedOrderAuditCsv : prepareOrderAuditCsv;
+      const result = await prepare(connection, {
         stop: () => stop.current,
         progress: ({phase, done, total}) => {
           if (!active.current || stop.current) return;
@@ -49,7 +51,9 @@ function OrderAudit() {
       });
       if (active.current && !stop.current) setReport(result);
     } catch (cause) {
-      if (active.current && !stop.current) setError(cause.message || 'The order audit could not finish.');
+      if (active.current && !stop.current) setError(cause.code === 'SOURCE_CHANGED'
+        ? 'WooCommerce orders changed during verification. The full report could not be verified.'
+        : cause.message || 'The order audit could not finish.');
     } finally {
       running.current = false;
       if (active.current) setBusy(false);
@@ -62,9 +66,15 @@ function OrderAudit() {
       {error && <s-banner tone="critical">{error}</s-banner>}
       {!connection ? <WooConnect disabled={busy} source={source} setSource={setSource} session={session} setSession={setSession} onConnect={setConnection} /> : <>
         <s-text>Source {connection.url}</s-text>
+        <s-select label="Orders to audit" value={scope} disabled={busy} onChange={event => { setScope(event.currentTarget.value); setReport(null); setError(''); }}>
+          <s-option value="all">All historical WooCommerce orders</s-option>
+          <s-option value="imported">Previously imported StoreClone orders</s-option>
+        </s-select>
         {busy && <s-text>{status}</s-text>}
         {report && <>
-          <s-text>{report.counts.audited} of {report.counts.source} WooCommerce orders checked</s-text>
+          {report.imported
+            ? <s-text>{report.imported.tagged} tagged Shopify orders · {report.imported.linked} verified source links · {report.imported.unresolved} source links need review</s-text>
+            : <s-text>{report.counts.audited} of {report.counts.source} WooCommerce orders checked</s-text>}
           <s-text>{report.counts.matched} matched · {report.counts.missing} missing · {report.counts.ambiguous} ambiguous · {report.counts.review} review</s-text>
           {file && <>
             {report.files.length > 1 && <s-select label="Order audit CSV file" value={String(part)} onChange={event => setPart(Number(event.currentTarget.value))}>
@@ -75,7 +85,9 @@ function OrderAudit() {
         </>}
       </>}
     </s-stack>
-    {connection && <s-button slot="primary-action" variant="primary" disabled={busy} loading={busy} onClick={audit}>Audit all historical orders</s-button>}
+    {connection && <s-button slot="primary-action" variant="primary" disabled={busy} loading={busy} onClick={audit}>
+      {scope === 'imported' ? 'Audit previously imported orders' : 'Audit all historical orders'}
+    </s-button>}
     <s-button slot="secondary-actions" onClick={() => { stop.current = true; globalThis.shopify.close(); }}>Close</s-button>
   </s-admin-action>;
 }

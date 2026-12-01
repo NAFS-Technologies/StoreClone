@@ -150,6 +150,7 @@ try{
    const indexedTotal={...money('10.00'),presentmentMoney:{amount:'10.00',currencyCode:'USD'}};
    const indexedOrder={...auditIdentity,name:'#73',updatedAt:orderUpdated,processedAt:'2020-01-01T12:00:00Z',
     totalPriceSet:indexedTotal,currentTotalPriceSet:indexedTotal};
+   const importedOrderReference={...indexedOrder,tags:['storeclone-woocommerce',auditTag],customAttributes:[{key:'WooCommerce order number',value:'73'}]};
    const historicalScopes=['read_orders','read_all_orders','read_products','read_customers'].map(handle=>({handle}));
    const orderCatalogProduct={...legacy,metafield:orderAction?catalogProduct.metafield:legacy.metafield};
    const extraProduct={id:'gid://shopify/Product/88',handle:'new-member',metafield:{value:JSON.stringify(['https://source.example.com','woo:88'])}};
@@ -245,6 +246,14 @@ try{
        else if(orderAction&&query.startsWith('query StoreCloneOrderIndexPage')){
          if(variables.first!==110||variables.filter!==null)throw Error('Unexpected Shopify historical order page');
          data={shop:auditShop,orders:{nodes:[indexedOrder],pageInfo:{hasNextPage:false}}};
+       }
+       else if(orderAction&&query.startsWith('query ImportedOrderReferencesCount')){
+         if(variables.filter!=='tag:storeclone-woocommerce')throw Error('Targeted audit did not limit Shopify reads to imported orders');
+         data={shop:auditShop,ordersCount:exactOne,currentAppInstallation:{id:'gid://shopify/AppInstallation/1',accessScopes:historicalScopes}};
+       }
+       else if(orderAction&&query.startsWith('query ImportedOrderReferencesPage')){
+         if(variables.filter!=='tag:storeclone-woocommerce'||variables.after!==null)throw Error('Unexpected Shopify imported-order references page');
+         data={shop:auditShop,orders:closedPage([importedOrderReference])};
        }
        else if(discountAction&&query.startsWith('query DiscountAuditShop'))data={shop:auditShop,currentAppInstallation:{accessScopes:[{handle:'read_discounts'}]}};
        else if(discountAction&&query.startsWith('query DiscountAuditDestination')){
@@ -855,6 +864,22 @@ try{
  assert.deepEqual(orderEvidence.reads.filter(name=>name==='StoreCloneOrderIndexPage'||name==='ImportedOrderMoney'||name==='OrderLineAudit'),
   ['StoreCloneOrderIndexPage','ImportedOrderMoney','OrderLineAudit','StoreCloneOrderIndexPage']);
  assert.deepEqual(orderEvidence.writes,[]);
+ await field('Orders to audit','imported');
+ await ordersDownload.waitFor({state:'detached'});
+ await action('Audit previously imported orders');
+ await page.getByText('1 tagged Shopify orders · 1 verified source links · 0 source links need review',{exact:true}).waitFor({state:'attached'});
+ const importedOrdersDownload=page.locator('s-button[download]').filter({hasText:'Download order audit CSV'});
+ const [importedOrder,...additionalImportedOrders]=await csvRows(importedOrdersDownload);
+ assert.deepEqual([importedOrder.source_order_id,importedOrder.source_order_hash,importedOrder.billing_address_match,importedOrder.match],
+  ['73',auditHash,'missing','review']);
+ assert.deepEqual(additionalImportedOrders,[]);
+ const targetedOrderEvidence=await page.evaluate(()=>({reads:window.__orderReads,woo:window.__orderSourceReads,writes:window.__writes}));
+ const targetedWooReads=targetedOrderEvidence.woo.slice(orderEvidence.woo.length);
+ assert.ok(targetedWooReads.length>0&&targetedWooReads.every(read=>read.include==='73'&&read.fields===null));
+ const targetedShopifyReads=targetedOrderEvidence.reads.slice(orderEvidence.reads.length);
+ for(const name of ['ImportedOrderReferencesCount','ImportedOrderReferencesPage','ImportedOrderMoney','OrderLineAudit'])assert.ok(targetedShopifyReads.includes(name),name);
+ assert.ok(targetedShopifyReads.every(name=>!name?.startsWith('StoreCloneOrderIndex')));
+ assert.deepEqual(targetedOrderEvidence.writes,[]);
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);
  await page.goto(base+'/discount-audit');

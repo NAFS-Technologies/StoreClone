@@ -4,7 +4,7 @@ import {normalizeOrder} from '../shopify-hosted/extensions/app-home/src/history-
 import {historicalLineProperties} from '../shopify-hosted/extensions/app-home/src/order-amounts.js';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 import {fingerprint} from '../shopify-hosted/extensions/app-home/src/values.js';
-import {prepareOrderAuditCsv} from '../shopify-hosted/extensions/order-audit/src/order-audit.js';
+import {prepareImportedOrderAuditCsv,prepareOrderAuditCsv} from '../shopify-hosted/extensions/order-audit/src/order-audit.js';
 
 const conn = connection('https://orders.example.com', 'ck_' + 'a'.repeat(40), 'cs_' + 'b'.repeat(40));
 const shop = {myshopifyDomain: 'target.myshopify.com', currencyCode: 'BDT'};
@@ -177,6 +177,65 @@ test('changes to indexed Shopify identity evidence block CSV release', async () 
     fetcher:woo.fetcher,query:native().query,loadIdentity,reviewPage:()=>assert.fail('An indexed absence needs no full source read.'),
   }),/Shopify.*changed/);
   assert.deepEqual(woo.requests.map(row=>row.fields),[projectedFields,projectedFields]);
+});
+
+async function importedReference(shopifyNumber, number, origin=conn.url){
+  return {shopifyId:'gid://shopify/Order/'+shopifyNumber,tag:'scwoo-'+(await fingerprint([origin,'orders',number])).slice(0,48),number,updatedAt:'2026-12-01T09:50:00Z'};
+}
+
+test('imported audit uses exact proven Shopify references and reports every unresolvable order for review', async () => {
+  const linked=await importedReference(100,41), absent=await importedReference(101,42);
+  const custom={...await importedReference(102,43),number:null};
+  const foreign=await importedReference(103,44,'https://diff.example.com');
+  const wrongShopify=await importedReference(104,45);
+  const duplicated=await importedReference(105,46), duplicateOwner={...duplicated,shopifyId:'gid://shopify/Order/106'};
+  const invalidRevision={...await importedReference(107,47),updatedAt:null};
+  const references=[linked,absent,custom,foreign,wrongShopify,duplicated,duplicateOwner,invalidRevision];
+  const woo=source([order(41),order(45),order(46),order(47),order(48)]), admin=native();
+  const reviewCalls=[];
+  let verifies=0;
+  const loadReferences=async(readOnlyQuery, claimedShop, {stop})=>{
+    assert.equal(claimedShop,shop);
+    assert.equal(stop(),false);
+    await readOnlyQuery('query HistoryPermissions{shop{myshopifyDomain}}');
+    return {references,count:references.length,verify:async()=>{assert.equal(woo.requests.length,2);verifies++;}};
+  };
+  const reviewPage=({rows})=>rows.map(({id,billing})=>{
+    reviewCalls.push(id);
+    return {id,destinationId:id===41?linked.shopifyId:'gid://shopify/Order/999',match:'matched',order_summary_match:'matched',privateEmail:billing.email};
+  });
+  const report=await prepareImportedOrderAuditCsv(conn,{query:admin.query,fetcher:woo.fetcher,loadReferences,reviewPage});
+  assert.equal(verifies,1);
+  assert.deepEqual(report.imported,{tagged:8,linked:1,unresolved:7});
+  assert.deepEqual(report.counts,{source:8,audited:8,matched:1,review:7,missing:0,ambiguous:0});
+  assert.deepEqual(reviewCalls,[41,45]);
+  assert.deepEqual(woo.requests,[
+    {page:1,perPage:3,fields:null,include:[41,42,45]},{page:1,perPage:3,fields:null,include:[41,42,45]},
+  ]);
+  const records=readCsv(report.files);
+  assert.deepEqual(records.map(row=>row.destination_order_id),references.map(ref=>ref.shopifyId));
+  assert.equal(records[0].source_order_hash,await fingerprint([conn.url,'orders',41]));
+  assert.equal(records[0].order_summary_match,'matched');
+  assert.deepEqual(records.map(row=>row.review_reason),[
+    '', 'source_order_unavailable', 'unverified_reference', 'unverified_reference',
+    'destination_reference_mismatch', 'unverified_reference', 'unverified_reference', 'unverified_reference',
+  ]);
+  assert.deepEqual(records.map(row=>row.source_order_id),['41','42','','','45','','','']);
+  assert.ok(records.slice(1).every(row=>row.order_summary_match===''));
+  assert.doesNotMatch(report.files.map(file=>file.csv).join(''),/buyer@example\.com|Private buyer road|1712345678|999/);
+});
+
+test('imported audit withholds the report when the selected Woo source or native anchor changes', async () => {
+  const ref=await importedReference(101,41);
+  const row=order(41);
+  const woo=source([row],(rows,state)=>state.requests.length>1?[{...rows[0],billing:{...row.billing,address_1:'Changed buyer road'}}]:rows);
+  const reviewPage=({rows})=>rows.map(({id})=>({id,destinationId:ref.shopifyId,match:'matched',billing_address_match:'matched'}));
+  const loadReferences=async()=>({references:[ref],count:1,verify:async()=>assert.fail('The changed source should stop before the final native check.')});
+  await assert.rejects(prepareImportedOrderAuditCsv(conn,{query:native().query,fetcher:woo.fetcher,loadReferences,reviewPage}),{code:'SOURCE_CHANGED'});
+  await assert.rejects(prepareImportedOrderAuditCsv(conn,{
+    query:native().query,fetcher:source([row]).fetcher,reviewPage,
+    loadReferences:async()=>({references:[ref],count:1,verify:async()=>{throw Error('Tagged Shopify orders changed.');}}),
+  }),/Shopify orders changed/);
 });
 
 test('source drift, cancellation and a reviewer mutation stop the audit without a partial export', async () => {
