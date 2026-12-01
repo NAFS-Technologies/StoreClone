@@ -76,7 +76,7 @@ function FieldChoices({fields,setFields,disabled=false}){
   const labels={images:'Images',description:translate('rk'),vendor:'Vendor',tags:'Tags',collections:translate('rz'),metadata:translate('ya')};
   return <s-stack gap="small">{Object.entries(labels).map(([k,label])=><s-checkbox key={k} label={label} checked={fields[k]!==false} disabled={disabled} onChange={e=>setFields({...fields,[k]:checkedValue(e)})}/>)}</s-stack>
 }
-export function OptionsForm({go,platform,source,percentage,setPercentage,fx,setFx,stock,setStock,locations,locationError,demo,setDemo,fields,setFields,busy,error,scanProgress,scan,stop,restoring,markup,setMarkup,vendor,setVendor,type,setType,suggestions,setSuggestions,saveNamedPreset}){
+export function OptionsForm({platform,source,percentage,setPercentage,fx,setFx,stock,setStock,locations,locationError,demo,setDemo,fields,setFields,busy,error,scanProgress,scan,stop,restoring,markup,setMarkup,vendor,setVendor,type,setType,suggestions,setSuggestions,saveNamedPreset}){
   const [presetName,setPresetName]=useState('');
   const locked=!!busy||restoring;
   return <s-page heading={translate('q5')}>
@@ -140,7 +140,7 @@ export function Catalog({kind,plan,activePlan,activeId,excluded,excludedCollecti
     ]}/>
   </s-page>
 }
-export function ResourceDetail({kind,handle,plan,activePlan,activeId,excluded,excludedCollections,selectionLocked,selectRows,inspectDestination}){
+export function ResourceDetail({kind,handle,plan,activeId,excluded,excludedCollections,selectionLocked,selectRows,inspectDestination}){
   const r=(plan[kind]||[]).find(p=>p.handle===handle);
   if(!r)return <Unavailable/>;
   const selected=!(kind==='products'?excluded:excludedCollections).has(handle);

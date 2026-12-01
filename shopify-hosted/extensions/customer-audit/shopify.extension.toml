@@ -1,0 +1,11 @@
+api_version = "2026-10"
+
+[[extensions]]
+name = "StoreClone customer audit"
+handle = "customer-audit"
+uid = "4f71776d-64ba-4a24-82a3-d1d917f17c55"
+type = "ui_extension"
+
+[[extensions.targeting]]
+module = "./src/CustomerAudit.jsx"
+target = "admin.customer-index.action.render"

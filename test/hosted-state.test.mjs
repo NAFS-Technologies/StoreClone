@@ -12,8 +12,8 @@ const productId='gid://shopify/Product/1',updated='2026-11-29T00:00:00Z';
 function mock(){
  let value=null,digest=null,revision=0;
  const query=async(q,v)=>{
-   if(q.startsWith('query StoreCloneState'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:value===null?null:{value:JSON.stringify(value),compareDigest:digest}}};
-   if(q.startsWith('mutation StoreCloneSave')){
+   if((q.startsWith('query ReadAppField')&&v.key==='workspace_v1'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:value===null?null:{value:JSON.stringify(value),compareDigest:digest}}};
+   if((q.startsWith('mutation WriteAppField')&&v.fields[0].key==='workspace_v1')){
      const f=v.fields[0];
      if(f.compareDigest!==digest)return {metafieldsSet:{userErrors:[{code:'STALE_OBJECT'}],metafields:[]}};
      assert.equal(f.ownerId,'gid://shopify/AppInstallation/1');assert.equal(f.type,'json');
@@ -71,6 +71,17 @@ test('saved selections protect source identity and collection membership across 
  const missing=await recoveryPlan({...initial,products:[{...plan.products[0],sourceId:'100'},plan.products[1]]},journal);
  assert.equal(missing.products[0].needsReview,true);
 });
+test('a collection held before mutation can be retried with a fresh preview',async()=>{
+ const {query}=mock();
+ const collection={handle:'set',sourceId:'woo:category:1',handles:['a'],input:{handle:'set'}};
+ const selected={...plan,collections:[collection],products:[]};
+ const run=await beginSession(query,selected,settings);
+ await run.claim([{kind:'collection',handle:'set'}]);
+ await run.finish([{kind:'collection',handle:'set',status:'review',noWrite:true}]);
+ assert.equal(run.state.active.rows[0].state,'review');
+ assert.equal(run.state.blocked.length,0);
+ assert.ok(await beginSession(query,selected,settings));
+});
 test('collections-only batch includes only complete destination membership',()=>{
  const c={handle:'set',title:'Set',sourceId:'3',handles:['a','b'],input:{handle:'set',title:'Set'}};
  const p={...plan,products:[{...plan.products[0],input:undefined,existingId:productId},plan.products[1]],collections:[c]};
@@ -94,9 +105,18 @@ test('50k synthetic catalog selection stays bounded; oversized journals fail bef
 test('shared image URLs stage once, only reuse READY media IDs and keep alt-distinct files separate',async()=>{
  const f={originalSource:'https://source.example.com/image.png',alt:'Image',contentType:'IMAGE'};
  const p={...plan,products:plan.products.map(r=>({...r,input:{...r.input,files:[f],variants:[{file:f}]}}))};
- let count=0;const reuse=sharedImages(p,async(q,v)=>{count++;assert.match(q,/fileCreate/);assert.equal(v.files[0].originalSource,f.originalSource);return {fileCreate:{files:[{id:'gid://shopify/MediaImage/8',fileStatus:'READY'}],userErrors:[]}}});
+ let count=0;const reuse=sharedImages(p,async(q,v)=>{count++;assert.match(q,/fileCreate/);assert.equal(v.files[0].originalSource,f.originalSource);return {fileCreate:{files:[{id:'gid://shopify/MediaImage/8',fileStatus:'READY',alt:f.alt}],userErrors:[]}}});
  const [a,b]=await Promise.all(p.products.map(r=>reuse(r.input)));
  assert.equal(count,1);assert.deepEqual(a.files,[{id:'gid://shopify/MediaImage/8'}]);assert.deepEqual(b.variants[0].file,a.files[0]);
+});
+test('a single variant image uses one prepared Shopify file in both the gallery and variant',async()=>{
+ const file={originalSource:'https://source.example.com/variant.png',alt:'Rose',contentType:'IMAGE'},id='gid://shopify/MediaImage/11';
+ const input={files:[file],variants:[{file}]};let uploads=0;
+ const reuse=sharedImages({products:[{input}]},async()=>{
+  uploads++;return {fileCreate:{files:[{id,alt:file.alt,fileStatus:'READY'}],userErrors:[]}};
+ });
+ assert.deepEqual(await reuse(input),{files:[{id}],variants:[{file:{id}}]});
+ assert.equal(uploads,1);
 });
 test('rollback only archives unchanged owned draft; refuses edited draft',async()=>{
  const {query:stateQuery}=mock(),p={...plan,products:[plan.products[0]]},s=await beginSession(stateQuery,p,settings);

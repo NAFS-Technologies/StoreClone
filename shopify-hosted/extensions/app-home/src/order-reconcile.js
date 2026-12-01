@@ -12,6 +12,11 @@ const emailKey=value=>typeof value==='string'?value.trim().toLowerCase():'';
 const numberKey=value=>typeof value==='string'?value.trim().replace(/^#/,'').toLowerCase():'';
 const review=()=>({status:'review'});
 
+export function orderSourceMatch({tags,sourceIdentifier},tag){
+  if(!Array.isArray(tags)||!tags.includes(tag)&&sourceIdentifier!==tag)return null;
+  return ![...tags,sourceIdentifier].some(value=>typeof value==='string'&&ownTag.test(value)&&value!==tag);
+}
+
 async function orderSearch(query,document,q){
   const {orders}=await query(document,{q});
   if(!Array.isArray(orders?.nodes)||typeof orders.pageInfo?.hasNextPage!=='boolean')throw Error();
@@ -24,12 +29,11 @@ export async function reconcileHistoricalOrder(query,{tag,orderNumber,sourceId,p
   try{
     if(typeof tag!=='string'||!ownTag.test(tag))throw Error();
     const exact=await orderSearch(query,EXACT,'tag:'+quote(tag)+' OR source_identifier:'+quote(tag));
-    if(exact.nodes.some(row=>!Array.isArray(row.tags)||!(row.tags.includes(tag)||row.sourceIdentifier===tag)))throw Error();
+    const proofs=exact.nodes.map(row=>orderSourceMatch(row,tag));
+    if(proofs.includes(null))throw Error();
     if(exact.pageInfo.hasNextPage||exact.nodes.length>1)return review();
     if(exact.nodes.length){
-      const {id,tags,sourceIdentifier}=exact.nodes[0];
-      if([...tags,sourceIdentifier].some(value=>typeof value==='string'&&ownTag.test(value)&&value!==tag))return review();
-      return {status:'matched',id};
+      return proofs[0]?{status:'matched',id:exact.nodes[0].id}:review();
     }
 
     const timestamp=Date.parse(processedAt),start=Math.floor(timestamp/DAY)*DAY,end=start+DAY;

@@ -1,0 +1,11 @@
+api_version = "2026-10"
+
+[[extensions]]
+name = "StoreClone discount audit"
+handle = "discount-audit"
+uid = "f21795f3-3657-4d9c-be5f-ec858053e021"
+type = "ui_extension"
+
+[[extensions.targeting]]
+module = "./src/DiscountAudit.jsx"
+target = "admin.discount-index.action.render"

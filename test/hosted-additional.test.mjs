@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
-import {scanAdditional,executeAdditional,executeAdditionalSeries,additionalCsv,clearHistoryLock} from '../shopify-hosted/extensions/app-home/src/additional.js';
+import {scanAdditional,executeAdditional,executeAdditionalSeries,additionalCsv,clearHistoryLock,customerAudit} from '../shopify-hosted/extensions/app-home/src/additional.js';
 import {normalizeCustomer,normalizeOrder,reviewExport,refundExport,exportCsv} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
+import {shopifyCustomerFixture} from './helpers/shopify-customer-fixture.mjs';
+import {customerSourceTag,fingerprint} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
 
 const conn=connection('https://source.example.com','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
 const shop={myshopifyDomain:'target.myshopify.com',currencyCode:'BDT'};
@@ -17,23 +19,28 @@ function source(rows){
 function mock({failWrite=false,allow=true}={}){
  let stored=null,revision=0,writes=0,variables;
  const bag=amount=>({shopMoney:{amount,currencyCode:'BDT'}});
- const orderRecord=()=>({id:'gid://shopify/Order/1',tags:variables.order.tags,processedAt:variables.order.processedAt,cancelledAt:null,totalPriceSet:bag('105.00'),totalTaxSet:bag('5.00'),totalReceivedSet:bag('105.00'),totalRefundedSet:bag('0.00'),netPaymentSet:bag('105.00'),displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED',transactions:[{kind:'SALE',status:'SUCCESS'}],lineItems:{nodes:[{quantity:1,requiresShipping:true,variant:{id:'gid://shopify/ProductVariant/1'}}],pageInfo:{hasNextPage:false}}});
+ const orderRecord=()=>({id:'gid://shopify/Order/1',tags:variables.order.tags,email:variables.order.email,customAttributes:variables.order.customAttributes,updatedAt:'2026-11-29T12:00:00Z',processedAt:variables.order.processedAt,closedAt:variables.order.closedAt,cancelledAt:null,totalPriceSet:bag('105.00'),totalTaxSet:bag('5.00'),currentTotalPriceSet:bag('105.00'),currentTotalTaxSet:bag('5.00'),totalReceivedSet:bag('105.00'),totalRefundedSet:bag('0.00'),netPaymentSet:bag('105.00'),displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED',transactions:variables.order.transactions,transactionsCount:{count:variables.order.transactions.length,precision:'EXACT'},customer:null,lineItems:{nodes:[{quantity:1,requiresShipping:true,variant:{id:'gid://shopify/ProductVariant/1'}}],pageInfo:{hasNextPage:false}}});
  const query=async(q,v)=>{
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{id:'gid://shopify/AppInstallation/1',accessScopes:allow?['write_customers','write_orders','read_all_orders','write_discounts'].map(handle=>({handle})):[]}};
-  if(q.startsWith('query HistoryLock'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:stored?{value:JSON.stringify(stored),compareDigest:'r'+revision}:null}};
-  if(q.startsWith('mutation HistoryCheckpoint')){
+  if((q.startsWith('query ReadAppField')&&v.key==='history_pending_v1'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:stored?{value:JSON.stringify(stored),compareDigest:'r'+revision}:null}};
+  if((q.startsWith('mutation WriteAppField')&&v.fields[0].key==='history_pending_v1')){
    const f=v.fields[0];assert.equal(f.compareDigest,stored?'r'+revision:null);
    assert.ok(!f.value.includes(customer.email));assert.ok(!f.value.includes('123 Demo'));assert.ok(!f.value.includes(conn.secret));
    stored=JSON.parse(f.value);revision++;
    return {metafieldsSet:{metafields:[{compareDigest:'r'+revision}],userErrors:[]}};
   }
-  if(q.startsWith('query HistoryCustomer'))return {customers:{nodes:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query HistoryCustomer')){
+   const input=variables?.input,matched=input&&[input.email,...(input.tags||[])].some(value=>value&&v.q.includes(JSON.stringify(value)));
+   return {customers:{nodes:matched?[shopifyCustomerFixture('gid://shopify/Customer/1',input)]:[],pageInfo:{hasNextPage:false}}};
+  }
+  if(q.startsWith('query MergeCustomer'))return {customer:shopifyCustomerFixture(v.id,variables.input)};
   if(q.startsWith('mutation HistoryCustomerCreate')){writes++;variables=v;if(failWrite)throw Error('network disconnected');return {customerCreate:{customer:{id:'gid://shopify/Customer/1'},userErrors:[]}}}
   if(q.startsWith('query OrderDuplicateIdentity')||q.startsWith('query CutoverOrderAudit'))return {orders:{nodes:variables?.order?[orderRecord()]:[],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('query OrderDuplicateLegacy'))return {orders:{nodes:[],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('query CutoverMatchedOrder'))return {order:orderRecord()};
   if(q.startsWith('query ImportedOrderMoney'))return {order:orderRecord()};
-  if(q.startsWith('query HistoryVariants'))return {product:{variants:{nodes:[{id:'gid://shopify/ProductVariant/1',sku:'S1',inventoryItem:{requiresShipping:true}}],pageInfo:{hasNextPage:false}}}};
+  if(q.startsWith('query OrderLineAudit')){const order=orderRecord();return {order:{...order,discountCodes:[],lineItems:{...order.lineItems,nodes:order.lineItems.nodes.map((line,i)=>({...line,currentQuantity:line.quantity,sku:'S1',customAttributes:variables.order.lineItems[i].properties.map(({name,value})=>({key:name,value})),originalTotalSet:bag('100.00'),discountAllocations:[],taxLines:[{priceSet:bag('5.00')}]}))},shippingLines:{nodes:[],pageInfo:{hasNextPage:false}}}};}
+  if(q.startsWith('query HistoryVariants'))return {product:{id:v.id,hasOnlyDefaultVariant:true,metafield:{value:JSON.stringify([conn.url,'woo:1'])},variants:{nodes:[{id:'gid://shopify/ProductVariant/1',sku:'S1',inventoryItem:{requiresShipping:true}}],pageInfo:{hasNextPage:false}}}};
   if(q.startsWith('mutation HistoryOrderCreate')){
    writes++;variables=v;
    return {orderCreate:{order:{id:'gid://shopify/Order/1',totalPriceSet:{shopMoney:{amount:'105.00',currencyCode:'BDT'}},totalTaxSet:{shopMoney:{amount:'5.00',currencyCode:'BDT'}},displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED'},userErrors:[]}};
@@ -60,6 +67,181 @@ test('uncertain write stops and cannot be replayed or prematurely unlocked',asyn
  await assert.rejects(executeAdditional(plan,{query:m.query,confirmed:true}),/reconciliation/);
  await assert.rejects(clearHistoryLock(m.query,true),/15 minutes/);
 });
+test('targeted customer confirmation requires the exact previewed source page',async()=>{
+ const m=mock(),scope={entity:'customers',authorized:true,crossCheck:true};
+ const plan=await scanAdditional(conn,scope,m.query,source([customer]));
+ const confirm=fetcher=>executeAdditional(plan,{sourceConnection:conn,query:m.query,confirmed:true,fetcher});
+ await assert.rejects(confirm(source([{...customer,first_name:'Changed'}])),/source.*changed/i);
+ await assert.rejects(executeAdditional(plan,{query:m.query,confirmed:true}),/source.*changed/i);
+ assert.equal(m.stored,null);assert.equal(m.writes,0);
+ assert.equal((await confirm(source([customer])))[0].status,'created');
+ assert.equal((await confirm(source([customer])))[0].status,'skipped');
+ assert.equal(m.writes,1);
+});
+test('targeted customer audit checks each field and exports only hashed IDs and statuses',async()=>{
+ const row={...customer,billing:{...customer.billing,phone:'01712345678'},shipping:{...customer.billing,address_1:'45 Demo'}};
+ const tag=await customerSourceTag(conn.url,row.id),id='gid://shopify/Customer/1';
+ const expected=normalizeCustomer(row,tag);
+ const good=shopifyCustomerFixture(id,{...expected.input,addresses:expected.addresses});
+ const different={
+  ...good,firstName:'Changed',lastName:null,defaultEmailAddress:{emailAddress:'other@example.com'},defaultPhoneNumber:null,
+  addressesV2:{nodes:[],pageInfo:{hasNextPage:false}}
+ };
+ const blank=['','','','','','',''];
+ const results=[
+  [good,good,'matched','matched',['matched','matched','matched','matched','matched','matched','matched']],
+  [different,different,'review','matched',['review','missing','review','missing','missing','missing','missing']],
+  [{...good,tags:[]},{...good,tags:[]},'review','missing',['matched','matched','matched','matched','matched','matched','matched']],
+  [{...good,tags:[]},{...different,tags:[]},'review','',blank],
+  [good,{...good,addressesV2:{...good.addressesV2,nodes:good.addressesV2.nodes.slice(0,1)}},'review','matched',
+   ['matched','matched','matched','matched','review','matched','review']],
+  [good,{...good,addressesV2:{...good.addressesV2,pageInfo:{hasNextPage:true}}},'review','matched',
+   ['matched','matched','matched','matched','review','review','review']],
+  [{...good,tags:['scwoo-'+'d'.repeat(48)]},null,'review','',blank],
+  [null,null,'missing','',blank]
+ ];
+ const hash=await fingerprint([conn.url,'customers',row.id]);
+ for(const [candidate,profile,match,link,fields] of results){
+  const query=async(q,v)=>{
+   if(q.startsWith('query HistoryCustomer')){
+    assert.ok(v.q.includes(tag));
+    return {customers:{nodes:candidate?[candidate]:[],pageInfo:{hasNextPage:false}}};
+   }
+   assert.ok(q.startsWith('query MergeCustomer')&&profile);
+   assert.equal(v.id,id);
+   return {customer:profile};
+  };
+  const output=await customerAudit(row,hash,tag,query);
+  assert.deepEqual(output,{
+   source_customer_hash:hash,match,source_link_match:link,
+   first_name_match:fields[0],last_name_match:fields[1],email_match:fields[2],phone_match:fields[3],addresses_match:fields[4],
+   billing_address_match:fields[5],shipping_address_match:fields[6]
+  });
+  assert.match(hash,new RegExp('^'+tag.slice(6)+'[a-f0-9]{16}$'));
+  const csv=exportCsv([output]);
+  assert.match(csv,/^source_customer_hash,match,source_link_match,first_name_match,last_name_match,email_match,phone_match,addresses_match,billing_address_match,shipping_address_match/);
+  assert.doesNotMatch(JSON.stringify(output)+csv,/example\.com.+@|test@example|other@example|Demo|123 Demo|1712345678|gid:\/\/shopify\/Customer/);
+  await assert.rejects(executeAdditional({entity:'customers_audit',shop},{confirmed:true,query}),/confirmation/);
+ }
+});
+test('WordPress media import requires a ready image with the exact filename and alt text',async()=>{
+ const m=mock(),filename='storeclone-asset.png',id='gid://shopify/MediaImage/1';
+ const payload={filename,originalSource:conn.url+'/asset.png',contentType:'IMAGE',alt:'Asset',duplicateResolutionMode:'RAISE_ERROR'};
+ const plan={entity:'media',shop,records:[{position:1,token:'a'.repeat(64),payload}]};
+ const image={id,fileStatus:'READY',image:{url:'https://cdn.shopify.com/files/'+filename},alt:payload.alt};
+ let nodes=[{...image,fileStatus:'PROCESSING'}],uploads=0,reads=0;
+ const query=async(q,v)=>{
+  if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'write_files'},{handle:'read_files'}]}};
+  if(q.startsWith('query WooMediaLookup')){assert.equal(v.q,'filename:"'+filename+'"');return {files:{nodes,pageInfo:{hasNextPage:false}}};}
+  if(q.startsWith('mutation StoreCloneSharedImage')){uploads++;assert.deepEqual(v.files,[payload]);return {fileCreate:{files:[{id,fileStatus:'UPLOADED'}],userErrors:[]}};}
+  if(q.startsWith('query StoreCloneSharedImageStatus')){reads++;assert.equal(v.id,id);nodes=[image];return {node:image};}
+  return m.query(q,v);
+ };
+ const run=()=>executeAdditional(plan,{query,confirmed:true});
+ assert.equal((await run())[0].status,'review');assert.equal(uploads,0);
+ nodes=[];assert.equal((await run())[0].status,'created');assert.equal(reads,1);
+ assert.equal((await run())[0].status,'skipped');
+ nodes=[{...image,alt:'Changed'}];assert.equal((await run())[0].status,'review');
+ nodes=[{...image,image:{url:'https://cdn.shopify.com/files/other.png'}}];assert.equal((await run())[0].status,'review');
+ nodes=[];assert.equal((await run())[0].status,'review');
+ assert.equal(uploads,1);assert.equal(m.stored.pending,null);
+});
+test('WordPress videos preview without writes, stage once when confirmed and verify replay',async()=>{
+ const m=mock(),id='gid://shopify/Video/1',mimeType='video/mp4',resourceUrl='https://storage.example.com/staged/clip.mp4';
+ const originalSource=conn.url+'/clip.mp4',bytes=new Uint8Array([1,2,3]);
+ const row={id:19,media_type:'file',mime_type:mimeType,source_url:originalSource,alt_text:'Clip'};
+ let file,uploads=0,stages=0,creates=0,reads=0,sourceStatus=206,uploadAllowed=false;
+ const query=async(q,v)=>{
+  if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'write_files'},{handle:'read_files'}]}};
+  if(q.startsWith('query WooMediaLookup'))return {files:{nodes:file?[file]:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('mutation StoreCloneStageVideo')){
+   stages++;
+   assert.deepEqual(v.input,[{filename,mimeType,fileSize:'3',resource:'VIDEO',httpMethod:'POST'}]);
+   return {stagedUploadsCreate:{stagedTargets:[{url:'https://storage.example.com/upload',resourceUrl,parameters:[{name:'key',value:'staged/clip.mp4'}]}],userErrors:[]}};
+  }
+  if(q.startsWith('mutation StoreCloneSharedImage')){
+   creates++;
+   assert.deepEqual(v.files,[{originalSource:resourceUrl,alt:row.alt_text,contentType:'VIDEO',filename,duplicateResolutionMode:'RAISE_ERROR'}]);
+   return {fileCreate:{files:[{id,fileStatus:'READY',status:'PROCESSING'}],userErrors:[]}};
+  }
+  if(q.startsWith('query StoreCloneSharedImageStatus')){
+   reads++;assert.equal(v.id,id);
+   file={id,filename,fileStatus:'READY',status:'READY',alt:row.alt_text,originalSource:{mimeType},sources:[{mimeType}]};
+   return {node:file};
+  }
+  return m.query(q,v);
+ };
+ const plan=await scanAdditional(conn,{entity:'media',authorized:true,crossCheck:true},query,async (url,opts)=>{
+  assert.equal(new URL(url).searchParams.has('media_type'),false);
+  return source([row])(url,opts);
+ });
+ const {filename}=plan.records[0].payload;
+ assert.equal(stages,0);assert.equal(creates,0);
+ const fetcher=async(url,opts)=>{
+  assert.equal(opts.credentials,'omit');assert.equal(opts.redirect,'error');
+  if(new URL(url).pathname.endsWith('/wp-json/wp/v2/media'))return source([row])(url,opts);
+  if(url===originalSource)return new Response(bytes,{status:sourceStatus,headers:{'Content-Type':mimeType,'Content-Length':String(bytes.length)}});
+  assert.equal(url,'https://storage.example.com/upload');assert.equal(opts.method,'POST');
+  uploads++;assert.deepEqual([...opts.body.keys()],['key','file']);assert.equal(opts.body.get('file').name,filename);
+  assert.deepEqual(new Uint8Array(await opts.body.get('file').arrayBuffer()),bytes);
+  return new Response(null,{status:uploadAllowed?204:403});
+ };
+ const run=()=>executeAdditional(plan,{query,fetcher,sourceConnection:conn,confirmed:true});
+ assert.equal((await run())[0].status,'review');assert.equal(stages,0);
+ sourceStatus=200;
+ assert.deepEqual(await run(),[{position:1,status:'review',reason:'Video could not be read or staged.'}]);
+ assert.equal(m.stored.pending,null);assert.equal(creates,0);
+ uploadAllowed=true;assert.deepEqual(await run(),[{position:1,status:'created',id}]);
+ assert.deepEqual(await run(),[{position:1,status:'skipped'}]);
+ file={...file,sources:[]};
+ assert.deepEqual(await run(),[{position:1,status:'review',reason:'Review media status or metadata.'}]);
+ assert.deepEqual({stages,uploads,creates,reads},{stages:2,uploads:2,creates:1,reads:1});
+});
+test('a confirmed video rejection releases the claim and keeps an uncertain upload held',async()=>{
+ const filename='storeclone-fixture.mp4',id='gid://shopify/Video/1';
+ const payload={filename,originalSource:conn.url+'/clip.mp4',contentType:'VIDEO',mimeType:'video/mp4',alt:'Fixture'};
+ const failed={id,filename,alt:payload.alt,fileStatus:'FAILED',status:'FAILED'};
+ const plan={entity:'media',shop,records:[
+  {position:1,token:'a'.repeat(64),payload},
+  {position:2,token:'b'.repeat(64),issue:'Separate fixture requires review.'}
+ ]};
+ const fetcher=async(url,options)=>options.method==='POST'?new Response(null,{status:204}):
+  new Response(new Uint8Array([1]),{headers:{'Content-Type':'video/mp4','Content-Length':'1'}});
+ for(const mode of ['failed','wrong filename','lost response']){
+  const m=mock();
+  let file,creates=0;
+  const query=async(operation,v)=>{
+   if(operation.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'write_files'},{handle:'read_files'}]}};
+   if(operation.startsWith('query WooMediaLookup'))return {files:{nodes:file?[file]:[],pageInfo:{hasNextPage:false}}};
+   if(operation.startsWith('mutation StoreCloneStageVideo'))return {stagedUploadsCreate:{stagedTargets:[
+    {url:'https://storage.example.com/upload',resourceUrl:'https://storage.example.com/clip.mp4',parameters:[]}
+   ],userErrors:[]}};
+   if(operation.startsWith('mutation StoreCloneSharedImage')){
+    creates++;
+    if(mode==='lost response')throw Error('Response lost');
+    file=mode==='failed'?failed:{...failed,filename:'another-clip.mp4'};
+    return {fileCreate:{files:[file],userErrors:[]}};
+   }
+   return m.query(operation,v);
+  };
+  const run=()=>executeAdditional(plan,{query,fetcher,confirmed:true,resumeKey:'d'.repeat(64)});
+  if(mode==='failed'){
+   assert.deepEqual(await run(),[{position:1,status:'review',reason:'Shopify rejected the video. Check Files.'},{position:2,status:'review'}]);
+   assert.equal(m.stored.pending,null);
+   assert.deepEqual(m.stored.recent,[]);
+   assert.equal(m.stored.cursor.outcomes,'rr');
+   assert.deepEqual(await executeAdditional(plan,{query,fetcher,confirmed:true}),[
+    {position:1,status:'review',reason:'Review media status or metadata.'},{position:2,status:'review'}
+   ]);
+  }else{
+   assert.deepEqual(await run(),[{position:1,status:'review'}]);
+   assert.equal(m.stored.pending.token,plan.records[0].token);
+   assert.equal(m.stored.cursor.outcomes,'');
+   await assert.rejects(run(),/reconciliation/);
+  }
+  assert.equal(creates,1);
+ }
+});
 test('customer preview holds phone matches even when WooCommerce has a different email',async()=>{
  const m=mock(),query=async(q,v)=>{
   if(!q.startsWith('query HistoryCustomer'))return m.query(q,v);
@@ -70,6 +252,48 @@ test('customer preview holds phone matches even when WooCommerce has a different
  assert.match(plan.records[0].issue,/identity conflict/);
  assert.equal(m.writes,0);
 });
+
+test('a Bangladesh district that Shopify drops holds customer creation and merge before any writes',async()=>{
+ const m=mock(),id='gid://shopify/Customer/46';
+ const fetcher=source([{...customer,billing:{...customer.billing,state:'BD-13'}}]);
+ const create=await scanAdditional(conn,{entity:'customers',authorized:true,crossCheck:true},m.query,fetcher);
+ assert.match(create.records[0].issue,/customer field differences/i);
+ assert.equal(m.writes,0);
+ const profile={id,firstName:customer.first_name,lastName:customer.last_name,tags:[],defaultEmailAddress:{emailAddress:customer.email},addressesV2:{nodes:[],pageInfo:{hasNextPage:false}}};
+ const query=async(q,v)=>{
+  assert.doesNotMatch(q,/^mutation/);
+  if(q.startsWith('query HistoryCustomer'))return {customers:{nodes:[profile],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query MergeCustomer'))return {customer:profile};
+  return m.query(q,v);
+ };
+ const merge=await scanAdditional(conn,{entity:'customer_merge',authorized:true,crossCheck:true},query,fetcher);
+ assert.match(merge.records[0].issue,/customer field differences/i);
+});
+test('customer merges hold a phone assigned elsewhere at preview and again at confirmation',async()=>{
+ const m=mock(),id='gid://shopify/Customer/44',phone='+12025550161';
+ const profile={id,updatedAt:'2026-11-29T12:00:00Z',firstName:customer.first_name,lastName:customer.last_name,tags:[],defaultEmailAddress:{emailAddress:customer.email},defaultPhoneNumber:null,addressesV2:{nodes:[],pageInfo:{hasNextPage:false}}};
+ const other={id:'gid://shopify/Customer/45',tags:[],defaultEmailAddress:{emailAddress:'different@example.com'},defaultPhoneNumber:{phoneNumber:phone}};
+ const fetcher=source([{...customer,billing:{country:'US',phone}}]);
+ let otherOwnsPhone=true,customerMutations=0;
+ const query=async(q,v)=>{
+  if(q.startsWith('query HistoryCustomer'))return {customers:{nodes:otherOwnsPhone&&v.q.includes('phone:'+JSON.stringify(phone))?[profile,other]:[profile],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query MergeCustomer')){assert.equal(v.id,id);return {customer:profile};}
+  if(q.startsWith('mutation MergeCustomer'))customerMutations++;
+  return m.query(q,v);
+ };
+ const scan=()=>scanAdditional(conn,{entity:'customer_merge',authorized:true,crossCheck:true},query,fetcher);
+ assert.match((await scan()).records[0].issue,/identity conflict/i);
+ otherOwnsPhone=false;
+ const plan=await scan();
+ assert.equal(plan.records[0].issue,undefined);
+ assert.equal(plan.records[0].payload.patch.phone,phone);
+ otherOwnsPhone=true;
+ const [result]=await executeAdditional(plan,{query,fetcher,sourceConnection:conn,confirmed:true});
+ assert.equal(result.status,'review');
+ assert.match(result.reason,/identity conflict/i);
+ assert.equal(customerMutations,0);
+ assert.equal(m.stored?.pending??null,null);
+});
 test('historical order normalization preserves totals, dates and excludes refunds or unsupported totals',()=>{
  const p=normalizeOrder(order,'scwoo-demo','BDT');
  assert.equal(p.expectedTotal,10500);assert.equal(p.expectedTax,500);assert.equal(p.input.processedAt,'2020-01-01T12:00:00.000Z');assert.equal(p.input.financialStatus,'PAID');
@@ -78,23 +302,38 @@ test('historical order normalization preserves totals, dates and excludes refund
 });
 test('historical order writes bypass inventory and receipts, preserve historical transactions and avoid repeated writes',async()=>{
  const m=mock(),payload=normalizeOrder({...order,customer_id:0,billing:{}},'scwoo-'+'a'.repeat(48),'BDT');
- const plan={entity:'orders',shop,origin:conn.url,mapping:new Map([[JSON.stringify([conn.url,'woo:1']),{id:'gid://shopify/Product/1'}]]),records:[{token:'a'.repeat(64),position:1,payload}]};
+ const plan={entity:'orders',shop,origin:conn.url,mapping:new Map([[JSON.stringify([conn.url,'woo:1']),{id:'gid://shopify/Product/1',orderParent:{sku:'S1',virtual:false}}]]),records:[{token:'a'.repeat(64),position:1,payload}]};
  const result=await executeAdditional(plan,{query:m.query,confirmed:true});
  assert.equal(result[0].status,'created');assert.deepEqual(m.variables.options,{inventoryBehaviour:'BYPASS',sendReceipt:false,sendFulfillmentReceipt:false});
  assert.equal(m.variables.order.transactions[0].amountSet.shopMoney.amount,'105.00');
  assert.equal(m.variables.order.lineItems[0].priceSet.shopMoney.amount,'100.00');
- await executeAdditional(plan,{query:m.query,confirmed:true});assert.equal(m.writes,1);
+ assert.equal((await executeAdditional(plan,{query:m.query,confirmed:true}))[0].status,'skipped');assert.equal(m.writes,1);
 });
-test('historical preview reuses an exact legacy catalog product and holds conflicting titles',async()=>{
- for(const sameTitle of [true,false]){
+test('historical parent-only lines require a verified WooCommerce simple product and Shopify default variant',async()=>{
+ for(const mode of ['same','matchedBlankSku','unmappedBlankSku','destinationAddedSku','differentTitle','differentSource','duplicateShopSku','shippingMismatch','mappedShippingMismatch','sourceBecameVariable','destinationNamedVariant','sourceChangedSku','sourceMissing','sourceShippingUnknown']){
   const m=mock(),productId='gid://shopify/Product/1';
+  let virtual=false;
+  const marker={value:JSON.stringify([conn.url,'woo:1'])};
+  const shippingMismatch=mode==='shippingMismatch'||mode==='mappedShippingMismatch';
+  const noSku=['matchedBlankSku','unmappedBlankSku','destinationAddedSku'].includes(mode);
+  const mapped=['mappedShippingMismatch','matchedBlankSku','destinationAddedSku','sourceChangedSku','sourceBecameVariable','sourceMissing','sourceShippingUnknown'].includes(mode);
   const query=async(q,v)=>{
    if(q.startsWith('query Destination'))return {shop};
-   if(q.startsWith('query ProductHandles'))return {products:{nodes:[{id:productId,handle:'sample'}],pageInfo:{hasNextPage:false}}};
+   if(q.startsWith('query ProductHandles'))return {products:{nodes:[{id:productId,handle:'sample',metafield:mapped?marker:null},{id:'gid://shopify/Product/2',handle:'s1'}],pageInfo:{hasNextPage:false}}};
    if(q.startsWith('query CollectionHandles'))return {collections:{nodes:[],pageInfo:{hasNextPage:false}}};
+   if(q.startsWith('query StoreCloneLinkSkus')){
+    assert.equal(v.q,'sku:"S1"');
+    const ids=['gid://shopify/ProductVariant/1'];
+    if(mode==='duplicateShopSku')ids.push('gid://shopify/ProductVariant/2');
+    return {productVariants:{nodes:ids.map(id=>({id,sku:'S1'})),pageInfo:{hasNextPage:false}}};
+   }
    if(q.startsWith('query HistoryVariants')){
+    assert.equal(v.id,productId);
     const {product}=await m.query(q,v);
-    return {product:{...product,id:productId,handle:'sample',title:sameTitle?'Sample Product':'Unrelated'}};
+    product.hasOnlyDefaultVariant=mode!=='destinationNamedVariant';
+    product.variants.nodes[0].inventoryItem.requiresShipping=!shippingMismatch;
+    if(noSku&&mode!=='destinationAddedSku')product.variants.nodes[0].sku=null;
+    return {product:{...product,id:productId,handle:'sample',title:mode==='differentTitle'?'Unrelated':'Sample - Product',metafield:mode==='differentSource'?{value:JSON.stringify([conn.url,'woo:99'])}:mapped?marker:null}};
    }
    return m.query(q,v);
   };
@@ -102,17 +341,27 @@ test('historical preview reuses an exact legacy catalog product and holds confli
    const u=new URL(url);
    if(u.pathname.endsWith('/products')){
     assert.equal(u.searchParams.get('include'),'1');
-    return source([{id:1,name:'Sample  Product',slug:'sample',sku:'S1'}])(url,options);
+    assert.equal(u.searchParams.get('_fields'),'id,name,slug,sku,type,virtual');
+    if(mode==='sourceMissing')return new Response('[]',{headers:{'X-WP-Total':'0','X-WP-TotalPages':'0'}});
+    return source([{id:1,name:'Sample –  Product',slug:'sample',sku:noSku?'':mode==='sourceChangedSku'?'OTHER':'S1',type:mode==='sourceBecameVariable'?'variable':'simple',virtual:mode==='sourceShippingUnknown'?undefined:virtual}])(url,options);
    }
-   return source([{...order,customer_id:0,billing:{}}])(url,options);
+   return source([{...order,customer_id:0,billing:{},line_items:[{...order.line_items[0],sku:noSku?'':'S1'}]}])(url,options);
   };
   const p=await scanAdditional(conn,{entity:'orders',authorized:true,crossCheck:true},query,fetcher);
-  if(sameTitle){
+  if(mode==='same'){
    assert.ifError(p.records[0].issue);
-   assert.equal((await executeAdditional(p,{query,confirmed:true}))[0].status,'created');
+   const confirm=()=>executeAdditional(p,{query,fetcher,sourceConnection:conn,confirmed:true});
+   virtual=true;
+   await assert.rejects(confirm(),/source.*changed/i);
+   assert.equal(m.stored,null);assert.equal(m.writes,0);
+   virtual=false;
+   assert.equal((await confirm())[0].status,'created');
    assert.equal(m.variables.order.lineItems[0].variantId,'gid://shopify/ProductVariant/1');
+  }else if(mode==='matchedBlankSku'){
+   assert.ifError(p.records[0].issue);
+   assert.equal(m.writes,0);
   }else{
-   assert.match(p.records[0].issue,/mapping is missing or ambiguous/);
+   assert.match(p.records[0].issue,mode==='duplicateShopSku'?/Product match is ambiguous/:shippingMismatch?/shipping requirement differs/:/mapping is missing or ambiguous/);
    assert.equal(m.writes,0);
   }
  }

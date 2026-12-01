@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "shopify app build",
+    "build": "node scripts/check-bundle.mjs --emit",
     "dev": "shopify app dev",
     "predeploy": "node scripts/check-bundle.mjs --emit",
     "deploy": "shopify app deploy --no-build",
@@ -15,6 +15,10 @@
   "devDependencies": {
     "@shopify/cli": "5.1.0",
     "@shopify/ui-extensions": "2026.10.0",
-    "esbuild": "0.28.1"
+    "@swc/core": "1.16.22",
+    "acorn": "8.15.0",
+    "esbuild": "0.28.1",
+    "graphql": "16.14.2",
+    "terser": "5.51.4"
   }
 }

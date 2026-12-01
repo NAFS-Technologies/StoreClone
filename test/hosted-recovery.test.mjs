@@ -3,17 +3,18 @@ import assert from 'node:assert/strict';
 import {fingerprint,openRunLedger,readRunLedger,closeRunLedger,reportRows} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
 import {executeAdditional} from '../shopify-hosted/extensions/app-home/src/additional.js';
 import {bulkCatalog,readBulkRows,bulkResultUrl} from '../shopify-hosted/extensions/app-home/src/bulk-read.js';
+import {shopifyCustomerFixture} from './helpers/shopify-customer-fixture.mjs';
 const origin='https://source.example.com',domain='target.myshopify.com',shop={myshopifyDomain:domain,currencyCode:'BDT'};
 const p={origin,target:{domain,currency:'BDT'},sourceCurrency:'BDT',config:{selected:['customers'],demo:false},counts:[{entity:'customers',total:2}]};
 const report={origin,destination:domain,demo:false,state:'running',startedAt:'2026-11-30T00:00:00Z',modules:[{entity:'customers',total:2,state:'pending',exceptions:[]}]};
 function mock(){
- const data=new Map();let rev=0,writes=0,fail=false;
+ const data=new Map(),customers=new Map();let rev=0,writes=0,fail=false;
  const query=async(q,v)=>{
-  if(q.startsWith('query FullRunLedger')||q.startsWith('query HistoryLock')){
-   const key=q.startsWith('query FullRunLedger')?'full_run_v2':'history_pending_v1',m=data.get(key);
+  if(q.startsWith('query ReadAppField')){
+   const m=data.get(v.key);
    return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:m?{value:m.value,compareDigest:m.digest}:null}};
   }
-  if(q.startsWith('mutation FullRunSave')||q.startsWith('mutation HistoryCheckpoint')){
+  if(q.startsWith('mutation WriteAppField')){
    const f=v.fields[0],old=data.get(f.key);
    if(f.compareDigest!==(old?.digest??null))return {metafieldsSet:{userErrors:[{code:'STALE_OBJECT'}],metafields:[]}};
    assert.ok(!f.value.includes('@example.com'));assert.ok(!f.value.includes('consumer_secret'));
@@ -22,7 +23,8 @@ function mock(){
   }
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'write_customers'}]}};
   if(q.startsWith('query HistoryCustomer'))return {customers:{nodes:[],pageInfo:{hasNextPage:false}}};
-  if(q.startsWith('mutation HistoryCustomerCreate')){writes++;if(fail)throw Error('lost response');return {customerCreate:{customer:{id:'gid://shopify/Customer/'+writes},userErrors:[]}}}
+  if(q.startsWith('query MergeCustomer'))return {customer:customers.get(v.id)};
+  if(q.startsWith('mutation HistoryCustomerCreate')){writes++;if(fail)throw Error('lost response');const id='gid://shopify/Customer/'+writes;customers.set(id,shopifyCustomerFixture(id,v.input));return {customerCreate:{customer:{id},userErrors:[]}}}
   throw Error('Unexpected '+q);
  };
  return {query,data,get writes(){return writes},fail:()=>{fail=true}};
@@ -38,7 +40,7 @@ test('shop-owned full-run resume requires matching source fingerprint, excludes 
  assert.equal(reportRows(second.report)[0].created,1);
 });
 test('per-record cursor resumes the exact unprocessed suffix and rejects source drift',async()=>{
- const m=mock(),records=[1,2,3].map(i=>({position:i,token:String(i).repeat(64),payload:{input:{email:'user'+i+'@example.com'},addresses:[]}}));
+ const m=mock(),records=[1,2,3].map(i=>({position:i,token:String(i).repeat(64),payload:{input:{email:'user'+i+'@example.com',tags:['scwoo-'+String(i).repeat(48)]},addresses:[]}}));
  const plan={entity:'customers',shop,origin,records},resumeKey=await fingerprint(['run',1]);
  const first=await executeAdditional(plan,{confirmed:true,query:m.query,resumeKey,stop:()=>m.writes>=1});
  assert.equal(first.length,1);assert.equal(m.writes,1);

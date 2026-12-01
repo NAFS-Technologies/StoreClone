@@ -1,4 +1,8 @@
 .shopify/
 dist/
+/extensions/customer-audit/locales/en.default.json
+/extensions/catalog-audit/locales/en.default.json
+/extensions/order-audit/locales/en.default.json
+/extensions/discount-audit/locales/en.default.json
 shopify.app.*.toml
 !shopify.app.gear-and-go.toml

@@ -1,14 +1,16 @@
 import {translate} from './i18n.js';
+import {fingerprint,utf8} from './values.js';
+import {readAppField,writeAppField} from './app-storage.js';
 // App-installation-owned data. Never persist REST credentials, customer records,
 // source bodies, descriptions, price payloads or authorization/consent flags.
-const NS='storeclone',KEY='workspace_v1',MAX_BYTES=110000;
+const KEY='workspace_v1',MAX_BYTES=110000;
 export const MAX_BATCH=500;
 const states=new Set(['pending','started','created','verified','skipped','review','retryable','archived','archive_started']);
 const keyOf=(kind,handle)=>kind+':'+handle;
 const fieldsList=['images','description','vendor','tags','collections','metadata'];
 const clip=(v,n=120)=>String(v??'').trim().slice(0,n);
 const gid=(v,kind)=>typeof v==='string'&&new RegExp('^gid://shopify/'+kind+'/\\d+$').test(v);
-const size=v=>new TextEncoder().encode(JSON.stringify(v)).byteLength;
+const size=v=>utf8(JSON.stringify(v)).byteLength;
 const secretPattern=/(?:ck_|cs_)[a-f0-9]{40}/i;
 export function safeSettings(value={}){
  const url=new URL(value.source);
@@ -27,10 +29,8 @@ function checkedState(value){
  return value;
 }
 export async function readState(query){
- const {currentAppInstallation:app}=await query('query StoreCloneState{currentAppInstallation{id metafield(namespace:"storeclone",key:"workspace_v1"){value compareDigest}}}');
- if(!gid(app?.id,'AppInstallation'))throw Error(translate('z8c'));
+ const app=await readAppField(query,KEY,'z8c','z8d');
  const meta=app.metafield;
- if(meta&&typeof meta.compareDigest!=='string')throw Error(translate('z8d'));
  let value=empty();if(meta){try{value=JSON.parse(meta.value)}catch{throw Error(translate('z8e'))}}
  return {ownerId:app.id,digest:meta?.compareDigest??null,value:checkedState(value)};
 }
@@ -38,9 +38,8 @@ export async function writeState(query,snapshot,value){
  checkedState(value);
  const encoded=JSON.stringify(value);
  if(secretPattern.test(encoded))throw Error(translate('z8f'));
- const {metafieldsSet:result}=await query('mutation StoreCloneSave($fields:[MetafieldsSetInput!]!){metafieldsSet(metafields:$fields){metafields{compareDigest} userErrors{code field message}}}',{fields:[{ownerId:snapshot.ownerId,namespace:NS,key:KEY,type:'json',value:encoded,compareDigest:snapshot.digest}]});
- if(result?.userErrors?.length||typeof result?.metafields?.[0]?.compareDigest!=='string')throw Error(translate('z16'));
- return {ownerId:snapshot.ownerId,digest:result.metafields[0].compareDigest,value};
+ const digest=await writeAppField(query,KEY,snapshot.ownerId,snapshot.digest,encoded,'z16');
+ return {ownerId:snapshot.ownerId,digest,value};
 }
 export async function savePreset(query,name,settings){
  const label=clip(name,60);if(!label||secretPattern.test(label))throw Error(translate('z8h'));
@@ -53,10 +52,12 @@ export async function removePreset(query,name){
 }
 async function memberFingerprint(row){
  if(row.kind!=='collection'||!row.input)return undefined;
- const ids=JSON.stringify([...new Set(row.handles||[])].sort());
+ const ids=[...new Set(row.handles||[])].sort();
  // Standard worker Web Crypto avoids persisting large membership payloads.
- if(!globalThis.crypto?.subtle){if(ids.length>16000)throw Error(translate('z8j'));return 'exact:'+ids;}
- const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(ids));return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
+ if(globalThis.crypto?.subtle)return fingerprint(ids);
+ const exact=JSON.stringify(ids);
+ if(exact.length>16000)throw Error(translate('z8j'));
+ return 'exact:'+exact;
 }
 export async function journalRows(plan){
  const rows=[...plan.products.map(r=>({...r,kind:'product'})),...plan.collections.map(r=>({...r,kind:'collection'}))];
@@ -95,7 +96,7 @@ function resultRow(r){
  const out={kind:r.kind,handle:r.handle,title:r.handle,status:r.state};
  if(gid(r.id,r.kind==='product'?'Product':'Collection'))out.id=r.id;
  if(r.updatedAt&&typeof r.updatedAt==='string')out.updatedAt=r.updatedAt;
- if(r.state==='review')out.detail=translate('z8p');
+ if(r.state==='review')out.detail=translate(r.noWrite?'y2k':'z8p');
  if(r.state==='archived')out.detail=translate('z8q');
  return out;
 }
@@ -106,7 +107,7 @@ function report(a){
 }
 function changed(s,active){
  const blocked=new Map((s.blocked||[]).map(r=>[JSON.stringify(r),r]));
- for(const r of active.rows)if(r.state==='review'){const item=[active.origin,r.kind,r.sourceId];blocked.set(JSON.stringify(item),item)}
+ for(const r of active.rows)if(r.state==='review'&&r.noWrite!==true){const item=[active.origin,r.kind,r.sourceId];blocked.set(JSON.stringify(item),item)}
  if(blocked.size>500)throw Error(translate('z8r'));
  return {...s,active,blocked:[...blocked.values()],history:[report(active),...s.history.filter(h=>h.id!==active.id)].slice(0,20)};
 }
@@ -154,7 +155,7 @@ export async function beginSession(query,plan,settings,{resume=false,now=Date.no
      await save(snapshot.value.active.rows.map(row=>{
        const r=m.get(keyOf(row.kind,row.handle));if(row.state!=='started'||!r)return row;
        const state=states.has(r.status)&&!['started','pending','archive_started'].includes(r.status)?r.status:'review';
-       return {...row,state,...(gid(r.id,row.kind==='product'?'Product':'Collection')?{id:r.id}:{}),...(r.updatedAt&&typeof r.updatedAt==='string'?{updatedAt:r.updatedAt}:{} )};
+       return {...row,state,...(state==='review'&&r.noWrite===true?{noWrite:true}:{}),...(gid(r.id,row.kind==='product'?'Product':'Collection')?{id:r.id}:{}),...(r.updatedAt&&typeof r.updatedAt==='string'?{updatedAt:r.updatedAt}:{} )};
      }));
    }
  };

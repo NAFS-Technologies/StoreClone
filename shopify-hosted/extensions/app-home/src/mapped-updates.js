@@ -1,35 +1,55 @@
 import {translate} from './i18n.js';
-import {publicHttps,descriptionHtml} from './catalog.js';
+import {publicHttps,descriptionHtml,normalizedCatalogTitle} from './catalog.js';
 import {sourceSeo,metadata} from './fidelity.js';
-import {wooPages} from './woo.js';
-const list=x=>Array.isArray(x)?x:[];
-const text=x=>typeof x==='string'?x.trim():'';
+import {wooInventoryPolicy,wooPages,wooProductKey} from './woo.js';
+import {linkSourceIdentity} from './admin.js';
+import {customerSourceTags,customerSourceConflict,unsupportedCustomerAddress} from './history-normalize.js';
+import {list,text,sameJson as same} from './values.js';
 const money=x=>typeof x==='string'&&/^\d+(\.\d{1,4})?$/.test(x)&&Number.isFinite(Number(x))&&Number(x)<=999999999?Number(x).toFixed(2):null;
 const sameMoney=(a,b)=>a==null||b==null?a===b:Number(a)===Number(b);
-const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const scalarValue=(p,k,value)=>k==='seo'?Object.fromEntries(Object.keys(value).map(key=>[key,p.seo?.[key]??''])):p[k];
 const idempotency=()=>crypto.randomUUID();
+export const normalizedProductTitle=value=>normalizedCatalogTitle(value).replace(/[–—]/g,'-');
 export function scalarPatch(p){
  const seo=sourceSeo(p);
  return {title:p.name,descriptionHtml:descriptionHtml(p.description||p.short_description),vendor:text(list(p.brands)[0]?.name),productType:text(list(p.categories)[0]?.name),...(seo?{seo}:{})};
 }
-const PRODUCT='query CutoverProduct($id:ID!){product(id:$id){id handle status updatedAt title descriptionHtml vendor productType options{id name} media(first:1){nodes{id}} seo{title description} metafield(namespace:"$app",key:"storeclone_source_identity"){value} variants(first:250){nodes{id sku price compareAtPrice selectedOptions{name value} inventoryItem{id tracked unitCost{amount}}} pageInfo{hasNextPage}}}}';
-const LEVEL='query CutoverStock($id:ID!,$location:ID!){inventoryItem(id:$id){id tracked inventoryLevel(locationId:$location){quantities(names:["available"]){name quantity}}}}';
+const PRODUCT='query CutoverProduct($id:ID!){product(id:$id){id handle status updatedAt title descriptionHtml vendor productType options{id name} media(first:1){nodes{id}} seo{title description} metafield(namespace:"$app",key:"storeclone_source_identity"){value} variants(first:250){nodes{id sku price compareAtPrice inventoryPolicy selectedOptions{name value} inventoryItem{id tracked requiresShipping unitCost{amount}}} pageInfo{hasNextPage}}}}';
+const LEVEL='query CutoverStock($ids:[ID!]!,$location:ID!){nodes(ids:$ids){... on InventoryItem{id tracked inventoryLevel(locationId:$location){quantities(names:["available"]){name quantity}}}}}';
 function verifyIdentity(p,origin,sourceId){
  let marker;try{marker=JSON.parse(p?.metafield?.value)}catch{}
  if(!p?.id||!same(marker,[origin,'woo:'+sourceId]))throw Error(translate('z60'));
 }
-async function inventoryQuantity(query,id,location){
- const {inventoryItem:item}=await query(LEVEL,{id,location});
- const q=item?.inventoryLevel?.quantities?.find(x=>x.name==='available')?.quantity;
- if(!item?.tracked||!Number.isSafeInteger(q))throw Error(translate('z61'));
- return q;
+async function inventoryQuantities(query,rows){
+ const quantities=[];
+ for(let i=0;i<rows.length;i+=50){
+  const batch=rows.slice(i,i+50),ids=batch.map(row=>row.inventoryItemId);
+  const {nodes}=await query(LEVEL,{ids,location:batch[0].locationId});
+  for(const [index,id] of ids.entries()){
+   const item=nodes?.[index],q=item?.inventoryLevel?.quantities?.find(x=>x.name==='available')?.quantity;
+   if(!item?.tracked||item.id!==id||!Number.isSafeInteger(q))throw Error(translate('z61'));
+   quantities.push(q);
+  }
+ }
+ return quantities;
 }
-export async function previewMappedProduct(source,origin,mapping,read,query,{location='',fields={title:true,descriptionHtml:true,vendor:true,productType:true,seo:true,prices:true,cost:true}}={}){
+const stockChanges=rows=>rows.filter(q=>q.quantity!==q.changeFromQuantity);
+function variantMatches(v,a){
+ return a&&v.sku===a.sku&&(!v.selectedOptions||same(v.selectedOptions,a.selectedOptions))&&
+  (!v.inventoryItemId||v.inventoryItemId===a.inventoryItem?.id)&&
+  (!('price' in v)||sameMoney(v.price,a.price))&&(!('compareAtPrice' in v)||sameMoney(v.compareAtPrice,a.compareAtPrice??null))&&
+  (!('inventoryPolicy' in v)||v.inventoryPolicy===a.inventoryPolicy)&&
+  (!('cost' in v)||sameMoney(v.cost,a.inventoryItem?.unitCost?.amount??null))&&
+  (!('requiresShipping' in v)||v.requiresShipping===a.inventoryItem?.requiresShipping);
+}
+export async function previewMappedProduct(source,origin,mapping,read,query,{location='',fields={title:true,descriptionHtml:true,vendor:true,productType:true,seo:true,prices:true,cost:true},linkExisting=false}={}){
  if(!['simple','variable'].includes(source.type)||source.downloadable||!text(source.name))throw Error(translate('z7l'));
  if(!mapping?.id)throw Error(translate('z63'));
  const {product:dest}=await query(PRODUCT,{id:mapping.id});
- verifyIdentity(dest,origin,source.id);
+ if(dest?.id!==mapping.id)throw Error(translate('z63'));
+ if(linkExisting&&!dest?.metafield){
+  if(source.status!=='publish'||dest.handle!==source.slug||normalizedProductTitle(dest.title)!==normalizedProductTitle(source.name))throw Error(translate('z62'));
+ }else verifyIdentity(dest,origin,source.id);
  if(dest.variants.pageInfo.hasNextPage)throw Error(translate('z64'));
  const raw=source.type==='variable'?await wooPages(read,'products/'+source.id+'/variations',{cap:250}):[source];
  if(!raw.length||!fields.addVariants&&raw.length!==dest.variants.nodes.length||source.type==='variable'&&Array.isArray(source.variations)&&(source.variations.length!==raw.length||source.variations.some(id=>!raw.some(v=>v.id===id))))throw Error(translate('z65'));
@@ -37,9 +57,12 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
  for(const k of ['title','descriptionHtml','vendor','productType','seo']){
   if(!fields[k]||desired[k]===undefined)continue;
   const next=desired[k],old=scalarValue(dest,k,next);
-  if(!same(old,next)){scalar[k]=next;before[k]=old}
+  before[k]=old;
+  if(!same(old,next))scalar[k]=next;
  }
  const patches=[],quantities=[],used=new Set(),variantBefore=[],additions=[],sourceSkus=new Set(),combos=new Set();
+ const variable=source.type==='variable',attrs=list(source.attributes).filter(a=>a.variation===true),opts=list(dest.options);
+ if(variable&&(!opts.length||attrs.length!==opts.length||attrs.some(a=>!opts.some(o=>o.name===a.name))))throw Error(translate('z6b'));
  const images=[];if(fields.fillImages&&dest.status==='DRAFT'&&dest.media?.nodes?.length===0){for(const i of list(source.images)){try{const url=publicHttps(i.src);if(url.origin===new URL(origin).origin&&!url.search&&!url.hash&&/\.(?:jpe?g|png|webp|gif)$/i.test(url.pathname)&&!images.some(x=>x.originalSource===url.href))images.push({originalSource:url.href,mediaContentType:'IMAGE',alt:text(i.alt).slice(0,255)})}catch{}}if(images.length>250)throw Error(translate('z66'));}
  for(const v of raw){
   if(v.downloadable||source.type==='variable'&&v.status&&v.status!=='publish')throw Error(translate('z7o'));
@@ -48,11 +71,14 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
    if(v.manage_stock===true&&!Number.isSafeInteger(v.stock_quantity))throw Error(translate('z69'));
   }
   const sku=text(v.sku);if(sku&&sourceSkus.has(sku))throw Error(translate('z6a'));if(sku)sourceSkus.add(sku);
+  if(linkExisting&&!sku)throw Error(translate('z62'));
+  const optionValues=variable?opts.map(o=>{
+   const attr=attrs.find(a=>a.name===o.name),values=list(v.attributes).filter(b=>attr.id?b.id===attr.id:b.name===attr.name);
+   if(values.length!==1||!text(values[0].option))throw Error(translate('ty'));
+   return {optionId:o.id,name:text(values[0].option)};
+  }):[];
   const matches=sku?dest.variants.nodes.filter(x=>x.sku===sku):source.type==='simple'&&dest.variants.nodes.length===1&&!dest.variants.nodes[0].sku?dest.variants.nodes:[];
-  if(!matches.length&&fields.addVariants&&source.type==='variable'&&dest.status==='DRAFT'&&sku){
-   const attrs=list(source.attributes).filter(a=>a.variation===true),opts=dest.options||[];
-   if(attrs.length!==opts.length||attrs.some(a=>!opts.some(o=>o.name===a.name)))throw Error(translate('z6b'));
-   const optionValues=opts.map(o=>{const a=attrs.find(a=>a.name===o.name),values=list(v.attributes).filter(b=>a.id?b.id===a.id:b.name===a.name);if(values.length!==1||!text(values[0].option))throw Error(translate('ty'));return {optionId:o.id,name:text(values[0].option)}});
+  if(!matches.length&&fields.addVariants&&variable&&dest.status==='DRAFT'&&sku){
    const tuple=JSON.stringify(optionValues.map(o=>o.name));
    if(combos.has(tuple)||dest.variants.nodes.some(d=>JSON.stringify(opts.map(o=>d.selectedOptions?.find(x=>x.name===o.name)?.value))===tuple))throw Error(translate('z7q'));
    combos.add(tuple);
@@ -67,34 +93,92 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
   const d=matches[0];used.add(d.id);
   const patch={id:d.id};
   const prev={id:d.id,sku:d.sku};
+  if(variable){
+   if(d.selectedOptions?.length!==opts.length||optionValues.some(({name},i)=>!d.selectedOptions.some(o=>o.name===opts[i].name&&o.value===name)))throw Error(translate('z6b'));
+   prev.selectedOptions=d.selectedOptions;
+  }else if(linkExisting){
+   if(!same(d.selectedOptions,[{name:'Title',value:'Default Title'}]))throw Error(translate('z6b'));
+   prev.selectedOptions=d.selectedOptions;
+  }
   if(fields.prices){
    const price=money(v.price),regular=money(v.regular_price);if(price===null||regular===null)throw Error(translate('z6f'));
    const compare=Number(regular)>Number(price)?regular:null;
-   if(!sameMoney(price,d.price)){patch.price=price;prev.price=d.price}
-   if(!sameMoney(compare,d.compareAtPrice)){patch.compareAtPrice=compare;prev.compareAtPrice=d.compareAtPrice??null}
+   prev.price=d.price;prev.compareAtPrice=d.compareAtPrice??null;
+   if(!sameMoney(price,prev.price))patch.price=price;
+   if(!sameMoney(compare,prev.compareAtPrice))patch.compareAtPrice=compare;
   }
   const m=metadata(v),cost=money(m.get('_wc_cog_cost')||m.get('_alg_wc_cog_cost'));
-  if(fields.cost&&cost!==null&&!sameMoney(cost,d.inventoryItem?.unitCost?.amount)){patch.inventoryItem={cost};prev.cost=d.inventoryItem?.unitCost?.amount??null}
+  if(fields.cost&&cost!==null){prev.cost=d.inventoryItem?.unitCost?.amount??null;if(!sameMoney(cost,prev.cost))patch.inventoryItem={cost};}
+  if(fields.requiresShipping){
+   const requiresShipping=d.inventoryItem?.requiresShipping;
+   if(typeof v.virtual!=='boolean'||typeof requiresShipping!=='boolean')throw Error(translate('z65'));
+   prev.requiresShipping=requiresShipping;
+   if(requiresShipping===v.virtual)(patch.inventoryItem??={}).requiresShipping=!v.virtual;
+  }
+  if(fields.inventoryPolicy){
+   const policy=wooInventoryPolicy(v.backorders??source.backorders);
+   if(!policy||!['DENY','CONTINUE'].includes(d.inventoryPolicy))throw Error(translate('z65'));
+   prev.inventoryPolicy=d.inventoryPolicy;
+   if(policy!==d.inventoryPolicy)patch.inventoryPolicy=policy;
+  }
   variantBefore.push(prev);if(Object.keys(patch).length>1)patches.push(patch);
-  if(location){
-   if(v.manage_stock===true){
-    const old=await inventoryQuantity(query,d.inventoryItem.id,location);
-    if(old!==v.stock_quantity)quantities.push({inventoryItemId:d.inventoryItem.id,locationId:location,quantity:v.stock_quantity,changeFromQuantity:old});
-   }
+  if(location&&v.manage_stock===true){
+   prev.inventoryItemId=d.inventoryItem.id;
+   quantities.push({inventoryItemId:prev.inventoryItemId,locationId:location,quantity:v.stock_quantity});
   }
  }
  if(used.size!==dest.variants.nodes.length||dest.variants.nodes.length+additions.length>250)throw Error(translate('z6g'));
- return {id:dest.id,origin,sourceId:source.id,handle:dest.handle,updatedAt:dest.updatedAt,scalar,before,patches,variantBefore,quantities,additions,images,variantIds:dest.variants.nodes.map(v=>v.id),changeCount:Object.keys(scalar).length+patches.length+quantities.length+additions.length+images.length};
+ if(linkExisting)return {id:dest.id,origin,sourceId:source.id,handle:dest.handle,title:dest.title,updatedAt:dest.updatedAt,variantBefore};
+ const current=await inventoryQuantities(query,quantities);
+ quantities.forEach((q,i)=>{q.changeFromQuantity=current[i]});
+ return {id:dest.id,origin,sourceId:source.id,handle:dest.handle,updatedAt:dest.updatedAt,scalar,before,patches,variantBefore,quantities,additions,images,variantIds:dest.variants.nodes.map(v=>v.id),changeCount:Object.keys(scalar).length+patches.length+stockChanges(quantities).length+additions.length+images.length};
+}
+export async function verifyUniqueVariantSkus(variants,query){
+ const skus=new Map(variants.map(v=>[v.sku.toLowerCase(),v]));
+ if(!skus.size||skus.size!==variants.length)throw Error(translate('z62'));
+ const keys=[...skus.keys()];
+ for(let i=0;i<keys.length;i+=25){
+  const batch=keys.slice(i,i+25),seen=new Set();
+  const q=batch.map(sku=>'sku:'+JSON.stringify(skus.get(sku).sku)).join(' OR ');
+  const {productVariants}=await query('query StoreCloneLinkSkus($q:String!){productVariants(first:100,query:$q){nodes{id sku} pageInfo{hasNextPage}}}',{q});
+  if(productVariants.pageInfo.hasNextPage)throw Error(translate('z62'));
+  for(const v of productVariants.nodes){
+   const sku=text(v.sku).toLowerCase();
+   if(!batch.includes(sku))continue;
+   if(seen.has(sku)||v.id!==skus.get(sku).id)throw Error(translate('z62'));
+   seen.add(sku);
+  }
+  if(seen.size!==batch.length)throw Error(translate('z62'));
+ }
+}
+export async function productLinkAction(payload,query){
+ const {id,origin,sourceId,handle,title,updatedAt,variantBefore}=payload;
+ const value=wooProductKey(origin,sourceId);
+ await verifyUniqueVariantSkus(variantBefore,query);
+ const check=async(required)=>{
+  const {product:p}=await query(PRODUCT,{id});
+  if(p?.id!==id||p.handle!==handle||p.title!==title||p.variants?.pageInfo?.hasNextPage!==false||
+     p.variants.nodes.length!==variantBefore.length||variantBefore.some(v=>!variantMatches(v,p.variants.nodes.find(a=>a.id===v.id))))throw Error(translate('z62'));
+  if(p.metafield?.value===value)return true;
+  if(required||p.metafield||p.updatedAt!==updatedAt)throw Error(translate('z62'));
+  return false;
+ };
+ if(await check(false))return null;
+ return async()=>{
+  if(!await linkSourceIdentity(query,id,value))throw Error(translate('z62'));
+  await check(true);
+  return {id};
+ };
 }
 export async function mappedProductAction(payload,query){
  const {product:p}=await query(PRODUCT,{id:payload.id});verifyIdentity(p,payload.origin,payload.sourceId);
- if(p.updatedAt!==payload.updatedAt||p.handle!==payload.handle||p.variants.pageInfo.hasNextPage||!same(p.variants.nodes.map(v=>v.id),payload.variantIds))throw Error(translate('z6h'));
+ if(payload.changeCount&&p.updatedAt!==payload.updatedAt||p.handle!==payload.handle||p.variants.pageInfo.hasNextPage||!same(p.variants.nodes.map(v=>v.id),payload.variantIds))throw Error(translate('z6h'));
  for(const [k,v] of Object.entries(payload.before))if(!same(v,scalarValue(p,k,v)))throw Error(translate('z6h'));
  for(const v of payload.variantBefore){
-  const a=p.variants.nodes.find(a=>a.id===v.id);
-  if(!a||v.sku!==a.sku||'price' in v&&!sameMoney(v.price,a.price)||'compareAtPrice' in v&&!sameMoney(v.compareAtPrice,a.compareAtPrice??null)||'cost' in v&&!sameMoney(v.cost,a.inventoryItem?.unitCost?.amount??null))throw Error(translate('z6h'));
+  if(!variantMatches(v,p.variants.nodes.find(a=>a.id===v.id)))throw Error(translate('z6h'));
  }
- for(const q of payload.quantities)if(await inventoryQuantity(query,q.inventoryItemId,q.locationId)!==q.changeFromQuantity)throw Error(translate('z6k'));
+ const current=await inventoryQuantities(query,payload.quantities);
+ if(payload.quantities.some((q,i)=>current[i]!==q.changeFromQuantity))throw Error(translate('z6k'));
  if(payload.images?.length&&(p.status!=='DRAFT'||p.media?.nodes?.length!==0))throw Error(translate('z6l'));
  if(payload.additions?.length&&p.status!=='DRAFT')throw Error(translate('z6m'));
  if(!payload.changeCount)return null;
@@ -112,47 +196,85 @@ export async function mappedProductAction(payload,query){
    const {productVariantsBulkCreate:r}=await query('mutation AddMappedVariants($id:ID!,$variants:[ProductVariantsBulkInput!]!){productVariantsBulkCreate(productId:$id,variants:$variants){productVariants{id sku} userErrors{field}}}',{id:payload.id,variants:payload.additions});
    if(r?.userErrors?.length||r?.productVariants?.length!==payload.additions.length||payload.additions.some(v=>!r.productVariants.some(a=>a.sku===v.inventoryItem.sku)))throw Error(translate('z6q'));
   }
-  if(payload.quantities.length){
-   const {inventorySetQuantities:r}=await query('mutation CutoverInventory($input:InventorySetQuantitiesInput!,$key:String!){inventorySetQuantities(input:$input) @idempotent(key:$key){inventoryAdjustmentGroup{changes{name quantityAfterChange}} userErrors{code field}}}',{input:{name:'available',reason:'correction',quantities:payload.quantities},key:idempotency()});
+  const changes=stockChanges(payload.quantities);
+  if(changes.length){
+   const {inventorySetQuantities:r}=await query('mutation CutoverInventory($input:InventorySetQuantitiesInput!,$key:String!){inventorySetQuantities(input:$input) @idempotent(key:$key){inventoryAdjustmentGroup{changes{name quantityAfterChange}} userErrors{code field}}}',{input:{name:'available',reason:'correction',quantities:changes},key:idempotency()});
    if(r?.userErrors?.length||!r?.inventoryAdjustmentGroup)throw Error(translate('z6r'));
   }
   const {product:actual}=await query(PRODUCT,{id:payload.id});verifyIdentity(actual,payload.origin,payload.sourceId);
-  for(const [k,v] of Object.entries(payload.scalar)){
+  if(actual.variants.pageInfo.hasNextPage||actual.variants.nodes.length!==payload.variantIds.length+payload.additions.length)throw Error(translate('z6t'));
+  for(const [k,v] of Object.entries({...payload.before,...payload.scalar})){
    if(!same(scalarValue(actual,k,v),v))throw Error(translate('z6s'));
   }
-  for(const v of payload.patches){
-   const a=actual.variants.nodes.find(x=>x.id===v.id);if(!a||'price' in v&&!sameMoney(v.price,a.price)||'compareAtPrice' in v&&!sameMoney(v.compareAtPrice,a.compareAtPrice)||v.inventoryItem&&!sameMoney(v.inventoryItem.cost,a.inventoryItem?.unitCost?.amount))throw Error(translate('z6t'));
+  for(const v of payload.variantBefore){
+   const patch=payload.patches.find(x=>x.id===v.id),expected={...v,...patch,...patch?.inventoryItem};
+   if(!variantMatches(expected,actual.variants.nodes.find(a=>a.id===v.id)))throw Error(translate('z6t'));
   }
   if(payload.images?.length&&!actual.media?.nodes?.length)throw Error(translate('tz'));
   if(payload.additions?.some(v=>actual.variants.nodes.filter(a=>a.sku===v.inventoryItem.sku&&sameMoney(a.price,v.price)).length!==1))throw Error(translate('z6u'));
-  for(const q of payload.quantities)if(await inventoryQuantity(query,q.inventoryItemId,q.locationId)!==q.quantity)throw Error(translate('z6v'));
+  const next=await inventoryQuantities(query,payload.quantities);
+  if(payload.quantities.some((q,i)=>next[i]!==q.quantity))throw Error(translate('z6v'));
   return actual;
  };
 }
-const CUSTOMER='query MergeCustomer($id:ID!){customer(id:$id){id updatedAt firstName lastName tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} defaultAddress{id} addressesV2(first:100){nodes{id firstName lastName company address1 address2 city provinceCode countryCodeV2 zip phone} pageInfo{hasNextPage}}}}';
-const addressKey=a=>JSON.stringify(['firstName','lastName','company','address1','address2','city','provinceCode','countryCode','zip','phone'].map(k=>text(k==='countryCode'?a.countryCode||a.countryCodeV2:a[k]).replace(/\s+/g,' ').toLowerCase()));
+const CUSTOMER='query MergeCustomer($id:ID!){customer(id:$id){id updatedAt firstName lastName tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} defaultAddress{id} addressesV2(first:100){nodes{id firstName lastName company address1 address2 city provinceCode province countryCodeV2 zip phone} pageInfo{hasNextPage}}}}';
+export async function readCustomerProfile(id,query){return (await query(CUSTOMER,{id})).customer;}
+export const addressKey=a=>JSON.stringify(['firstName','lastName','company','address1','address2','city','provinceCode','countryCode','zip','phone'].map(k=>text(k==='countryCode'?a.countryCode||a.countryCodeV2:k==='provinceCode'?a.provinceCode||a.province:a[k]).replace(/\s+/g,' ').toLowerCase()));
+const addressKeys=c=>c.addressesV2?.pageInfo?.hasNextPage===false?new Set(c.addressesV2.nodes.map(addressKey)):null;
 function missingAddresses(p,c){
  if(!p?.length)return [];
- if(!c.addressesV2||c.addressesV2.pageInfo.hasNextPage)throw Error(translate('z6w'));
- const known=new Set(c.addressesV2.nodes.map(addressKey));
- return p.filter(a=>{const k=addressKey(a);if(known.has(k))return false;known.add(k);return true});
+ const known=addressKeys(c);
+ if(!known)throw Error(translate('z6w'));
+ return p.filter(a=>{
+  const k=addressKey(a);
+  if(known.has(k))return false;
+  if(unsupportedCustomerAddress(a))throw Error(translate('z73'));
+  known.add(k);
+  return true;
+ });
+}
+export function customerFieldChecks({input={},addresses=[]}={},c={},billing,shipping){
+ const status=(expected,actual)=>!expected?'':!actual?'missing':expected===actual?'matched':'review';
+ const known=addresses.length&&addressKeys(c);
+ const addressStatus=expected=>!expected.length?'':!known?'review':expected.every(a=>known.has(addressKey(a)))?'matched':
+  known.size||expected.some(unsupportedCustomerAddress)?'review':'missing';
+ return {
+  first_name_match:status(input.firstName,text(c.firstName)),last_name_match:status(input.lastName,text(c.lastName)),
+  email_match:status(input.email,text(c.defaultEmailAddress?.emailAddress).toLowerCase()),
+  phone_match:status(input.phone,text(c.defaultPhoneNumber?.phoneNumber)),addresses_match:addressStatus(addresses),
+  billing_address_match:billing?addressStatus([billing]):'',shipping_address_match:shipping?addressStatus([shipping]):''
+ };
+}
+export const auditFieldsMatch=checks=>Object.values(checks).every(value=>!value||value==='matched');
+export async function customerProfileMatches(p,id,query,created=false){
+ const c=await readCustomerProfile(id,query);
+ const {firstName,lastName,email,phone,tags}=p.input,tag=tags?.[0];
+ if(c?.id!==id||customerSourceConflict(c.tags,tag)||(created||!email)&&!customerSourceTags(c.tags).includes(tag))return false;
+ const known=p.addresses?.length?addressKeys(c):null;
+ return (!firstName||firstName===text(c.firstName))&&(!lastName||lastName===text(c.lastName))&&
+  (!email||email===text(c.defaultEmailAddress?.emailAddress).toLowerCase())&&(!phone||phone===text(c.defaultPhoneNumber?.phoneNumber))&&
+  (!p.addresses?.length||p.addresses.every(a=>known?.has(addressKey(a))));
 }
 export async function previewCustomerMerge(p,id,query){
  if(!id)return null;
- const {customer:c}=await query(CUSTOMER,{id});
+ const c=await readCustomerProfile(id,query);
  if(!c||c.defaultEmailAddress?.emailAddress?.toLowerCase()!==p.input.email)throw Error(translate('z6x'));
+ const sourceTag=customerSourceTags(p.input.tags)[0];
+ if(customerSourceConflict(c.tags,sourceTag))throw Error(translate('zz'));
  const patch={};
  for(const k of ['firstName','lastName'])if(!c[k]&&p.input[k])patch[k]=p.input[k];
  if(!c.defaultPhoneNumber?.phoneNumber&&p.input.phone)patch.phone=p.input.phone;
- const tags=(p.input.tags||[]).filter(t=>/^scwoo-[a-f0-9]{48}$/.test(t)&&!(c.tags||[]).includes(t));
- return {id,updatedAt:c.updatedAt,mail:p.input.email,patch,addresses:missingAddresses(p.addresses,c),defaultId:c.defaultAddress?.id,tags};
+ const tags=sourceTag&&!customerSourceTags(c.tags).includes(sourceTag)?[sourceTag]:[];
+ return {id,updatedAt:c.updatedAt,mail:p.input.email,phone:p.input.phone,patch,addresses:missingAddresses(p.addresses,c),defaultId:c.defaultAddress?.id,tags,sourceTag};
 }
 export async function customerMergeAction(p,query){
- if(!p||!Object.keys(p.patch).length&&!p.addresses?.length&&!p.tags?.length)return null;
- const {customer:c}=await query(CUSTOMER,{id:p.id});
+ if(!p)return null;
+ const c=await readCustomerProfile(p.id,query);
  if(!c||c.updatedAt!==p.updatedAt||c.defaultEmailAddress?.emailAddress?.toLowerCase()!==p.mail)throw Error(translate('z6h'));
+ if(customerSourceConflict(c.tags,p.sourceTag))throw Error(translate('zz'));
  for(const k of Object.keys(p.patch))if(k==='phone'?c.defaultPhoneNumber?.phoneNumber:c[k])throw Error(translate('z6z'));
  const addresses=missingAddresses(p.addresses,c);
+ if(!Object.keys(p.patch).length&&!addresses.length&&!p.tags?.length)return null;
  return async()=>{
   if(Object.keys(p.patch).length){
    const {customerUpdate:r}=await query('mutation MergeCustomerUpdate($input:CustomerInput!){customerUpdate(input:$input){customer{id firstName lastName defaultPhoneNumber{phoneNumber}} userErrors{field}}}',{input:{id:p.id,...p.patch}});
@@ -167,20 +289,31 @@ export async function customerMergeAction(p,query){
    if(r?.userErrors?.length||r?.node?.id!==p.id)throw Error(translate('z72'));
   }
   if(addresses.length||p.tags?.length){
-   const {customer:actual}=await query(CUSTOMER,{id:p.id});
-   if(!actual||p.defaultId&&actual.defaultAddress?.id!==p.defaultId||missingAddresses(addresses,actual).length||p.tags?.some(t=>!actual.tags?.includes(t)))throw Error(translate('z73'));
+   const actual=await readCustomerProfile(p.id,query);
+   if(!actual||customerSourceConflict(actual.tags,p.sourceTag)||p.defaultId&&actual.defaultAddress?.id!==p.defaultId||missingAddresses(addresses,actual).length||p.tags?.some(t=>!actual.tags?.includes(t)))throw Error(translate('z73'));
   }
   return {id:p.id};
  };
 }
 
 export function mappedGroups(p){
- return Object.keys(p.scalar).concat('prices','cost','stock','additions','images');
+ return Object.keys(p.scalar).concat('prices','cost','stock','additions','images',
+  p.patches.some(v=>typeof v.inventoryItem?.requiresShipping==='boolean')?['requiresShipping']:[],
+  p.patches.some(v=>v.inventoryPolicy)?['inventoryPolicy']:[]);
 }
 export function selectMappedGroups(p,accept){
- const q={...p,scalar:Object.fromEntries(Object.entries(p.scalar).filter(([k])=>accept(k)))};
- q.patches=p.patches.map(v=>Object.fromEntries(Object.entries(v).filter(([k])=>k==='id'||accept(k==='inventoryItem'?'cost':'prices')))).filter(v=>Object.keys(v).length>1);
+ const selected=(fields,test=accept)=>Object.fromEntries(Object.entries(fields??{}).filter(([k])=>test(k)));
+ const q={...p,scalar:selected(p.scalar),before:selected(p.before)};
+ q.patches=p.patches.flatMap(({id,inventoryItem,inventoryPolicy,...prices})=>{
+  const variant=accept('prices')?{id,...prices}:{id};
+  if(inventoryPolicy&&accept('inventoryPolicy'))variant.inventoryPolicy=inventoryPolicy;
+  const inventory=selected(inventoryItem);
+  if(Object.keys(inventory).length)variant.inventoryItem=inventory;
+  return Object.keys(variant).length>1?[variant]:[];
+ });
+ q.variantBefore=p.variantBefore.map(v=>selected(v,k=>
+  ['cost','requiresShipping','inventoryPolicy'].includes(k)?accept(k):k==='price'||k==='compareAtPrice'?accept('prices'):k!=='inventoryItemId'||accept('stock')));
  for(const k of ['quantities','additions','images'])q[k]=accept(k==='quantities'?'stock':k)?p[k]||[]:[];
- q.changeCount=Object.keys(q.scalar).length+q.patches.length+q.quantities.length+q.additions.length+q.images.length;
+ q.changeCount=Object.keys(q.scalar).length+q.patches.length+stockChanges(q.quantities).length+q.additions.length+q.images.length;
  return q;
 }

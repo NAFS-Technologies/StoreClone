@@ -1,7 +1,8 @@
 import {translate} from './i18n.js';
+import {readAppField,writeAppField} from './app-storage.js';
 import {connection} from './woo.js';
+import {utf8 as encode} from './values.js';
 
-const encode = value => new TextEncoder().encode(value);
 const base64 = bytes => btoa(String.fromCharCode(...bytes));
 const fromBase64 = value => Uint8Array.from(atob(value), char => char.charCodeAt(0));
 const passphraseOk = value => value.trim().length >= 16 && value.length <= 256;
@@ -92,16 +93,12 @@ export async function forgetWooBrowser(browser) {
 }
 
 export async function readWooConnection(query) {
-  const {currentAppInstallation:app} = await query('query WooSavedConnection{currentAppInstallation{id metafield(namespace:"storeclone",key:"woo_connection_v1"){value compareDigest}}}');
-  if (!/^gid:\/\/shopify\/AppInstallation\/\d+$/.test(app?.id) || app.metafield&&typeof app.metafield.compareDigest!=='string') throw Error(translate('zA6'));
+  const app=await readAppField(query,'woo_connection_v1','zA6');
   const met = app.metafield;
   return {ownerId:app.id, digest:met?.compareDigest??null, value:met?JSON.parse(met.value)?.encrypted??null:null};
 }
 
 export async function writeWooConnection(query, snapshot, encrypted) {
-  const fields = [{ownerId:snapshot.ownerId,namespace:'storeclone',key:'woo_connection_v1',type:'json',compareDigest:snapshot.digest,value:JSON.stringify({encrypted})}];
-  const {metafieldsSet:result} = await query('mutation WooSaveConnection($fields:[MetafieldsSetInput!]!){metafieldsSet(metafields:$fields){metafields{compareDigest} userErrors{code}}}', {fields});
-  const digest = result?.metafields?.[0]?.compareDigest;
-  if (result?.userErrors?.length || typeof digest!=='string') throw Error(translate('zA6'));
+  const digest=await writeAppField(query,'woo_connection_v1',snapshot.ownerId,snapshot.digest,JSON.stringify({encrypted}),'zA6');
   return {...snapshot,digest,value:encrypted};
 }

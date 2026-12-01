@@ -2,6 +2,7 @@ import {translate} from './i18n.js';
 import {normalizedCatalogTitle} from './catalog.js';
 import {bulkCatalog} from './bulk-read.js';
 import {sharedImages} from './media.js';
+import {auditProduct,readCollection} from './catalog-audit.js';
 const DESTINATION = `query Destination {
   shop { name myshopifyDomain primaryDomain { url } currencyCode }
 }`;
@@ -79,6 +80,20 @@ async function destinationHandles(query, operation, key, collectTitles) {
   return {handles,vendors:[...vendors],types:[...types],identities,titles};
 }
 
+export async function readOrderCatalog(query) {
+  const {handles,identities}=await destinationHandles(query,PRODUCTS,'products');
+  return {products:handles,productMappings:identities};
+}
+
+export async function readDiscountCatalog(query) {
+  const [{shop}, products, collections]=await Promise.all([
+    query(DESTINATION),
+    readOrderCatalog(query),
+    destinationHandles(query,COLLECTIONS,'collections'),
+  ]);
+  return {domain:shop.myshopifyDomain,productMappings:products.productMappings,collectionMappings:collections.identities};
+}
+
 const variantIdentifier = value => typeof value==='string'?value.trim():'';
 async function readVariantIdentifiers(query,stop) {
   const skus=new Set(),barcodes=new Set(),ids=new Set(),cursors=new Set();
@@ -147,23 +162,62 @@ function checked(payload, key) {
   return payload[key];
 }
 
-export async function mergeCollectionMembers(row,origin,ids,query){
- const read=async()=>{let after=null,all=[],stamp;
-  do{const {collection:c}=await query('query MappedCollectionMembers($id:ID!,$after:String){collection(id:$id){id updatedAt metafield(namespace:"$app",key:"storeclone_source_identity"){value} products(first:250,after:$after){nodes{id} pageInfo{hasNextPage endCursor}}}}',{id:row.existingId,after});
-   if(c?.metafield?.value!==JSON.stringify([origin,row.sourceId])||stamp&&stamp!==c.updatedAt)throw Error(translate('y2c'));
-   stamp=c.updatedAt;all.push(...c.products.nodes.map(p=>p.id));const next=c.products.pageInfo.hasNextPage?c.products.pageInfo.endCursor:null;if(c.products.pageInfo.hasNextPage&&(!next||next===after)||all.length>10000)throw Error(translate('yy25'));after=next;
-  }while(after);return {all,stamp};
- };
+export async function readMappedCollectionMembers(row,origin,query){
+ const identity=JSON.stringify([origin,row.sourceId]);
+ const {actual,members}=await readCollection(row.existingId,query,10000,(c,previous)=>{
+  if(!c.updatedAt||previous&&previous.metafield?.value!==c.metafield?.value||
+     c.metafield?.value!==identity&&!(c.metafield===null&&row.legacyTitle)||
+     row.legacyTitle&&(c.handle!==row.handle||normalizedCatalogTitle(c.title)!==row.legacyTitle))throw Error(translate('y2c'));
+ });
+ return {members,linked:actual.metafield?.value===identity};
+}
+
+export async function linkSourceIdentity(query,ownerId,value){
+ const {metafieldsSet:r}=await query('mutation StoreCloneLinkSource($fields:[MetafieldsSetInput!]!){metafieldsSet(metafields:$fields){metafields{value} userErrors{field}}}',{
+  fields:[{ownerId,namespace:'$app',key:'storeclone_source_identity',type:'json',compareDigest:null,value}]
+ });
+ return r?.userErrors?.length===0&&r.metafields?.length===1&&r.metafields[0].value===value;
+}
+
+function collectionSources(ids,title,numbered=false){
+ const sources=[];
+ for(let i=0;i<ids.length;i+=250)sources.push({source:{
+  title:numbered&&ids.length>250?title+' '+(i/250+1):title,
+  targetType:'PRODUCTS',inclusion:{matchType:'ANY',selections:ids.slice(i,i+250).map(productId=>({productId}))}
+ }});
+ return sources;
+}
+
+export async function collectionMembershipAction(row,origin,ids,query,approvedMissing){
  if(ids.some(id=>!id))throw Error(translate('yy26'));
- const before=await read(),existing=new Set(before.all),add=[...new Set(ids)].filter(id=>!existing.has(id));
- if(!add.length)return {id:row.existingId,handle:row.handle,unchanged:true};
+ const {members:before,linked}=await readMappedCollectionMembers(row,origin,query),wanted=new Set(ids);
+ const add=[...wanted].filter(id=>!before.has(id));
+ if(!linked&&(!before.size||[...before].some(id=>!wanted.has(id))))throw Error(translate('y2c'));
+ if(linked&&!add.length)return null;
+ if(approvedMissing&&add.some(id=>!approvedMissing.includes(id))){
+  const reason=translate('z6h');throw Object.assign(Error(reason),{reviewReason:reason});
+ }
  if(add.length>2500)throw Error(translate('y2d'));
- const sourcesToCreate=[];for(let i=0;i<add.length;i+=250)sourcesToCreate.push({source:{title:'StoreClone additions',targetType:'PRODUCTS',inclusion:{matchType:'ANY',selections:add.slice(i,i+250).map(productId=>({productId}))}}});
- const {collectionUpdate:r}=await query('mutation MergeCollectionMembers($collection:CollectionUpdateInput!){collectionUpdate(collection:$collection){collection{id} job{id done} userErrors{field}}}',{collection:{id:row.existingId,sourcesToCreate}});
- if(r?.userErrors?.length||r?.collection?.id!==row.existingId)throw Error(translate('y2e'));
- if(r.job&&!r.job.done){let done=false;for(let i=0;i<20;i++){const {job}=await query('query MergeCollectionJob($id:ID!){job(id:$id){done}}',{id:r.job.id});if(job?.done){done=true;break;}await new Promise(r=>setTimeout(r,500))}if(!done)throw Error(translate('y2f'));}
- const after=await read(),members=new Set(after.all);if([...before.all,...add].some(id=>!members.has(id)))throw Error(translate('yy27'));
- return {id:row.existingId,handle:row.handle};
+ const sourcesToCreate=collectionSources(add,'StoreClone additions');
+ return async()=>{
+  if(!linked){
+   if(!await linkSourceIdentity(query,row.existingId,JSON.stringify([origin,row.sourceId])))throw Error(translate('y2c'));
+   const fresh=await readMappedCollectionMembers(row,origin,query);
+   if(!fresh.linked||fresh.members.size!==before.size||[...before].some(id=>!fresh.members.has(id)))throw Error(translate('y2c'));
+  }
+  if(add.length){
+   const {collectionUpdate:r}=await query('mutation MergeCollectionMembers($collection:CollectionUpdateInput!){collectionUpdate(collection:$collection){collection{id} job{id done} userErrors{field}}}',{collection:{id:row.existingId,sourcesToCreate}});
+   if(r?.userErrors?.length||r?.collection?.id!==row.existingId)throw Error(translate('y2e'));
+   if(r.job&&!r.job.done){let done=false;for(let i=0;i<20;i++){const {job}=await query('query MergeCollectionJob($id:ID!){job(id:$id){done}}',{id:r.job.id});if(job?.done){done=true;break;}await new Promise(r=>setTimeout(r,500))}if(!done)throw Error(translate('y2f'));}
+   const after=await readMappedCollectionMembers(row,origin,query);if(!after.linked||[...before,...add].some(id=>!after.members.has(id)))throw Error(translate('yy27'));
+  }
+  return {id:row.existingId,handle:row.handle};
+ };
+}
+
+export async function mergeCollectionMembers(row,origin,ids,query){
+ const add=await collectionMembershipAction(row,origin,ids,query);
+ return add?add():{id:row.existingId,handle:row.handle,unchanged:true};
 }
 
 export async function importCatalog(plan, progress, query = adminQuery, {stop=()=>false,prior=[],checkpoint=()=>{},claim=()=>{},persistent=false,deduplicate=false,adaptive=false,latestTarget}={}) {
@@ -171,7 +225,8 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
   if (shop.myshopifyDomain !== plan.target.domain || shop.currencyCode !== plan.target.currency) {
     throw new Error(translate('y2g'));
   }
-  const productIds = new Map(),destinationHandles=new Map([...plan.products,...(plan.dependencies||[])].map(r=>[r.handle,r.destinationHandle||r.handle]));
+  const woo=plan.platform==='woocommerce';
+  const productIds=new Map(),productRows=new Map([...plan.products,...(plan.dependencies||[])].map(r=>[r.handle,r]));
   for(const d of plan.dependencies||[])if(d.existingId)productIds.set(d.handle,d.existingId);
   const results = [...prior];
   const priorByKey=new Map(prior.map(r=>[r.kind+':'+r.handle,r]));
@@ -181,13 +236,29 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
   for(const r of prior)if(r.kind==='product'&&r.id&&['created','verified','skipped'].includes(r.status)&&!plan.products.find(p=>p.handle===r.handle)?.issue)productIds.set(r.handle,r.id);
   const total = plan.products.length + plan.collections.length;
   const reuse=deduplicate?sharedImages(plan,query):async input=>input;
-  const marker=row=>persistent?[{namespace:'$app',key:'storeclone_source_identity',type:'json',value:JSON.stringify([plan.origin,row.sourceId??row.handle])}]:[];
+  const identity=row=>JSON.stringify([plan.origin,row.sourceId??row.handle]);
+  const marker=row=>[{namespace:'$app',key:'storeclone_source_identity',type:'json',value:identity(row)}];
+
+  async function checkMembers(handles,ids){
+    if(ids.some(id=>!id))return translate('y2k');
+    if(!persistent&&!woo)return;
+    for(let i=0;i<ids.length;i+=100){
+      const chunk=ids.slice(i,i+100);
+      const {nodes}=await query('query StoreCloneCollectionMembers($ids:[ID!]!){nodes(ids:$ids){... on Product{id handle metafield(namespace:"$app",key:"storeclone_source_identity"){value}}}}',{ids:chunk});
+      const records=new Map(nodes.filter(Boolean).map(p=>[p.id,p]));
+      for(const [j,id] of chunk.entries()){
+        const handle=handles[i+j],row=productRows.get(handle),current=records.get(id);
+        if(current?.handle!==(row?.destinationHandle||handle))return translate('y2j');
+        if(woo&&(!row?.sourceId||current.metafield?.value!==identity(row)))return translate('z4e');
+      }
+    }
+  }
 
   async function run(rows, kind, create) {
     const lookup = kind === 'product' ? PRODUCT : COLLECTION;
     const key = `${kind}ByIdentifier`;
     const pending=rows.filter(row=>!priorByKey.has(kind+':'+row.handle));
-    const conflicts=plan.platform==='woocommerce'?wooSourceConflicts(rows,kind):null;
+    const conflicts=woo?wooSourceConflicts(rows,kind):null;
     let width=4;
     for (let offset = 0; offset < pending.length;) {
       if(stop())return false;
@@ -202,16 +273,27 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
           const {[key]: existing} = await query(lookup, {handle: row.destinationHandle||row.handle});
           if (row.existingId && existing?.id === row.existingId) {
             if(kind==='product')productIds.set(row.handle, existing.id);
-            if(kind==='collection'&&row.mergeMembers){attempted=true;const merged=await mergeCollectionMembers(row,plan.origin,row.handles.map(h=>productIds.get(h)),query);return {...item,id:merged.id,status:merged.unchanged?'skipped':'verified'};}
+            if(kind==='collection'&&row.mergeMembers){
+              const members=row.handles.map(h=>productIds.get(h)),issue=await checkMembers(row.handles,members);
+              if(issue)return {...item,status:'review',detail:issue,noWrite:true};
+              attempted=true;
+              const merged=await mergeCollectionMembers(row,plan.origin,members,query);
+              return {...item,id:merged.id,status:merged.unchanged?'skipped':'verified'};
+            }
             return {...item, status: 'skipped', id:existing.id, detail:translate('q2c')};
           }
           if (existing || row.existingId) return {...item,status:'review',detail:translate('y2h')};
           const mappings=kind==='product'?current?.productMappings:current?.collectionMappings;
-          if(mappings?.has(JSON.stringify([plan.origin,row.sourceId??row.handle])))return {...item,status:'review',detail:translate('y2h')};
+          if(mappings?.has(identity(row)))return {...item,status:'review',detail:translate('y2h')};
           if(wooDuplicateMatch(current?.wooDuplicates,kind,row))return {...item,status:'review',detail:translate('woo_duplicate')};
+          const members=kind==='collection'?row.handles.map(h=>productIds.get(h)):[];
+          if(kind==='collection'){
+            const issue=await checkMembers(row.handles,members);
+            if(issue)return {...item,status:'review',detail:issue,noWrite:true};
+          }
           attempted=true;
-          const created = await create(row);
-          if (created.handle !== row.handle) throw new Error(`Shopify created handle ${created.handle}. Inspect the catalog before retrying.`);
+          const created = await create(row,members);
+          if (created.handle !== row.handle) throw new Error(translate('z1'));
           return {...item, status: 'created', id: created.id,...(created.updatedAt?{updatedAt:created.updatedAt}:{})};
         } catch (error) {
           return {...item, status: !attempted&&persistent?'retryable':'review', detail: attempted&&persistent?translate('z1'):error.message};
@@ -227,32 +309,19 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
 
   const productsFinished=await run(plan.products, 'product', async row => {
     const input=await reuse(row.input);
-    const {productSet} = await query(CREATE_PRODUCT, {input: {...input,...(persistent?{metafields:[...(input.metafields||[]),...marker(row)]}:{})}});
+    const {productSet} = await query(CREATE_PRODUCT, {input: {...input,...(persistent||woo?{metafields:[...(input.metafields||[]),...marker(row)]}:{})}});
     const product = checked(productSet, 'product');
+    if(input.variants?.some(v=>v.file?.id)){
+      const {issues}=await auditProduct({input:{variants:input.variants}},product.id,query);
+      if(issues.length)throw Error(translate('z4f'));
+    }
     if (product.handle === row.handle) productIds.set(row.handle, product.id);
     return product;
   });
   if(!productsFinished||stop())return results;
-  await run(plan.collections, 'collection', async row => {
-    const sources = [];
-    const members = row.handles.map(handle => productIds.get(handle));
-    if(persistent){
-      // Re-read member identities in chunks before creating a collection, not one request per product.
-      for(let i=0;i<members.length;i+=100){const ids=members.slice(i,i+100).filter(Boolean);if(!ids.length)continue;
-        const {nodes}=await query('query StoreCloneCollectionMembers($ids:[ID!]!){nodes(ids:$ids){... on Product{id handle}}}',{ids});
-        const current=new Map(nodes.filter(Boolean).map(p=>[p.id,p.handle]));
-        for(let j=i;j<Math.min(i+100,members.length);j++)if(members[j]&&current.get(members[j])!==(destinationHandles.get(row.handles[j])||row.handles[j]))throw Error(translate('y2j'));
-      }
-    }
-    if (members.some(id => !id)) throw new Error(translate('y2k'));
-    for (let offset = 0; offset < members.length; offset += 250) {
-      sources.push({source: {
-        title: members.length > 250 ? `Imported products ${offset / 250 + 1}` : 'Imported products',
-        targetType: 'PRODUCTS',
-        inclusion: {matchType: 'ANY', selections: members.slice(offset, offset + 250).map(productId => ({productId}))},
-      }});
-    }
-    const {collectionCreate} = await query(CREATE_COLLECTION, {collection: {...row.input, ...(persistent?{metafields:marker(row)}:{}), ...(sources.length ? {sources} : {})}});
+  await run(plan.collections, 'collection', async (row,members) => {
+    const sources=collectionSources(members,'Imported products',true);
+    const {collectionCreate} = await query(CREATE_COLLECTION, {collection: {...row.input, ...(persistent||woo?{metafields:marker(row)}:{}), ...(sources.length ? {sources} : {})}});
     return checked(collectionCreate, 'collection');
   });
   return results;

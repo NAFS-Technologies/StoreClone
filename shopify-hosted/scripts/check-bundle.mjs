@@ -1,24 +1,38 @@
 import {build} from 'esbuild';
+import {transform} from '@swc/core';
+import {minify} from 'terser';
+import {tokenizer} from 'acorn';
+import {parse,stripIgnoredCharacters} from 'graphql';
 import {brotliCompressSync,constants} from 'node:zlib';
 import {mkdir,readFile,readdir,writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 const base=new URL('../',import.meta.url);
 const locale=await readFile(new URL('extensions/app-home/locales/en.default.json',base));
-const messages=JSON.parse(locale.toString('utf8'));
-const localeBytes=Math.max(locale.length,Buffer.byteLength(JSON.stringify(JSON.stringify(messages))));
-assert.ok(localeBytes<=30*1024,'English locale exceeds Shopify’s 30 KB budget ('+localeBytes+' bytes)');
-const sourceRoot=new URL('extensions/app-home/src/',base);
-const keys=new Set();
-for(const name of (await readdir(sourceRoot)).filter(f=>/\.(?:js|jsx)$/.test(f))){
- const source=await readFile(new URL(name,sourceRoot),'utf8');
- for(const [,key] of source.matchAll(/\btranslate\(['"]([\w.]+)['"]/g)){
-  assert.ok(typeof messages[key]==='string'&&messages[key].trim(),'Missing native locale message: '+key);keys.add(key);
+const extensions=[
+ {handle:'app-home',title:'Hosted App Home',entry:'AppHome.jsx',target:'admin.app.home.render',minimumKeys:101},
+ {handle:'customer-audit',title:'Customer audit action',entry:'CustomerAudit.jsx',target:'admin.customer-index.action.render',minimumKeys:0,auditOnly:true},
+ {handle:'catalog-audit',title:'Catalog audit action',entry:'CatalogAudit.jsx',target:'admin.product-index.action.render',minimumKeys:0,auditOnly:true},
+ {handle:'order-audit',title:'Order audit action',entry:'OrderAudit.jsx',target:'admin.order-index.action.render',minimumKeys:0,auditOnly:true},
+ {handle:'discount-audit',title:'Discount audit action',entry:'DiscountAudit.jsx',target:'admin.discount-index.action.render',minimumKeys:0,auditOnly:true}
+];
+const emit=process.argv.includes('--emit');
+
+async function checkLocale(sourceRoot,title,minimumKeys){
+ const messages=JSON.parse(locale.toString('utf8'));
+ const localeBytes=Math.max(locale.length,Buffer.byteLength(JSON.stringify(JSON.stringify(messages))));
+ assert.ok(localeBytes<=30*1024,title+' English locale exceeds Shopify’s 30 KB budget ('+localeBytes+' bytes)');
+ const keys=new Set();
+ for(const name of (await readdir(sourceRoot)).filter(f=>/\.(?:js|jsx)$/.test(f))){
+  const source=await readFile(new URL(name,sourceRoot),'utf8');
+  for(const [,key] of source.matchAll(/\btranslate\(['"]([\w.]+)['"]/g)){
+   assert.ok(typeof messages[key]==='string'&&messages[key].trim(),title+' is missing native locale message: '+key);
+   keys.add(key);
+  }
  }
+ assert.ok(keys.size>=minimumKeys,'Expected native locale messages to be loaded separately from the bundle');
+ return {localeBytes,keys};
 }
-assert.ok(keys.size>100,'Expected native locale messages to be loaded separately from the bundle');
-const config=await readFile(new URL('extensions/app-home/shopify.extension.toml',base),'utf8');
-assert.match(config,/target\s*=\s*"admin\.app\.home\.render"/);
 for(const name of ['shopify.app.toml','shopify.app.gear-and-go.toml']){
  const app=await readFile(new URL(name,base),'utf8');
  assert.match(app,/embedded_app_direct_api_access\s*=\s*true/);
@@ -29,21 +43,127 @@ for(const name of ['shopify.app.toml','shopify.app.gear-and-go.toml']){
  assert.match(app,/\[collection\.metafields\.app\.storeclone_source_identity\]/);
  assert.equal((app.match(/access\.admin\s*=\s*"merchant_read"/g)||[]).length,2);
 }
-const dist=new URL('extensions/app-home/dist/',base);
-const outfile=fileURLToPath(new URL('app-home.js',dist));
-// Register the same Remote DOM target as Shopify CLI. Building for the Admin
-// runtime avoids transpiling modern syntax into helpers that exceed the limit.
-const result=await build({
- stdin:{contents:'import init from "./AppHome.jsx";shopify.extend("admin.app.home.render",(...args)=>init(...args));',resolveDir:fileURLToPath(sourceRoot),sourcefile:'app-home-entry.js'},
- outfile,bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',jsxImportSource:'preact',target:'es2022',minify:true,metafile:true,sourcemap:'linked',logLevel:'warning'
-});
-// Match Shopify CLI's bundle compression and quality.
-const js=result.outputFiles.find(file=>file.path===outfile).contents,compressed=brotliCompressSync(js,{params:{[constants.BROTLI_PARAM_QUALITY]:11}}).length;
-console.log('Hosted App Home bundle: '+js.length+' bytes minified, '+compressed+' bytes Brotli (64 KiB Shopify limit).');
-console.log(keys.size+' native locale messages validated ('+localeBytes+' bytes); '+(64*1024-compressed)+' bytes of bundle headroom.');
-assert.ok(compressed<=64*1024,'Hosted bundle exceeds Shopify compressed limit');
-if(process.argv.includes('--emit')){
- await mkdir(dist,{recursive:true});
- await Promise.all([...result.outputFiles.map(file=>writeFile(file.path,file.contents)),writeFile(new URL('app-home.metafile.json',dist),JSON.stringify(result.metafile))]);
+// Reuse a smaller identifier alphabet so Brotli can encode more repeated names.
+const identifierAlphabet='aeriotnslcudpmhgbfy';
+function bundleIdentifier(index){
+ let name='';
+ do{
+  name+=identifierAlphabet[index%identifierAlphabet.length];
+  index=Math.floor(index/identifierAlphabet.length)-1;
+ }while(index>=0);
+ return name;
 }
-console.log('PASS: hosted bundle compilation and compressed size check.');
+// These names stay inside the extension. Shopify payloads, checkpoints and CSV headers keep their names.
+const privateProperties=[
+ 'expectedReceived expectedRefund expectedTax expectedDiscount sourceCustomerId sourceVariationId originalSubtotal reviewReason',
+ 'expectedTotal orderParent orderVariants couponCodes sourceProductId productMappings collectionMappings legacyTitle previousLastId',
+ 'mappedProducts sourceTag expectedInput variantBefore wooDuplicates bulkOptions',
+ 'activePlan activeId headerWarning beginNew inspectDestination setPercentage saveSelection resetCollectionMode saveNamedPreset',
+ 'selectRows selectionLocked restoring wooConnect runImport choosePlatform loadPreset deletePreset setCurrency setPermission',
+ 'setDemo setFields setFx setMarkup setStock setSuggestions newBatch onlyCollections locationError scanProgress setVendor',
+ 'setSource setType excludedCollections wooSession setWooSession setSession onSettled catalogPending renderRow numeric',
+ 'targeted historyOnly onConnect onExport onPage onProgress',
+ 'existingId destinationHandle needsReview emptySource mergeMembers missingSourceProducts sourceCurrency',
+ 'crossCheck sourceConnection sourceFingerprint firstSourceFingerprint lastSourceId resumeKey payload sourceChecks issue',
+ 'changeCount variantIds patches scalar defaultId identityOnly extraMembers multipleAddresses',
+ 'warnings inlineFiles pageProcessed pageTotal linkExisting maxBytes'
+].join(' ').split(' ');
+// Each request sends one operation without an operationName. Keep original
+// names in the debug map while using anonymous operations in the bundle.
+function compactGraphql(source){
+ const names={},parts=[];
+ let cursor=0;
+ const tokens=[...tokenizer(source,{ecmaVersion:'latest'})];
+ for(let i=0;i<tokens.length;i++){
+  const token=tokens[i];
+  const template=token.type.label==='template'&&tokens[i-2]?.type.label==='='&&
+   tokens[i-1]?.type.label==='`'&&tokens[i+1]?.type.label==='`';
+  if((token.type.label!=='string'&&!template)||!/^(query|mutation)\s+[A-Za-z_]/.test(token.value))continue;
+  let document;
+  try{document=parse(token.value,{noLocation:true})}catch{continue}
+  const operations=document.definitions.filter(definition=>definition.kind==='OperationDefinition');
+  const name=operations[0]?.name;
+  if(operations.length!==1||!name)continue;
+  const original=stripIgnoredCharacters(token.value);
+  const unnamed=original.replace(/^(query|mutation) [A-Za-z_]\w*/,'$1').replace(/^query(?=\{)/,'');
+  const compact=Object.hasOwn(names,unnamed)&&names[unnamed]!==name.value?original:unnamed;
+  const start=template?tokens[i-1].start:token.start,end=template?tokens[i+1].end:token.end;
+  const literal=JSON.stringify(compact),lines=source.slice(start,end).split(/\r\n|[\r\n\u2028\u2029]/);
+  if(lines.length===1&&literal.length>lines[0].length)continue;
+  names[compact]=name.value;
+  if(compact===unnamed)operations[0].name=undefined;
+  assert.deepEqual(parse(compact,{noLocation:true}),document);
+  // Preserve the following token's line and column for the next compiler pass.
+  const padding=lines.length===1?literal.padEnd(lines[0].length):
+   literal.slice(0,-1)+('\\'+'\n').repeat(lines.length-1)+'"'.padEnd(lines.at(-1).length);
+  parts.push(source.slice(cursor,start),padding);
+  cursor=end;
+ }
+ parts.push(source.slice(cursor));
+ return {code:parts.join(''),names};
+}
+const compress={passes:2,reduce_funcs:false};
+const experimentalRepairs=new Set(['RecordImportedPayment','ImportHistoricalFulfillment','ImportOfflineRefund']);
+
+async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly}){
+ const root=new URL('extensions/'+handle+'/',base);
+ const sourceRoot=new URL('src/',root);
+ const {localeBytes,keys}=await checkLocale(sourceRoot,title,minimumKeys);
+ const config=await readFile(new URL('shopify.extension.toml',root),'utf8');
+ assert.equal(config.match(/^\s*handle\s*=\s*"([^"]+)"/m)?.[1],handle,title+' has an unexpected extension handle');
+ assert.equal(config.match(/^\s*target\s*=\s*"([^"]+)"/m)?.[1],target,title+' has an unexpected extension target');
+ assert.equal(config.match(/^\s*module\s*=\s*"([^"]+)"/m)?.[1],'./src/'+entry,title+' has an unexpected entry module');
+ const dist=new URL('dist/',root),filename=handle+'.js';
+ const outfile=fileURLToPath(new URL(filename,dist));
+ // Register the same Remote DOM target and preserve the Admin runtime syntax.
+ const result=await build({
+  stdin:{contents:'import init from "./'+entry+'";shopify.extend("'+target+'",(...args)=>init(...args));',resolveDir:fileURLToPath(sourceRoot),sourcefile:handle+'-entry.js'},
+  define:{STORECLONE_PRODUCTION:'true',STORECLONE_AUDIT_ONLY:String(!!auditOnly)},
+  outfile,bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',jsxImportSource:'preact',target:'es2022',minify:true,metafile:true,sourcemap:'external',logLevel:'warning'
+ });
+ // Chain the source maps through both optimizer passes.
+ const documents=compactGraphql(result.outputFiles.find(file=>file.path===outfile).text);
+ const optimized=await transform(documents.code,{
+  filename:outfile,swcrc:false,configFile:false,isModule:false,minify:true,sourceMaps:true,
+  inputSourceMap:result.outputFiles.find(file=>file.path===outfile+'.map').text,
+  jsc:{target:'es2022',minify:{compress,mangle:false}}
+ });
+ const {code,map}=await minify({[filename]:optimized.code},{
+  ecma:2022,toplevel:true,compress,format:{quote_style:2},
+  mangle:{
+   nth_identifier:{get:bundleIdentifier},
+   properties:{regex:new RegExp('^(?:'+privateProperties.join('|')+')$')}
+  },
+  sourceMap:{content:optimized.map,filename}
+ });
+ for(const token of tokenizer(code,{ecmaVersion:'latest'})){
+  if(token.type.label!=='string'&&token.type.label!=='template')continue;
+  const name=documents.names[token.value]??/^mutation\s+(\w+)/.exec(token.value)?.[1];
+  assert.ok(!experimentalRepairs.has(name),'Experimental order repair in '+title+' bundle: '+name);
+  if(auditOnly)assert.ok(!/^mutation(?:\s|[{(])/.test(token.value),'Mutation in '+title+' bundle: '+name);
+ }
+ // Match Shopify CLI's bundle compression and quality.
+ const js=Buffer.from(code),compressed=brotliCompressSync(js,{params:{[constants.BROTLI_PARAM_QUALITY]:11}}).length;
+ console.log(title+' bundle: '+js.length+' bytes minified, '+compressed+' bytes Brotli (64 KiB Shopify limit).');
+ console.log(keys.size+' native locale messages validated ('+localeBytes+' bytes); '+(64*1024-compressed)+' bytes of bundle headroom.');
+ return {dist,outfile,js,debugMap:{...JSON.parse(map),x_storeclone_operations:documents.names},metafile:result.metafile,
+  handle,title,compressed,localeDir:auditOnly?new URL('locales/',root):null};
+}
+
+const bundles=[];
+for(const extension of extensions)bundles.push(await compileExtension(extension));
+// Validate every extension before replacing any release output.
+for(const {title,compressed} of bundles)assert.ok(compressed<=64*1024,title+' bundle exceeds Shopify compressed limit');
+if(emit)for(const {dist,outfile,js,debugMap,metafile,handle,localeDir} of bundles){
+ await mkdir(dist,{recursive:true});
+ if(localeDir){
+  await mkdir(localeDir,{recursive:true});
+  await writeFile(new URL('en.default.json',localeDir),locale);
+ }
+ await Promise.all([
+  writeFile(outfile,js),
+  writeFile(outfile+'.map',JSON.stringify(debugMap)),
+  writeFile(new URL(handle+'.metafile.json',dist),JSON.stringify(metafile))
+ ]);
+}
+console.log('PASS: hosted extension compilation and compressed size checks.');

@@ -23,7 +23,7 @@ test('saved WooCommerce credentials authenticate the ciphertext and Shopify inst
 test('Shopify stores only encrypted connection data with a compare-and-set digest',async()=>{
  let metafield=null;
  const query=async(q,variables)=>{
-  if(q.startsWith('query WooSavedConnection'))return {currentAppInstallation:{id:ownerId,metafield}};
+  if((q.startsWith('query ReadAppField')&&variables.key==='woo_connection_v1'))return {currentAppInstallation:{id:ownerId,metafield}};
   const [field]=variables.fields;
   assert.equal(field.ownerId,ownerId);assert.equal(field.key,'woo_connection_v1');
   for(const value of [...Object.values(conn),passphrase])assert.ok(!field.value.includes(value));

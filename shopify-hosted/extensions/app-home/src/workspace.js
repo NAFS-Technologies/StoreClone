@@ -1,3 +1,4 @@
+import {utf8} from './values.js';
 // Local extension storage contains summary-only migration history, never source credentials,
 // customer data, raw orders, or source response bodies.
 export const historyKey=shop=>'storeclone:history:v1:'+shop;
@@ -97,6 +98,6 @@ export function pageRows(rows,page,size=25){
 export function csvDownloadUrl(csv){
   // Source truncation can split a surrogate pair. Replace invalid UTF-16 before
   // URI encoding so one damaged character cannot crash the whole export page.
-  const text=new TextDecoder().decode(new TextEncoder().encode(String(csv)));
+  const text=new TextDecoder().decode(utf8(String(csv)));
   return 'data:text/csv;charset=utf-8,'+encodeURIComponent('\uFEFF'+text);
 }

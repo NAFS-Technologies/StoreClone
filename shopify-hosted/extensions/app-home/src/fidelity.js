@@ -1,15 +1,14 @@
 import {translate} from './i18n.js';
+import {list,boundedText as text,fingerprint} from './values.js';
 import {descriptionHtml,publicHttps} from './catalog.js';
 import {cents,refundExport,shipmentHistory} from './history-normalize.js';
-const list=x=>Array.isArray(x)?x:[];
-const text=(x,n=255)=>typeof x==='string'?x.trim().slice(0,n):'';
-const plain=(x,n)=>descriptionHtml(String(x??'')).replace(/<[^>]*>/g,' ').trim().slice(0,n);
+export const plainDescription=(value,limit)=>descriptionHtml(String(value??'')).replace(/<[^>]*>/g,' ').trim().slice(0,limit);
 const decimal=x=>typeof x==='string'&&/^\d+(?:\.\d{1,4})?$/.test(x)&&Number.isFinite(Number(x))&&Number(x)<=1e9;
 export const metadata=x=>new Map(list(x?.meta_data).filter(m=>typeof m?.key==='string'&&['string','number'].includes(typeof m.value)).map(m=>[m.key,String(m.value)]));
 export function sourceSeo(x){
  const m=metadata(x);
- const title=plain(m.get('_yoast_wpseo_title')||m.get('rank_math_title')||x.yoast_head_json?.title,70);
- const description=plain(m.get('_yoast_wpseo_metadesc')||m.get('rank_math_description')||x.yoast_head_json?.description,320);
+ const title=plainDescription(m.get('_yoast_wpseo_title')||m.get('rank_math_title')||x.yoast_head_json?.title,70);
+ const description=plainDescription(m.get('_yoast_wpseo_metadesc')||m.get('rank_math_description')||x.yoast_head_json?.description,320);
  const seo={...(title&&!title.includes('%%')&&!title.includes('%title%')?{title}:{}),...(description&&!description.includes('%%')&&!description.includes('%description%')?{description}:{})};
  return Object.keys(seo).length?seo:undefined;
 }
@@ -48,10 +47,11 @@ export function orderArchive(o,reason){
  const total=cents(o.total),tax=cents(o.total_tax),shipping=cents(o.shipping_total),discount=cents(o.discount_total);
  if(!/^[A-Z]{3}$/.test(o.currency))throw Error(translate('yy31'));
  const refund=list(o.refunds).length?refundExport(o).refund_total:'0.00';
- const lines=list(o.line_items).map(l=>({product_id:l.product_id,variation_id:l.variation_id,sku:text(l.sku),quantity:l.quantity,total:l.total,tax:l.total_tax}));
+ const lines=list(o.line_items).map(l=>({product_id:l.product_id,variation_id:l.variation_id,sku:text(l.sku),quantity:l.quantity,subtotal:l.subtotal,total:l.total,tax:l.total_tax}));
  const details=JSON.stringify(lines);if(details.length>100000)throw Error(translate('y2y'));
  return {source_order_id:o.id,order_number:String(o.number||o.id),source_status:text(o.status),currency:o.currency,created_utc:text(o.date_created_gmt),modified_utc:text(o.date_modified_gmt),paid_utc:text(o.date_paid_gmt),completed_utc:text(o.date_completed_gmt),order_total:(total/100).toFixed(2),tax_total:(tax/100).toFixed(2),shipping_total:(shipping/100).toFixed(2),discount_total:(discount/100).toFixed(2),refund_total:refund,payment_method:text(o.payment_method),line_items:details,shipment_history:JSON.stringify(shipmentHistory(o)),reconciliation_reason:reason};
 }
+export const fullOrderAudit=(entity,config)=>entity==='orders_audit'&&config?.cutover===true;
 export function cutoverWindow(after,before){
  if(!after&&!before)return {};
  if(typeof after!=='string'||typeof before!=='string'||!after.endsWith('Z')||!before.endsWith('Z'))throw Error(translate('y2z'));
@@ -91,9 +91,21 @@ export function categoryMenu(categories,collectionMappings,origin){
  for(const c of categories)if(!visited.has(c.id)&&!issues.includes(c.id))issues.push(c.id);
  return {items,issues};
 }
+const mediaExtensions={
+ 'image/jpeg':['jpeg','jpg'],'image/png':['png'],'image/webp':['webp'],'image/gif':['gif'],
+ 'video/mp4':['mp4'],'video/quicktime':['mov'],'video/webm':['webm']
+};
 export function publicMedia(r,origin){
- if(r.media_type!=='image'||!['image/jpeg','image/png','image/webp','image/gif'].includes(r.mime_type))throw Error(translate('y32'));
+ const video=r.media_type==='file'&&String(r.mime_type).startsWith('video/');
+ const extensions=Object.hasOwn(mediaExtensions,r.mime_type)&&mediaExtensions[r.mime_type];
+ if(!extensions||!video&&!(r.media_type==='image'&&r.mime_type.startsWith('image/')))throw Error(translate('y32'));
  const url=publicHttps(r.source_url);
- if(url.origin!==new URL(origin).origin||url.search||url.hash||!/\.(?:jpe?g|png|webp|gif)$/i.test(url.pathname))throw Error(translate('y33'));
- return {originalSource:url.href,alt:text(r.alt_text,255),contentType:'IMAGE'};
+ const extension=url.pathname.match(/\.([a-z0-9]+)$/i)?.[1].toLowerCase();
+ if(url.origin!==new URL(origin).origin||url.search||url.hash||!extensions.includes(extension))throw Error(translate('y33'));
+ return {originalSource:url.href,alt:text(r.alt_text,255),contentType:video?'VIDEO':'IMAGE',...(video?{mimeType:r.mime_type}:{})};
+}
+
+export async function mediaInput(row,origin,token){
+ const hash=token??await fingerprint([origin,'media',row.id]);
+ return {...publicMedia(row,origin),filename:'storeclone-'+hash.slice(0,32)+'.'+new URL(row.source_url).pathname.split('.').at(-1).toLowerCase(),duplicateResolutionMode:'RAISE_ERROR'};
 }

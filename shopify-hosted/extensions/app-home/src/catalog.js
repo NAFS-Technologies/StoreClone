@@ -27,7 +27,7 @@ export function publicHttps(value, base) {
   return url;
 }
 
-function storefrontRequests(fetchPage) {
+export function storefrontRequests(fetchPage) {
   let queue = Promise.resolve();
   let nextStart = 0;
   let spacing = 275;
@@ -70,7 +70,7 @@ function storefrontRequests(fetchPage) {
   };
 }
 
-async function publicPages(origin, path, key, fetchPage) {
+export async function publicPages(origin, path, key, fetchPage) {
   const records = new Map();
   const ids = new Set();
   for (let page = 1; page <= MAX_PAGES; page++) {
@@ -125,16 +125,17 @@ function imageUrl(image, origin) {
   }
 }
 
-export function descriptionHtml(html) {
+export function descriptionHtml(html, extraTag) {
   // Keep basic formatting while dropping attributes and active or embedded content.
   return String(html ?? '')
-    .replace(/<!--[\s\S]*?(?:-->|$)|<(script|style|iframe|object|svg)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+    .replace(/<!--[\s\S]*?(?:-->|$)|<(script|style|iframe|object|svg)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi,
+      (_, element) => element ? extraTag?.(`<${element}>`) ?? '' : '')
     .replace(/<[^<>]*>|[<>]/g, tag => {
       const allowed = /^<(\/?)(p|br|strong|b|em|i|ul|ol|li|h[1-6]|blockquote|div|span|table|tbody|tr|td|th)(?=[\s/>])/i.exec(tag);
       if (allowed) return `<${allowed[1]}${allowed[2].toLowerCase()}>`;
       if (tag === '<') return '&lt;';
       if (tag === '>') return '&gt;';
-      return '';
+      return extraTag?.(tag) ?? '';
     });
 }
 

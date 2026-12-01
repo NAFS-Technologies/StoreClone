@@ -1,0 +1,260 @@
+import {adminQuery,readDiscountCatalog} from '../../app-home/src/admin.js';
+import {sameScopedItems,valueEqual} from '../../app-home/src/coupon-sync.js';
+import {cents,exportCsv,normalizeCoupon} from '../../app-home/src/history-normalize.js';
+import {fingerprint,list,positiveId,text,utf8} from '../../app-home/src/values.js';
+import {wooPages,wooProductKey,wooRead} from '../../app-home/src/woo.js';
+
+const SHOP='query DiscountAuditShop{shop{id myshopifyDomain currencyCode} currentAppInstallation{accessScopes{handle}}}';
+const NATIVE='query DiscountAuditDestination($after:String){discountNodes(first:40,sortKey:ID,after:$after){nodes{id discount{__typename ... on DiscountCodeBasic{tags status startsAt endsAt asyncUsageCount usageLimit appliesOncePerCustomer codes(first:2){nodes{code} pageInfo{hasNextPage}} minimumRequirement{__typename ... on DiscountMinimumSubtotal{greaterThanOrEqualToSubtotal{amount currencyCode}}} context{__typename} combinesWith{orderDiscounts productDiscounts shippingDiscounts} customerGets{items{__typename} value{__typename ... on DiscountPercentage{percentage} ... on DiscountAmount{amount{amount currencyCode} appliesOnEachItem}}}} ... on DiscountCodeApp{tags codes(first:2){nodes{code} pageInfo{hasNextPage}}} ... on DiscountCodeBxgy{tags codes(first:2){nodes{code} pageInfo{hasNextPage}}} ... on DiscountCodeFreeShipping{tags codes(first:2){nodes{code} pageInfo{hasNextPage}}}}} pageInfo{hasNextPage endCursor}}}';
+const SOURCE_FIELDS='id,code,discount_type,amount,date_expires_gmt,usage_count,individual_use,product_ids,excluded_product_ids,usage_limit,usage_limit_per_user,limit_usage_to_x_items,free_shipping,product_categories,excluded_product_categories,exclude_sale_items,minimum_amount,maximum_amount,email_restrictions';
+const CODE_BATCH=25;
+const NATIVE_CODES=`query DiscountAuditCodes($c0:String!,$c1:String!,$c2:String!,$c3:String!,$c4:String!,$c5:String!,$c6:String!,$c7:String!,$c8:String!,$c9:String!,$c10:String!,$c11:String!,$c12:String!,$c13:String!,$c14:String!,$c15:String!,$c16:String!,$c17:String!,$c18:String!,$c19:String!,$c20:String!,$c21:String!,$c22:String!,$c23:String!,$c24:String!){
+ c0:codeDiscountNodeByCode(code:$c0){id}
+ c1:codeDiscountNodeByCode(code:$c1){id}
+ c2:codeDiscountNodeByCode(code:$c2){id}
+ c3:codeDiscountNodeByCode(code:$c3){id}
+ c4:codeDiscountNodeByCode(code:$c4){id}
+ c5:codeDiscountNodeByCode(code:$c5){id}
+ c6:codeDiscountNodeByCode(code:$c6){id}
+ c7:codeDiscountNodeByCode(code:$c7){id}
+ c8:codeDiscountNodeByCode(code:$c8){id}
+ c9:codeDiscountNodeByCode(code:$c9){id}
+ c10:codeDiscountNodeByCode(code:$c10){id}
+ c11:codeDiscountNodeByCode(code:$c11){id}
+ c12:codeDiscountNodeByCode(code:$c12){id}
+ c13:codeDiscountNodeByCode(code:$c13){id}
+ c14:codeDiscountNodeByCode(code:$c14){id}
+ c15:codeDiscountNodeByCode(code:$c15){id}
+ c16:codeDiscountNodeByCode(code:$c16){id}
+ c17:codeDiscountNodeByCode(code:$c17){id}
+ c18:codeDiscountNodeByCode(code:$c18){id}
+ c19:codeDiscountNodeByCode(code:$c19){id}
+ c20:codeDiscountNodeByCode(code:$c20){id}
+ c21:codeDiscountNodeByCode(code:$c21){id}
+ c22:codeDiscountNodeByCode(code:$c22){id}
+ c23:codeDiscountNodeByCode(code:$c23){id}
+ c24:codeDiscountNodeByCode(code:$c24){id}
+}`;
+const MAX_DISCOUNTS=50000;
+const SOURCE_TAG=/^scwoo-[a-f0-9]{48}$/;
+const CODE_ID=/^gid:\/\/shopify\/DiscountCodeNode\/\d+$/;
+const NODE_ID=/^gid:\/\/shopify\/Discount(?:Code|Automatic)Node\/\d+$/;
+const EXPIRY_PREFIX='storeclone-original-expiry-';
+const START=Date.parse('2099-01-01T00:00:00.000Z');
+const EMPTY_FIELDS={
+ amount_match:'',scope_match:'',buyer_match:'',minimum_match:'',combinations_match:'',
+ usage_limit_match:'',per_buyer_limit_match:'',recorded_usage_match:'',schedule_match:'',original_expiry_match:'',native_expiry_match:''
+};
+const incomplete=()=>Error('The discount census could not be verified.');
+const checkStop=stop=>{if(stop())throw Error('The discount audit was stopped.');};
+const codeKey=code=>text(code).toLowerCase();
+const verdict=ok=>ok?'matched':'review';
+
+async function verifiedShop(query){
+ const {shop,currentAppInstallation}=await query(SHOP);
+ if(!/^gid:\/\/shopify\/Shop\/\d+$/.test(shop?.id||'')||!shop.myshopifyDomain||
+   !/^[A-Z]{3}$/.test(shop.currencyCode)||!currentAppInstallation?.accessScopes?.some(({handle})=>
+    handle==='read_discounts'||handle==='write_discounts'))throw incomplete();
+ return shop;
+}
+
+async function readSource(read,stop,onProgress){
+ return wooPages(async(path,variables)=>{
+  const page=await read(path,variables);
+  const total=Number(page.total),remaining=total-(variables.page-1)*variables.per_page;
+  if(!/^\d+$/.test(page.total)||!/^\d+$/.test(page.pages)||
+    !Array.isArray(page.body)||page.body.length!==Math.min(variables.per_page,remaining))throw incomplete();
+  return page;
+ },'coupons',{cap:MAX_DISCOUNTS,params:{_fields:SOURCE_FIELDS},stop,
+  onPage:(done,total)=>onProgress({phase:'source',done,total})});
+}
+
+function recordKey(index,key,id){
+ if(!index.has(key))index.set(key,id);
+ else if(index.get(key)!==id)index.set(key,null);
+}
+
+async function readNative(query,stop,onProgress){
+ const rows=new Map(),tags=new Map(),codes=new Map(),cursors=new Set();
+ let after=null,moreCodes=false;
+ do{
+  checkStop(stop);
+  const {discountNodes:page}=await query(NATIVE,{after});
+  if(!Array.isArray(page?.nodes)||page.nodes.length>40||typeof page.pageInfo?.hasNextPage!=='boolean')throw incomplete();
+  for(const {id,discount} of page.nodes){
+   if(!NODE_ID.test(id)||rows.has(id)||!discount?.__typename||rows.size>=MAX_DISCOUNTS)throw incomplete();
+   rows.set(id,discount);
+   if(!CODE_ID.test(id))continue;
+   const connection=discount.codes;
+   if(!Array.isArray(discount.tags)||!Array.isArray(connection?.nodes)||connection.nodes.length>2||
+     typeof connection.pageInfo?.hasNextPage!=='boolean')throw incomplete();
+   moreCodes||=connection.pageInfo.hasNextPage;
+   for(const tag of discount.tags)if(SOURCE_TAG.test(tag))recordKey(tags,tag,id);
+   for(const {code} of connection.nodes){
+    const key=codeKey(code);
+    if(!key)throw incomplete();
+    recordKey(codes,key,id);
+   }
+  }
+  onProgress({phase:'shopify',done:rows.size});
+  after=page.pageInfo.hasNextPage?page.pageInfo.endCursor:null;
+  if(page.pageInfo.hasNextPage&&(!after||cursors.has(after)||!page.nodes.length))throw incomplete();
+  if(after)cursors.add(after);
+ }while(after);
+ return {rows,tags,codes,moreCodes};
+}
+
+async function resolveRemainingCodes(source,native,query,stop){
+ if(!native.moreCodes)return;
+ const unknown=[...new Set(source.map(row=>codeKey(row.code)).filter(code=>code&&!native.codes.has(code)))];
+ for(let offset=0;offset<unknown.length;offset+=CODE_BATCH){
+  checkStop(stop);
+  const batch=unknown.slice(offset,offset+CODE_BATCH);
+  const variables=Object.fromEntries(Array.from({length:CODE_BATCH},(_,i)=>['c'+i,batch[i]??batch.at(-1)]));
+  // Keep code values out of errors returned for a failed lookup.
+  const data=await query(NATIVE_CODES,variables)
+   .catch(()=>{throw incomplete();});
+  for(const [i,code] of batch.entries()){
+   const node=data?.['c'+i];
+   if(node===null)continue;
+   if(!CODE_ID.test(node?.id)||!native.rows.has(node.id))throw incomplete();
+   native.codes.set(code,node.id);
+  }
+ }
+}
+
+function sourceExpiry(raw){
+ if(raw==null||raw==='')return null;
+ if(typeof raw!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)?$/.test(raw))return NaN;
+ const time=Date.parse(/Z$|[+-]\d\d:\d\d$/.test(raw)?raw:raw+'Z');
+ const calendar=new Date(raw.slice(0,19)+'Z');
+ return Number.isFinite(time)&&Number.isFinite(calendar.getTime())&&calendar.toISOString().slice(0,19)===raw.slice(0,19)?time:NaN;
+}
+
+function expectedItems(row,mapping,origin){
+ if(!Array.isArray(row.product_ids)||!Array.isArray(row.product_categories))return null;
+ const products=row.product_ids,collections=row.product_categories;
+ if(!products.length&&!collections.length)return {all:true};
+ if(products.length&&collections.length)return null;
+ const ids=products.length?products:collections;
+ if(ids.length>250||ids.some(id=>!positiveId(id))||new Set(ids).size!==ids.length)return null;
+ const mapped=ids.map(id=>products.length?mapping?.productMappings.get(wooProductKey(origin,id))?.id:
+  mapping?.collectionMappings.get(JSON.stringify([origin,'woo:category:'+id]))?.id);
+ const idPattern=products.length?/^gid:\/\/shopify\/Product\/\d+$/:/^gid:\/\/shopify\/Collection\/\d+$/;
+ if(mapped.some(id=>!idPattern.test(id))||new Set(mapped).size!==mapped.length)return null;
+ return products.length?{products:{productsToAdd:mapped}}:{collections:{add:mapped}};
+}
+
+function sourceSupport(row,currency,sourceCurrency){
+ try{
+  normalizeCoupon(row,currency,sourceCurrency,{productIds:list(row.product_ids),collectionIds:list(row.product_categories)});
+  return 'supported';
+ }catch{return 'unsupported';}
+}
+
+function amountMatch(source,actual,currency,sourceCurrency){
+ try{
+  const amount=cents(source.amount);
+  if(!amount||!['percent','fixed_cart','fixed_product'].includes(source.discount_type))return 'unsupported';
+  if(source.discount_type==='percent')return amount<=10000?verdict(valueEqual(actual,{percentage:amount/10000},currency)):'unsupported';
+  if(sourceCurrency!==currency)return 'unsupported';
+  return verdict(valueEqual(actual,{discountAmount:{amount:source.amount,appliesOnEachItem:source.discount_type==='fixed_product'}},currency));
+ }catch{return 'unverified';}
+}
+
+function minimumMatch(source,actual,currency,sourceCurrency){
+ try{
+  const amount=cents(source.minimum_amount);
+  if(!amount)return verdict(actual===null);
+  if(sourceCurrency!==currency)return 'unsupported';
+  const money=actual?.greaterThanOrEqualToSubtotal;
+  // The Woo checkout threshold can include tax, even when the stored amount agrees.
+  return actual?.__typename==='DiscountMinimumSubtotal'&&money?.currencyCode===currency&&cents(money.amount)===amount?'unverified':'review';
+ }catch{return 'unverified';}
+}
+
+function identityFor(row,tag,native,uniqueCode){
+ const key=codeKey(row.code),tagged=native.tags.get(tag),coded=native.codes.get(key);
+ if(tagged===null||coded===null||!uniqueCode)return {identity:'conflict',id:null};
+ if(tagged){
+  const discount=native.rows.get(tagged);
+  const ownerTags=discount.tags.filter(value=>SOURCE_TAG.test(value));
+  if(tagged!==coded||ownerTags.length!==1||discount.codes.pageInfo.hasNextPage||discount.codes.nodes.length!==1)
+   return {identity:'conflict',id:null};
+  return {identity:'matched',id:tagged};
+ }
+ if(coded){
+  const discount=native.rows.get(coded);
+  return discount.tags.some(value=>SOURCE_TAG.test(value))?{identity:'conflict',id:null}:{identity:'legacy',id:coded};
+ }
+ return {identity:key?'unmapped':'unverified',id:null};
+}
+
+async function compare(row,id,native,mapping,conn,currency,sourceCurrency,query){
+ const d=native.rows.get(id);
+ if(d?.__typename!=='DiscountCodeBasic')return {...EMPTY_FIELDS};
+ const items=expectedItems(row,mapping,conn.url),expiry=sourceExpiry(row.date_expires_gmt);
+ const expiryTags=d.tags.filter(tag=>tag.startsWith(EXPIRY_PREFIX));
+ const expiryTag=Number.isFinite(expiry)?EXPIRY_PREFIX+new Date(expiry).toISOString().slice(0,10):null;
+ const expiryMatch=Number.isNaN(expiry)?'unverified':verdict(expiryTag?expiryTags.length===1&&expiryTags[0]===expiryTag:!expiryTags.length);
+ const nativeExpiry=Number.isNaN(expiry)?'unverified':expiry===null?verdict(d.endsAt===null):
+  d.endsAt===null&&expiryMatch==='matched'?'metadata_only':verdict(Date.parse(d.endsAt)===expiry);
+ const limit=Number.isSafeInteger(row.usage_limit)&&row.usage_limit>0?row.usage_limit:null;
+ const perBuyer=Number(row.usage_limit_per_user??0);
+ return {
+  amount_match:amountMatch(row,d.customerGets?.value,currency,sourceCurrency),
+  scope_match:items?verdict(items.all?d.customerGets?.items?.__typename==='AllDiscountItems':await sameScopedItems(id,items,query)):'unmapped',
+  buyer_match:Array.isArray(row.email_restrictions)?row.email_restrictions.length?'unsupported':verdict(d.context?.__typename==='DiscountBuyerSelectionAll'):'unverified',
+  minimum_match:minimumMatch(row,d.minimumRequirement,currency,sourceCurrency),
+  combinations_match:row.individual_use===true?verdict(d.combinesWith?.orderDiscounts===false&&d.combinesWith?.productDiscounts===false&&d.combinesWith?.shippingDiscounts===false):'unsupported',
+  usage_limit_match:row.usage_limit==null||Number.isSafeInteger(row.usage_limit)?verdict(d.usageLimit===limit):'unverified',
+  per_buyer_limit_match:perBuyer===0||perBuyer===1?verdict(d.appliesOncePerCustomer===(perBuyer===1)):'unsupported',
+  recorded_usage_match:Number.isSafeInteger(row.usage_count)&&row.usage_count>=0?verdict(d.asyncUsageCount===row.usage_count):'unverified',
+  schedule_match:verdict(d.status==='SCHEDULED'&&Date.parse(d.startsAt)===START&&d.endsAt===null),
+  original_expiry_match:expiryMatch,native_expiry_match:nativeExpiry
+ };
+}
+
+export async function prepareDiscountAuditCsv(conn,{query=adminQuery,fetcher=fetch,stop=()=>false,onProgress=()=>{}}={}){
+ checkStop(stop);
+ const shop=await verifiedShop(query),read=wooRead(conn,fetcher);
+ const source=await readSource(read,stop,onProgress);
+ const sourceCurrency=(await read('settings/general/woocommerce_currency')).body?.value;
+ if(!/^[A-Z]{3}$/.test(sourceCurrency||''))throw incomplete();
+ const native=await readNative(query,stop,onProgress);
+ await resolveRemainingCodes(source,native,query,stop);
+ const mapping=source.some(row=>list(row.product_ids).length||list(row.product_categories).length)?await readDiscountCatalog(query):null;
+ if(mapping&&mapping.domain!==shop.myshopifyDomain)throw incomplete();
+ const codeCounts=new Map();
+ for(const row of source){
+  const code=codeKey(row.code);
+  if(code)codeCounts.set(code,(codeCounts.get(code)||0)+1);
+ }
+ const counts={source:source.length,destination:native.rows.size,matched:0,missing:0,review:0,legacy:0,conflict:0,unsupported:0};
+ const rows=[];
+ for(const row of source){
+  checkStop(stop);
+  const hash=await fingerprint([conn.url,'coupons',row.id]),tag='scwoo-'+hash.slice(0,48);
+  const {identity,id}=identityFor(row,tag,native,(codeCounts.get(codeKey(row.code))||0)<=1);
+  const support=sourceSupport(row,shop.currencyCode,sourceCurrency);
+  const fields=await compare(row,id,native,mapping,conn,shop.currencyCode,sourceCurrency,query);
+  const match=identity==='unmapped'?'missing':identity==='matched'&&support==='supported'&&
+   Object.values(fields).every(status=>status==='matched'||status==='metadata_only')?'matched':'review';
+  counts[match]++;
+  if(identity==='legacy'||identity==='conflict')counts[identity]++;
+  if(support==='unsupported')counts.unsupported++;
+  const ownerHash=await fingerprint([shop.myshopifyDomain,hash]);
+  rows.push({source_coupon_hash:ownerHash,match,identity_match:identity,source_support:support,...fields});
+  onProgress({phase:'compare',done:rows.length,total:source.length});
+ }
+ checkStop(stop);
+ const current=await verifiedShop(query);
+ if(current.id!==shop.id||current.myshopifyDomain!==shop.myshopifyDomain||current.currencyCode!==shop.currencyCode)throw incomplete();
+ checkStop(stop);
+ const files=[];
+ for(let offset=0;offset<rows.length;offset+=2000){
+  const page=rows.slice(offset,offset+2000),csv=exportCsv(page);
+  files.push({name:'storeclone-discount-audit-'+(files.length+1)+'.csv',rows:page.length,bytes:utf8(csv).length,csv});
+ }
+ return {shop,counts,files};
+}

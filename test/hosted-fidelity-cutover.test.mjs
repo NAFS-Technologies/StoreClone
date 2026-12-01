@@ -52,12 +52,22 @@ test('restricted discount targets are mapped without activating the coupon',()=>
 });
 function mockProduct(){
  let quantity=5,writes=0;
- const dest={id:productId,handle:'cleanser',updatedAt:'2020-01-01T00:00:00Z',title:'Old',descriptionHtml:'<p>Old</p>',vendor:'Old',productType:'Old',seo:{title:'',description:''},metafield:{value:JSON.stringify([origin,'woo:1'])},variants:{nodes:[{id:variantId,sku:'C1',price:'90.00',compareAtPrice:null,inventoryItem:{id:itemId,tracked:true,unitCost:{amount:'10.00'}}}],pageInfo:{hasNextPage:false}}};
+ const dest={id:productId,handle:'cleanser',updatedAt:'2020-01-01T00:00:00Z',title:'Old',descriptionHtml:'<p>Old</p>',vendor:'Old',productType:'Old',seo:{title:'',description:''},metafield:{value:JSON.stringify([origin,'woo:1'])},variants:{nodes:[{id:variantId,sku:'C1',price:'90.00',compareAtPrice:null,inventoryItem:{id:itemId,tracked:true,requiresShipping:false,unitCost:{amount:'10.00'}}}],pageInfo:{hasNextPage:false}}};
  const query=async(q,v)=>{
   if(q.startsWith('query CutoverProduct'))return {product:structuredClone(dest)};
-  if(q.startsWith('query CutoverStock'))return {inventoryItem:{id:itemId,tracked:true,inventoryLevel:{quantities:[{name:'available',quantity}]}}};
+  if(q.startsWith('query CutoverStock')){assert.deepEqual(v.ids,[itemId]);return {nodes:[{id:itemId,tracked:true,inventoryLevel:{quantities:[{name:'available',quantity}]}}]}}
   if(q.startsWith('mutation CutoverScalars')){writes++;Object.assign(dest,v.product);return {productUpdate:{product:{id:productId},userErrors:[]}}}
-  if(q.startsWith('mutation CutoverPrices')){writes++;Object.assign(dest.variants.nodes[0],v.variants[0]);return {productVariantsBulkUpdate:{productVariants:[{id:variantId}],userErrors:[]}}}
+  if(q.startsWith('mutation CutoverPrices')){
+   writes++;
+   const {inventoryItem,...fields}=v.variants[0],variant=dest.variants.nodes[0];
+   Object.assign(variant,fields);
+   if(inventoryItem){
+    const {cost,...settings}=inventoryItem;
+    Object.assign(variant.inventoryItem,settings);
+    if(cost!=null)variant.inventoryItem.unitCost={amount:cost};
+   }
+   return {productVariantsBulkUpdate:{productVariants:[{id:variantId}],userErrors:[]}};
+  }
   if(q.startsWith('mutation CutoverInventory')){writes++;assert.equal(v.input.quantities[0].changeFromQuantity,quantity);assert.ok(v.key);quantity=v.input.quantities[0].quantity;return {inventorySetQuantities:{inventoryAdjustmentGroup:{changes:[]},userErrors:[]}}}
   throw Error('Unexpected query '+q);
  };
@@ -68,8 +78,95 @@ test('mapped updates are preview-only until confirmed, preserve variant identity
  assert.equal(m.writes,0);assert.equal(p.patches[0].price,'80.00');assert.equal(p.quantities[0].changeFromQuantity,5);
  const write=await mappedProductAction(p,m.query);await write();assert.equal(m.writes,3);
  const next=await previewMappedProduct(product,origin,{id:productId},null,m.query,{location});assert.equal(next.changeCount,0);
+ assert.equal(await mappedProductAction(next,m.query),null);assert.equal(m.writes,3);
  const stale=mockProduct(),preview=await previewMappedProduct(product,origin,{id:productId},null,stale.query,{location});stale.changeStock(8);
  await assert.rejects(mappedProductAction(preview,stale.query),/stock changed/);assert.equal(stale.writes,0);
+});
+test('no-change previews recheck matching inventory and prices before marking the product skipped',async()=>{
+ const m=mockProduct();
+ const p=await previewMappedProduct({...product,price:'90.00',regular_price:'90.00',stock_quantity:5},origin,{id:productId},null,m.query,{location,fields:{prices:true}});
+ assert.equal(p.changeCount,0);
+ m.changeStock(8);
+ await assert.rejects(mappedProductAction(p,m.query),/stock changed/);
+ m.changeStock(5);
+ m.dest.variants.nodes[0].price='91.00';
+ await assert.rejects(mappedProductAction(p,m.query),/changed since preview/);
+ assert.equal(m.writes,0);
+});
+test('shipping sync previews exact variants, isolates approval from cost and verifies readback',async()=>{
+ const m=mockProduct(),variant=m.dest.variants.nodes[0];
+ const source={...product,virtual:false,meta_data:[{key:'_wc_cog_cost',value:'12'}]};
+ const preview=(sourceRow=source,query=m.query)=>previewMappedProduct(sourceRow,origin,{id:productId},null,query,{fields:{requiresShipping:true,cost:true}});
+ const p=await preview();
+ assert.equal(m.writes,0);
+ assert.ok(mappedGroups(p).includes('requiresShipping'));
+ assert.deepEqual(p.patches,[{id:variantId,inventoryItem:{requiresShipping:true,cost:'12.00'}}]);
+ assert.deepEqual(selectMappedGroups(p,k=>k==='cost').patches,[{id:variantId,inventoryItem:{cost:'12.00'}}]);
+ const shipping=selectMappedGroups(p,k=>k==='requiresShipping');
+ assert.deepEqual(shipping.patches,[{id:variantId,inventoryItem:{requiresShipping:true}}]);
+ variant.inventoryItem.requiresShipping=true;
+ await assert.rejects(mappedProductAction(shipping,m.query),/changed since preview/);
+ assert.equal(m.writes,0);
+ variant.inventoryItem.requiresShipping=false;
+ await (await mappedProductAction(shipping,m.query))();
+ assert.equal(variant.inventoryItem.requiresShipping,true);
+ assert.equal(variant.inventoryItem.unitCost.amount,'10.00');
+ const replay=selectMappedGroups(await preview(),k=>k==='requiresShipping');
+ m.dest.updatedAt='2020-01-01T00:00:01Z';
+ assert.equal(await mappedProductAction(replay,m.query),null);
+ variant.inventoryItem.requiresShipping=false;
+ await assert.rejects(mappedProductAction(replay,m.query),/changed since preview/);
+ variant.inventoryItem.requiresShipping=true;
+ await assert.rejects(preview({...source,virtual:undefined}),/Variant structure differs/);
+ const ignored=async(query,vars)=>{
+  const response=await m.query(query,vars);
+  if(query.startsWith('mutation CutoverPrices'))variant.inventoryItem.requiresShipping=true;
+  return response;
+ };
+ const digital=selectMappedGroups(await preview({...source,virtual:true}),k=>k==='requiresShipping');
+ await assert.rejects(await mappedProductAction(digital,ignored),/Variant reconciliation failed/);
+ await (await mappedProductAction(digital,m.query))();
+ assert.equal(variant.inventoryItem.requiresShipping,false);
+});
+test('an approved price update detects drift in stock that matched at preview',async()=>{
+ const m=mockProduct();
+ const query=async(q,v)=>{
+  const result=await m.query(q,v);
+  if(q.startsWith('mutation CutoverPrices'))m.changeStock(4);
+  return result;
+ };
+ const preview=await previewMappedProduct({...product,stock_quantity:5},origin,{id:productId},null,query,{location,fields:{prices:true}});
+ assert.equal(preview.changeCount,1);
+ await assert.rejects(await mappedProductAction(preview,query),/Inventory reconciliation failed/);
+ assert.equal(m.writes,1);
+});
+test('backorder policy requires explicit selection, rejects drift and verifies replay',async()=>{
+ const m=mockProduct(),variant=m.dest.variants.nodes[0];
+ variant.inventoryPolicy='DENY';
+ const preview=(backorders='notify')=>previewMappedProduct({...product,backorders},origin,{id:productId},null,m.query,{fields:{prices:true,inventoryPolicy:true}});
+ const p=await preview();
+ assert.equal(m.writes,0);
+ assert.ok(mappedGroups(p).includes('inventoryPolicy'));
+ assert.deepEqual(selectMappedGroups(p,k=>k==='prices').patches,[{id:variantId,price:'80.00',compareAtPrice:'100.00'}]);
+ const policy=selectMappedGroups(p,k=>k==='inventoryPolicy');
+ assert.deepEqual(policy.patches,[{id:variantId,inventoryPolicy:'CONTINUE'}]);
+ variant.inventoryPolicy='CONTINUE';
+ await assert.rejects(mappedProductAction(policy,m.query),/changed since preview/);
+ assert.equal(m.writes,0);
+ variant.inventoryPolicy='DENY';
+ await (await mappedProductAction(policy,m.query))();
+ assert.equal(variant.inventoryPolicy,'CONTINUE');
+ assert.equal(variant.price,'90.00');
+ assert.equal(await mappedProductAction(selectMappedGroups(await preview('yes'),k=>k==='inventoryPolicy'),m.query),null);
+ assert.equal(m.writes,1);
+ await assert.rejects(preview('constructor'),/Variant structure differs/);
+ const deny=selectMappedGroups(await preview('no'),k=>k==='inventoryPolicy');
+ const ignored=async(q,v)=>{
+  const response=await m.query(q,v);
+  if(q.startsWith('mutation CutoverPrices'))variant.inventoryPolicy='CONTINUE';
+  return response;
+ };
+ await assert.rejects(await mappedProductAction(deny,ignored),/Variant reconciliation failed/);
 });
 test('mapped product changes reject unrelated handles and ambiguous SKU matching',async()=>{
  const m=mockProduct();m.dest.metafield.value='["https://another.example.com","woo:1"]';
@@ -82,6 +179,18 @@ test('customer merge fills only missing fields and refuses stale previews',async
  const p=await previewCustomerMerge({input:{email:'demo@example.com',firstName:'Different',lastName:'Last',phone:'+8801700000000'}},c.id,q);
  assert.deepEqual(p.patch,{lastName:'Last',phone:'+8801700000000'});const w=await customerMergeAction(p,q);await w();assert.equal(c.firstName,'Existing');
  await assert.rejects(customerMergeAction(p,q),/no longer empty/);
+});
+
+test('customer merge rechecks the source tag even when the preview had no changes',async()=>{
+ const tag='scwoo-'+'a'.repeat(48),other='scwoo-'+'b'.repeat(48),id='gid://shopify/Customer/1';
+ const customer={id,updatedAt:'2020-01-01T00:00:00Z',tags:[tag],defaultEmailAddress:{emailAddress:'demo@example.com'}};
+ const query=async(q)=>{assert.match(q,/^query MergeCustomer/);return {customer}};
+ const input={email:'demo@example.com',tags:[tag]};
+ const approved=await previewCustomerMerge({input},id,query);
+ assert.equal(await customerMergeAction(approved,query),null);
+ customer.tags.push(other);
+ await assert.rejects(customerMergeAction(approved,query),/identity conflict/i);
+ await assert.rejects(previewCustomerMerge({input},id,query),/identity conflict/i);
 });
 
 test('customer merge appends only missing addresses and source tag, preserving default',async()=>{

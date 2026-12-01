@@ -46,3 +46,19 @@ test('coupon creation verifies the mutation result without waiting for search in
   assert.equal(created,true);
  }
 });
+
+test('scheduled scoped coupons reconcile exact native scope and never broaden it',async()=>{
+ for(const products of [true,false]){
+  const type=products?'DiscountProducts':'DiscountCollections',key=products?'products':'collections',resource='gid://shopify/'+(products?'Product':'Collection')+'/1';
+  const input=structuredClone(p);input.input.customerGets.items=products?{products:{productsToAdd:[resource]}}:{collections:{add:[resource]}};
+  const d=fixture({usageLimit:10,customerGets:{items:{__typename:type},value:{__typename:'DiscountPercentage',percentage:0.2}}});
+  let id=resource,hasNextPage=false,variants=[];
+  const query=async(q,v)=>q.startsWith('query CouponScope')?{codeDiscountNode:{id:'discount',codeDiscount:{customerGets:{items:{__typename:type,[key]:{nodes:[{id}],pageInfo:{hasNextPage}},productVariants:{nodes:variants,pageInfo:{hasNextPage:false}}}}}}}:d.query(q,v);
+  assert.equal(await couponAction(input,query),null);
+  await assert.rejects(couponAction({...input,input:{...input.input,usageLimit:11}},query,true),/discount/i);
+  id=resource+'0';await assert.rejects(couponAction(input,query),/discount/i);
+  id=resource;hasNextPage=true;await assert.rejects(couponAction(input,query),/discount/i);
+  if(products){hasNextPage=false;variants=[{id:'gid://shopify/ProductVariant/1'}];await assert.rejects(couponAction(input,query),/discount/i);}
+  assert.equal(d.writes,0);
+ }
+});

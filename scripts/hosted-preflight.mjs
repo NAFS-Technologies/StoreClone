@@ -10,10 +10,11 @@ const DYNAMIC={
   'mutation HistoryContentCreate($input:ArticleCreateInput!){articleCreate(article:$input){article{id isPublished} userErrors{field}}}'
  ]
 };
-export function hostedDocuments(root=new URL('../shopify-hosted/extensions/app-home/src/',import.meta.url)){
+export function hostedDocuments(root){
+ const roots=root?[root]:['app-home','customer-audit','catalog-audit','order-audit','discount-audit'].map(handle=>new URL('../shopify-hosted/extensions/'+handle+'/src/',import.meta.url));
  const documents=[],seen=new Set();
- for(const file of readdirSync(root).filter(f=>/\.(?:js|jsx)$/.test(f))){
-  const source=readFileSync(new URL(file,root),'utf8');
+ for(const directory of roots)for(const file of readdirSync(directory).filter(f=>/\.(?:js|jsx)$/.test(f))){
+  const source=readFileSync(new URL(file,directory),'utf8');
   for(const match of source.matchAll(/['"\x60](?:query|mutation)\s+([A-Za-z]\w*)/g)){
    const start=match.index,delimiter=source[start];let end=start+1;
    for(;end<source.length;end++){

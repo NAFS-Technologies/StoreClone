@@ -1,33 +1,75 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {createRequire} from 'node:module';
-import {resolve} from 'node:path';
+import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {chromium} from 'playwright';
-const require=createRequire(resolve('shopify-hosted/package.json'));
-const {build}=require('esbuild');
-const compiled=await build({entryPoints:['shopify-hosted/extensions/app-home/src/AppHome.jsx'],bundle:true,write:false,format:'esm',platform:'browser',target:'es2020',jsx:'automatic',jsxImportSource:'preact',footer:{js:''}});
-const source=compiled.outputFiles[0].text;
+if(!process.argv.includes('--no-build'))execFileSync(process.execPath,['shopify-hosted/scripts/check-bundle.mjs','--emit'],{stdio:'inherit'});
+const source=readFileSync('shopify-hosted/extensions/app-home/dist/app-home.js');
+const operationNames=JSON.parse(readFileSync('shopify-hosted/extensions/app-home/dist/app-home.js.map','utf8')).x_storeclone_operations;
+const customerSource=readFileSync('shopify-hosted/extensions/customer-audit/dist/customer-audit.js');
+const customerOperationNames=JSON.parse(readFileSync('shopify-hosted/extensions/customer-audit/dist/customer-audit.js.map','utf8')).x_storeclone_operations;
+const catalogSource=readFileSync('shopify-hosted/extensions/catalog-audit/dist/catalog-audit.js');
+const catalogOperationNames=JSON.parse(readFileSync('shopify-hosted/extensions/catalog-audit/dist/catalog-audit.js.map','utf8')).x_storeclone_operations;
+const orderSource=readFileSync('shopify-hosted/extensions/order-audit/dist/order-audit.js');
+const orderOperationNames=JSON.parse(readFileSync('shopify-hosted/extensions/order-audit/dist/order-audit.js.map','utf8')).x_storeclone_operations;
+const discountSource=readFileSync('shopify-hosted/extensions/discount-audit/dist/discount-audit.js');
+const discountOperationNames=JSON.parse(readFileSync('shopify-hosted/extensions/discount-audit/dist/discount-audit.js.map','utf8')).x_storeclone_operations;
+assert.ok(Object.keys(operationNames).length>70);
 const translations=JSON.parse(readFileSync('shopify-hosted/extensions/app-home/locales/en.default.json','utf8'));
+const auditHash=createHash('sha256').update(JSON.stringify(['https://source.example.com','orders',73])).digest('hex');
+const auditTag='scwoo-'+auditHash.slice(0,48);
+const customerAuditTag='scwoo-'+createHash('sha256').update(JSON.stringify(['https://source.example.com','customers',1])).digest('hex').slice(0,48);
+const discountCases=[{id:301,code:'synthetic-exact-coupon',amount:'7.00'},{id:302,code:'synthetic-drift-coupon',amount:'9.00'}]
+ .map(row=>({...row,hash:createHash('sha256').update(JSON.stringify(['https://source.example.com','coupons',row.id])).digest('hex')}));
+const mediaFilename=(id,extension)=>'storeclone-'+createHash('sha256').update(JSON.stringify(['https://source.example.com','media',id])).digest('hex').slice(0,32)+'.'+extension;
+const inlineFilename=mediaFilename(21,'webp'),videoFilename=mediaFilename(22,'mp4');
+const bundles={'/bundle.js':source,'/customer-audit.js':customerSource,'/catalog-audit.js':catalogSource,'/order-audit.js':orderSource,'/discount-audit.js':discountSource};
 const server=createServer((req,res)=>{
- if(req.url==='/bundle.js'){res.writeHead(200,{'Content-Type':'text/javascript'});return res.end(source)}
+ if(Object.hasOwn(bundles,req.url)){
+  res.writeHead(200,{'Content-Type':'text/javascript'});
+  return res.end(bundles[req.url]);
+ }
+ const script=Object.hasOwn(bundles,req.url+'.js')?req.url+'.js':'/bundle.js';
  res.writeHead(200,{'Content-Type':'text/html'});
- res.end('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><script type="module">import start from "/bundle.js"; start();</script></body></html>');
+ res.end('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><script type="module" src="'+script+'"></script></body></html>');
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const base='http://127.0.0.1:'+server.address().port,browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})});
+const base='http://127.0.0.1:'+server.address().port;
+let browser;
 try{
+ browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})});
  const page=await browser.newPage();
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
- await page.addInitScript(messages=>{
+ await page.addInitScript(({messages,auditTag,customerAuditTag,discountCases,operationNames,customerOperationNames,catalogOperationNames,orderOperationNames,discountOperationNames,inlineFilename,videoFilename})=>{
    // This tests the compiled Preact flow with mocked Shopify host services, not
    // the visual appearance of the real extension-native Admin renderer.
-   const writes=[];let saved=null,digest=null,rev=0,history=null,historyDigest=null,historyRev=0,fullRun=null,fullDigest=null,fullRev=0;
+   const writes=[];let saved=null,digest=null,rev=0,history=null,historyDigest=null,historyRev=0,fullRun=null,fullDigest=null,fullRev=0,customer=null;
+   const customerAction=location.pathname==='/customer-audit';
+   const catalogAction=location.pathname==='/catalog-audit';
+   const orderAction=location.pathname==='/order-audit';
+   const discountAction=location.pathname==='/discount-audit';
+   const nativeAudit=customerAction||catalogAction||orderAction||discountAction;
+   const storagePrefix=discountAction?'mock-discount-audit-storage:':orderAction?'mock-order-audit-storage:':catalogAction?'mock-catalog-audit-storage:':customerAction?'mock-audit-storage:':'mock-storage:';
    window.__writes=writes;
-   window.shopify={i18n:{translate(key){if(typeof messages[key]!=='string')throw Error('Missing translation: '+key);return messages[key]}},auth:{idToken:async()=>['header',btoa(JSON.stringify({sub:'fixture-shopify-staff'})),'signature'].join('.')},storage:{get:async k=>JSON.parse(localStorage.getItem('mock-storage:'+k)),set:async(k,v)=>localStorage.setItem('mock-storage:'+k,JSON.stringify(v)),delete:async k=>localStorage.removeItem('mock-storage:'+k)},loading(){},toast:{show(){}},resourcePicker:async()=>undefined};
+   const catalogReads=[],catalogSourceReads=[],wooStamps=[];
+   window.__catalogReads=catalogReads;
+   window.__catalogSourceReads=catalogSourceReads;
+   window.__wooStamps=wooStamps;
+   const orderReads=[],orderSourceReads=[];
+   window.__orderReads=orderReads;
+   window.__orderSourceReads=orderSourceReads;
+   const discountReads=[];
+   window.__discountReads=discountReads;
+   window.shopify={i18n:{translate(key){if(typeof messages[key]!=='string')throw Error('Missing translation: '+key);return messages[key]}},auth:{idToken:async()=>['header',btoa(JSON.stringify({sub:'fixture-shopify-staff'})),'signature'].join('.')},storage:{get:async k=>JSON.parse(localStorage.getItem(storagePrefix+k)),set:async(k,v)=>localStorage.setItem(storagePrefix+k,JSON.stringify(v)),delete:async k=>localStorage.removeItem(storagePrefix+k)},loading(){},toast:{show(){}},resourcePicker:async()=>undefined,close(){window.__closed=true}};
+   window.shopify.extend=(target,init)=>{
+     const requested=discountAction?'admin.discount-index.action.render':orderAction?'admin.order-index.action.render':catalogAction?'admin.product-index.action.render':customerAction?'admin.customer-index.action.render':'admin.app.home.render';
+     if(target!==requested)throw Error('Unexpected Shopify extension target '+target);
+     return init();
+   };
    // Custom-element hosts expose the same public value/checked props. No native UI
    // rendering is claimed here; page and table events are exercised on their hosts.
-   for(const name of ['s-page','s-section','s-stack','s-box','s-heading','s-text','s-paragraph','s-button','s-link','s-select','s-option','s-text-field','s-text-area','s-number-field','s-checkbox','s-banner','s-badge','s-table','s-table-header-row','s-table-header','s-table-body','s-table-row','s-table-cell','s-thumbnail','s-search-field','s-divider','s-app-nav','s-spinner','s-modal']){
+   for(const name of ['s-page','s-section','s-stack','s-box','s-heading','s-text','s-paragraph','s-button','s-link','s-select','s-option','s-text-field','s-text-area','s-number-field','s-checkbox','s-banner','s-badge','s-table','s-table-header-row','s-table-header','s-table-body','s-table-row','s-table-cell','s-thumbnail','s-search-field','s-divider','s-app-nav','s-spinner','s-modal','s-admin-action']){
      if(customElements.get(name))continue;
      customElements.define(name,class extends HTMLElement{
        connectedCallback(){if(name==='s-modal')this.hidden=true}
@@ -41,25 +83,235 @@ try{
    const original=window.fetch.bind(window);
    const shop={name:'Destination',myshopifyDomain:'destination.myshopify.com',currencyCode:'USD',primaryDomain:{url:'https://destination.myshopify.com'}};
    const products=['dress','coat'].map((handle,i)=>({id:i+1,handle,title:handle==='dress'?'Linen dress':'Cotton coat',vendor:'Brand',product_type:'Clothing',body_html:'<p>Test</p>',options:[{name:'Title'}],variants:[{option1:'Default Title',sku:'SKU-'+i,price:'10.00'}],images:[]}));
+   const linkSource={id:87,slug:'legacy-cream',name:'Legacy cream',type:'simple',status:'publish',sku:'LEGACY-87',virtual:false,backorders:'yes',price:'10.00',regular_price:'10.00'};
+   const linkVariant={id:'gid://shopify/ProductVariant/87',sku:linkSource.sku,price:'10.00',compareAtPrice:null,inventoryPolicy:'DENY',inventoryItem:{requiresShipping:false},selectedOptions:[{name:'Title',value:'Default Title'}]};
+   const shippingFixture=sessionStorage.getItem('mock-shipping-preview')==='yes';
+   const legacy={id:'gid://shopify/Product/87',handle:linkSource.slug,title:linkSource.name,descriptionHtml:'',vendor:'',productType:'',updatedAt:'before',metafield:shippingFixture?{value:JSON.stringify(['https://source.example.com','woo:87'])}:null,variants:{nodes:[linkVariant],pageInfo:{hasNextPage:false}}};
+   const auditShop={...shop,id:'gid://shopify/Shop/1'},catalogStamp='2026-11-29T08:00:00Z';
+   const warehouse='gid://shopify/Location/44',inventoryItem='gid://shopify/InventoryItem/87';
+   const exactCount=count=>({count,precision:'EXACT'}),exactOne=exactCount(1);
+   const closedPage=nodes=>({nodes,pageInfo:{hasNextPage:false}}),emptyPage=closedPage([]);
+   const auditCategory={id:3,name:'Audit category',slug:'audit-category',description:'',image:null,count:1};
+   const includesAuditCollections=()=>sessionStorage.getItem('mock-audit-collections')==='yes';
+   const catalogProduct={...legacy,updatedAt:catalogStamp,publishedAt:catalogStamp,status:'ACTIVE',variantsCount:exactOne,tags:[],productType:auditCategory.name,
+    options:[{name:'Color',position:1,optionValues:[{name:'Pink'}]}],metafield:{value:JSON.stringify(['https://source.example.com','woo:87'])},
+    metafields:emptyPage,media:emptyPage};
+   const catalogVariant={...linkVariant,updatedAt:catalogStamp,barcode:null,barcodes:emptyPage,availableForSale:true,taxable:true,
+    product:{id:catalogProduct.id,updatedAt:catalogStamp},selectedOptions:[{name:'Color',value:'Pink'}],
+    inventoryItem:{id:inventoryItem,tracked:true,requiresShipping:true},metafields:emptyPage,media:emptyPage};
+   const storefrontOrigin='https://catalog.example.com',storefrontColors=['Pink','Blue'];
+   let storefrontRequested=false;
+   const storefrontProduct={...catalogProduct,vendor:'Fixture brand',variantsCount:exactCount(2),
+    options:[{name:'Color',position:1,optionValues:storefrontColors.map(name=>({name}))}],
+    onlineStoreUrl:'https://destination.myshopify.com/products/'+catalogProduct.handle,metafield:{value:JSON.stringify([storefrontOrigin,'401'])}};
+   const storefrontVariants=storefrontColors.map((color,i)=>({...catalogVariant,
+    id:'gid://shopify/ProductVariant/'+(200+i),sku:'PUBLIC-'+i,price:(10+i)+'.00',selectedOptions:[{name:'Color',value:color}],
+    inventoryItem:{...catalogVariant.inventoryItem,id:'gid://shopify/InventoryItem/'+(200+i),tracked:false}}));
+   const publicProduct={id:401,handle:storefrontProduct.handle,title:storefrontProduct.title,vendor:storefrontProduct.vendor,
+    product_type:storefrontProduct.productType,tags:[],body_html:'',published_at:catalogStamp,options:[{name:'Color'}],images:[],
+    variants:storefrontVariants.map((row,i)=>({id:501+i,sku:row.sku,option1:storefrontColors[i],price:row.price,
+      barcode:null,compare_at_price:null,available:true,taxable:true,requires_shipping:true,featured_image:null}))};
+   const navApp={id:'gid://shopify/AppInstallation/1',accessScopes:[{handle:'read_online_store_navigation'}]};
+   const redirectPath='/product/legacy-cream';
+   const redirectRows=[{id:'gid://shopify/UrlRedirect/9',path:redirectPath,target:'/products/'+catalogProduct.handle},
+    {id:'gid://shopify/UrlRedirect/10',path:'/external',target:'https://private.example.com/?token=redact-fixture'}];
+   const spareWooProduct={...linkSource,id:88,slug:'other-member',name:'Other fixture product',sku:'MEMBER-88',
+    date_modified_gmt:catalogStamp.slice(0,-1),description:'',categories:[],brands:[],tags:[],tax_status:'taxable',
+    manage_stock:true,stock_quantity:7,stock_status:'instock',backorders:'no'};
+   const spareShopifyProduct={...catalogProduct,id:'gid://shopify/Product/88',handle:spareWooProduct.slug,title:spareWooProduct.name,productType:'',
+    options:[{name:'Title',position:1,optionValues:[{name:'Default Title'}]}],metafield:{value:JSON.stringify(['https://source.example.com','woo:88'])}};
+   const spareInventory='gid://shopify/InventoryItem/88',spareShopifyVariant={...catalogVariant,id:'gid://shopify/ProductVariant/88',sku:spareWooProduct.sku,
+    product:{id:spareShopifyProduct.id,updatedAt:catalogStamp},selectedOptions:linkVariant.selectedOptions,inventoryItem:{...catalogVariant.inventoryItem,id:spareInventory}};
+   const includedCollection={id:'gid://shopify/Collection/3',handle:auditCategory.slug,title:auditCategory.name,descriptionHtml:'',image:null,
+    updatedAt:catalogStamp,sortOrder:'MANUAL',ruleSet:null,sources:[],metafield:{value:JSON.stringify(['https://source.example.com','woo:category:3'])},
+    productsCount:exactOne,products:closedPage([{id:spareShopifyProduct.id}])};
+   const couponExpiry='2090-02-01T17:00:00';
+   const coupons=discountCases.map(({id,code,amount})=>({
+    id,code,discount_type:'percent',amount,date_expires_gmt:couponExpiry,usage_count:0,individual_use:true,product_ids:[],excluded_product_ids:[],
+    usage_limit:1,usage_limit_per_user:0,limit_usage_to_x_items:0,free_shipping:false,product_categories:[],excluded_product_categories:[],
+    exclude_sale_items:false,minimum_amount:'0.00',maximum_amount:'0.00',email_restrictions:[]
+   }));
+   const discounts=discountCases.map(({id,code,hash})=>({id:'gid://shopify/DiscountCodeNode/'+id,discount:{
+    __typename:'DiscountCodeBasic',tags:['scwoo-'+hash.slice(0,48),'storeclone-original-expiry-'+couponExpiry.slice(0,10)],
+    status:'SCHEDULED',startsAt:'2099-01-01T00:00:00Z',endsAt:null,asyncUsageCount:0,usageLimit:1,appliesOncePerCustomer:false,
+    codes:closedPage([{code:code.toUpperCase()}]),minimumRequirement:null,context:{__typename:'DiscountBuyerSelectionAll'},
+    combinesWith:{orderDiscounts:false,productDiscounts:false,shippingDiscounts:false},
+    customerGets:{items:{__typename:'AllDiscountItems'},value:{__typename:'DiscountPercentage',percentage:0.07}}
+   }}));
+   const isLinkFixture=()=>location.pathname==='/additional';
+   const isCollectionFixture=()=>isLinkFixture()&&sessionStorage.getItem('mock-collection-preview')==='yes';
+   const isOrderAuditFixture=()=>orderAction||isLinkFixture()&&sessionStorage.getItem('mock-order-audit')==='yes';
+   const customerAuditProfile={id:'gid://shopify/Customer/101',updatedAt:'2026-12-01T00:00:00Z',firstName:'Test',lastName:'Changed',tags:[customerAuditTag],defaultEmailAddress:{emailAddress:'fixture@example.com'},addressesV2:{nodes:[],pageInfo:{hasNextPage:false}}};
+   const isCutover=()=>location.pathname==='/cutover';
+   let wordpressPage=null;
+   const money=amount=>({shopMoney:{amount,currencyCode:'USD'}});
+   const auditIdentity={id:'gid://shopify/Order/73',tags:[],sourceIdentifier:auditTag};
+   const orderUpdated='2026-11-30T12:00:00Z';
+   const indexedTotal={...money('10.00'),presentmentMoney:{amount:'10.00',currencyCode:'USD'}};
+   const indexedOrder={...auditIdentity,name:'#73',updatedAt:orderUpdated,processedAt:'2020-01-01T12:00:00Z',
+    totalPriceSet:indexedTotal,currentTotalPriceSet:indexedTotal};
+   const historicalScopes=['read_orders','read_all_orders','read_products','read_customers'].map(handle=>({handle}));
+   const orderCatalogProduct={...legacy,metafield:orderAction?catalogProduct.metafield:legacy.metafield};
+   const extraProduct={id:'gid://shopify/Product/88',handle:'new-member',metafield:{value:JSON.stringify(['https://source.example.com','woo:88'])}};
+   const oneCollection={id:'gid://shopify/Collection/88',handle:'sample',updatedAt:'before',metafield:{value:JSON.stringify(['https://source.example.com','woo:category:3'])}};
+   const collectionMembers=[{id:legacy.id}];
+   const inlineSource={id:21,media_type:'image',mime_type:'image/webp',source_url:'https://source.example.com/wp-content/uploads/guide.webp',alt_text:'Attachment title'};
+   const inlineUrl='https://cdn.shopify.com/s/files/1/1234/files/'+inlineFilename+'?v=72';
+   const auditPage={id:'gid://shopify/Page/12',__typename:'Page',handle:'wp-guide',title:'WP guide & care',isPublished:false,templateSuffix:null,
+    body:'<p><a href="https://source.example.com/help/">Help</a></p><img src="'+inlineUrl+'" alt="Texture">'};
+   const readyImage={id:'gid://shopify/MediaImage/21',__typename:'MediaImage',image:{url:inlineUrl},alt:inlineSource.alt_text,fileStatus:'READY',updatedAt:'2026-11-30T00:00:00Z'};
+   const readyVideo={id:'gid://shopify/Video/22',__typename:'Video',filename:videoFilename,alt:'Guide clip',fileStatus:'READY',status:'READY',
+    originalSource:{mimeType:'video/mp4'},sources:[{mimeType:'video/mp4',url:'https://cdn.shopify.com/videos/c/vp/fixture.mp4'}]};
    window.fetch=async(input,opts)=>{
      const url=String(input);
      if(url.startsWith('shopify:admin/')){
-       const {query,variables}=JSON.parse(opts.body);let data;
+       const {query:document,variables}=JSON.parse(opts.body);let data;
+       const name=(discountAction?discountOperationNames:orderAction?orderOperationNames:catalogAction?catalogOperationNames:customerAction?customerOperationNames:operationNames)[document];
+       const query=!name?document:document.startsWith('{')?'query '+name+document:
+        document.replace(/^(query|mutation)(?: \w+)?/,'$1 '+name);
+       if(nativeAudit&&(!/^\s*(?:query(?=[\s({])|\{)/.test(document)||/\b(?:mutation|subscription)\b/.test(document))){
+         writes.push({unexpectedMutation:true});throw Error('Native audit admitted a non-query operation');
+       }
+       if(catalogAction&&/^query StoreClone(?:Catalog|Collection|Redirect)/.test(query))catalogReads.push({name:/^query (\w+)/.exec(query)[1],variables});
+       if(orderAction)orderReads.push(/^query (\w+)/.exec(query)?.[1]);
+       if(discountAction&&query.startsWith('query DiscountAudit'))discountReads.push(/^query (\w+)/.exec(query)[1]);
        if(query.startsWith('query HostedIdentity')||query.startsWith('query Destination')||query.startsWith('query FullStoreIdentity'))data={shop};
-       else if(query.startsWith('query StoreCloneState'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:saved?{value:JSON.stringify(saved),compareDigest:digest}:null}};
-       else if(query.startsWith('query WooSavedConnection'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:JSON.parse(localStorage.getItem('mock-woo-connection'))}};
-       else if(query.startsWith('mutation WooSaveConnection')){const {value,compareDigest}=variables.fields[0];if(compareDigest!==(JSON.parse(localStorage.getItem('mock-woo-connection'))?.compareDigest??null))throw Error('Woo digest mismatch');const metafield={value,compareDigest:value};localStorage.setItem('mock-woo-connection',JSON.stringify(metafield));data={metafieldsSet:{metafields:[metafield],userErrors:[]}}}
-       else if(query.startsWith('mutation StoreCloneSave')){const f=variables.fields[0];if(f.compareDigest!==digest)throw Error('Checkpoint digest mismatch');saved=JSON.parse(f.value);window.__saved=saved;digest='r'+(++rev);data={metafieldsSet:{metafields:[{compareDigest:digest}],userErrors:[]}}}
-       else if(query.startsWith('query HistoryPermissions'))data={shop,currentAppInstallation:{accessScopes:[{handle:'write_customers'}]}};
-       else if(query.startsWith('query FullRunLedger'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:fullRun?{value:JSON.stringify(fullRun),compareDigest:fullDigest}:null}};
-       else if(query.startsWith('mutation FullRunSave')){const f=variables.fields[0];if(f.compareDigest!==fullDigest)throw Error('Full run checkpoint mismatch');fullRun=JSON.parse(f.value);fullDigest='f'+(++fullRev);data={metafieldsSet:{metafields:[{compareDigest:fullDigest}],userErrors:[]}}}
-       else if(query.startsWith('query HistoryLock'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:history?{value:JSON.stringify(history),compareDigest:historyDigest}:null}};
-       else if(query.startsWith('mutation HistoryCheckpoint')){const f=variables.fields[0];if(f.compareDigest!==historyDigest)throw Error('History checkpoint mismatch');history=JSON.parse(f.value);historyDigest='h'+(++historyRev);data={metafieldsSet:{metafields:[{compareDigest:historyDigest}],userErrors:[]}}}
-       else if(query.startsWith('query HistoryCustomer'))data={customers:{nodes:[],pageInfo:{hasNextPage:false}}};
-       else if(query.startsWith('mutation HistoryCustomerCreate')){writes.push({customer:true});data={customerCreate:{customer:{id:'gid://shopify/Customer/1'},userErrors:[]}}}
-       else if(query.startsWith('query StockLocations'))data={locations:{nodes:[],pageInfo:{hasNextPage:false}}};
-       else if(query.startsWith('query ProductHandles'))data={products:{nodes:[],pageInfo:{hasNextPage:false}}};
-       else if(query.startsWith('query CollectionHandles'))data={collections:{nodes:[],pageInfo:{hasNextPage:false}}};
+       else if(catalogAction&&query.startsWith('query StoreCloneCatalogAuditTarget'))data={shop:auditShop};
+       else if(catalogAction&&/^query StoreClone(?:ContentAuditTarget|WordPressMediaShop)\b/.test(query))data={shop:auditShop};
+       else if(catalogAction&&query.startsWith('query StoreCloneContentAuditBlogs'))data={blogs:closedPage([])};
+       else if(catalogAction&&query.startsWith('query StoreCloneContentAuditFields')){
+         if(JSON.stringify(variables.ids)!==JSON.stringify([auditPage.id]))throw Error('Unexpected WordPress content detail lookup');
+         data={shop:auditShop,nodes:[auditPage]};
+       }
+       else if(catalogAction&&query.startsWith('query StoreCloneWordPressFiles')){
+         const matches=new Map([[inlineFilename,readyImage],[videoFilename,readyVideo]]);
+         data={shop:auditShop};
+         for(const [key,filter] of Object.entries(variables))if(/^q\d+$/.test(key)){
+           const index=key.slice(1);
+           if(!variables['on'+index]||!filter.startsWith('filename:'))throw Error('Unexpected WordPress file lookup');
+           const match=matches.get(JSON.parse(filter.slice('filename:'.length)));
+           data['f'+index]=closedPage(match?[match]:[]);
+         }
+       }
+       else if(catalogAction&&query.startsWith('query StoreCloneCatalogCounts')){
+         const count=includesAuditCollections()?exactCount(2):exactOne;
+         data={shop:auditShop,productsCount:storefrontRequested?exactOne:count,productVariantsCount:storefrontRequested?exactCount(2):count};
+       }
+       else if(catalogAction&&query.startsWith('query StoreCloneCatalogProducts')){
+         data={shop:auditShop,products:closedPage(storefrontRequested?[storefrontProduct]:includesAuditCollections()?[catalogProduct,spareShopifyProduct]:[catalogProduct])};
+       }
+       else if(catalogAction&&query.startsWith('query StoreCloneCatalogVariants')){
+         data={shop:auditShop,productVariants:closedPage(storefrontRequested?storefrontVariants:includesAuditCollections()?[catalogVariant,spareShopifyVariant]:[catalogVariant])};
+       }
+       else if(catalogAction&&query.startsWith('query StoreCloneRedirectCounts')){
+         data={shop:auditShop,currentAppInstallation:navApp,urlRedirectsCount:exactCount(redirectRows.length)};
+       }
+       else if(catalogAction&&query.startsWith('query StoreCloneRedirectCensus')){
+         if(variables.filter!==null||variables.first!==200)throw Error('Unexpected redirect census page');
+         data={shop:auditShop,currentAppInstallation:navApp,urlRedirects:closedPage(redirectRows)};
+       }
+       else if(catalogAction&&query.startsWith('query StoreCloneCatalogLocation')){
+         if(variables.location!==warehouse)throw Error('Unexpected catalog location');
+         data={shop:auditShop,location:{id:warehouse}};
+       }
+       else if(catalogAction&&query.startsWith('query StoreCloneCatalogInventory')){
+         const ids=includesAuditCollections()?[inventoryItem,spareInventory]:[inventoryItem];
+         if(variables.location!==warehouse||JSON.stringify(variables.ids)!==JSON.stringify(ids))throw Error('Unexpected available inventory lookup');
+         data={shop:auditShop,nodes:ids.map(id=>({id,tracked:true,inventoryLevel:{location:{id:warehouse},quantities:[{name:'available',quantity:7}]}}))};
+       }
+       else if(catalogAction&&includesAuditCollections()&&query.startsWith('query StoreCloneCollectionCounts')){
+         data={shop:auditShop,collectionsCount:exactOne,onlinePublished:exactOne,onlineUnpublished:exactCount(0)};
+       }
+       else if(catalogAction&&includesAuditCollections()&&query.startsWith('query StoreCloneCollectionCensus')){
+         data={shop:auditShop,collections:closedPage([includedCollection])};
+       }
+       else if(catalogAction&&includesAuditCollections()&&query.startsWith('query StoreCloneCollectionPublication')){
+         const {id,updatedAt,productsCount}=includedCollection;
+         if(!['published_status:published','published_status:unpublished'].includes(variables.filter))throw Error('Missing collection publication filter');
+         data={shop:auditShop,collections:closedPage(variables.filter==='published_status:published'?[{id,updatedAt,productsCount}]:[])};
+       }
+       else if(orderAction&&query.startsWith('query StoreCloneOrderIndexCount')){
+         data={shop:auditShop,ordersCount:exactOne,currentAppInstallation:{id:'gid://shopify/AppInstallation/1',accessScopes:historicalScopes}};
+       }
+       else if(orderAction&&query.startsWith('query StoreCloneOrderIndexPage')){
+         if(variables.first!==110||variables.filter!==null)throw Error('Unexpected Shopify historical order page');
+         data={shop:auditShop,orders:{nodes:[indexedOrder],pageInfo:{hasNextPage:false}}};
+       }
+       else if(discountAction&&query.startsWith('query DiscountAuditShop'))data={shop:auditShop,currentAppInstallation:{accessScopes:[{handle:'read_discounts'}]}};
+       else if(discountAction&&query.startsWith('query DiscountAuditDestination')){
+         if(variables.after!==null)throw Error('Unexpected discount pagination cursor');
+         data={discountNodes:closedPage(discounts)};
+       }
+       else if((query.startsWith('query ReadAppField')&&variables.key==='workspace_v1'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:saved?{value:JSON.stringify(saved),compareDigest:digest}:null}};
+       else if((query.startsWith('query ReadAppField')&&variables.key==='woo_connection_v1'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:JSON.parse(localStorage.getItem('mock-woo-connection'))}};
+       else if((query.startsWith('mutation WriteAppField')&&variables.fields[0].key==='woo_connection_v1')){const {value,compareDigest}=variables.fields[0];if(compareDigest!==(JSON.parse(localStorage.getItem('mock-woo-connection'))?.compareDigest??null))throw Error('Woo digest mismatch');const metafield={value,compareDigest:value};localStorage.setItem('mock-woo-connection',JSON.stringify(metafield));data={metafieldsSet:{metafields:[metafield],userErrors:[]}}}
+       else if((query.startsWith('mutation WriteAppField')&&variables.fields[0].key==='workspace_v1')){const f=variables.fields[0];if(f.compareDigest!==digest)throw Error('Checkpoint digest mismatch');saved=JSON.parse(f.value);window.__saved=saved;digest='r'+(++rev);data={metafieldsSet:{metafields:[{compareDigest:digest}],userErrors:[]}}}
+       else if(query.startsWith('query HistoryPermissions'))data={shop,currentAppInstallation:{accessScopes:orderAction?historicalScopes:['write_customers','write_products','read_orders','read_all_orders','write_content',...(isCutover()?['write_orders']:[])].map(handle=>({handle}))}};
+       else if(query.startsWith('query WooReconcilePages'))data={pages:closedPage(catalogAction?[auditPage]:wordpressPage?[wordpressPage]:[])};
+       else if(query.startsWith('query WooMediaLookup')){
+         if(variables.q!=='filename:"'+inlineFilename+'"')throw Error('Unexpected inline image lookup');
+         data={files:closedPage([readyImage])};
+       }
+       else if(query.startsWith('mutation HistoryContentCreate')){
+         const {input}=variables;
+         const body='<p><a href="https://source.example.com/help/">Help</a></p><img src="'+inlineUrl+'" alt="Texture">';
+         if(!history?.pending||input.handle!=='wp-guide'||input.title!=='WP guide & care'||input.isPublished!==false||input.body!==body)throw Error('Unexpected WordPress draft');
+         wordpressPage={...input,id:'gid://shopify/Page/12',__typename:'Page'};
+         writes.push({page:input.handle});
+         data={pageCreate:{page:wordpressPage,userErrors:[]}};
+       }
+       else if(query.startsWith('query WooReconcileContent'))data={node:wordpressPage?.id===variables.id?wordpressPage:null};
+       else if(query.startsWith('query OrderDuplicateIdentity')&&isOrderAuditFixture()){
+         if(!variables.q.includes(auditTag))throw Error('Unexpected WooCommerce order identity');
+         data={orders:{nodes:[auditIdentity],pageInfo:{hasNextPage:false}}};
+       }
+       else if(query.startsWith('query ImportedOrderMoney')&&isOrderAuditFixture())data={order:{...auditIdentity,updatedAt:orderUpdated,processedAt:'2020-01-01T12:00:00Z',closedAt:'2020-01-02T12:00:00Z',displayFinancialStatus:'PENDING',displayFulfillmentStatus:'FULFILLED',totalPriceSet:money('10.00'),totalTaxSet:money('0.00'),currentTotalPriceSet:money('10.00'),currentTotalTaxSet:money('0.00'),totalReceivedSet:money('0.00'),totalRefundedSet:money('0.00'),netPaymentSet:money('0.00'),transactionsCount:{count:0,precision:'EXACT'},transactions:[],customer:null,billingAddress:null,lineItems:{nodes:[{variant:null}],pageInfo:{hasNextPage:false}}}};
+       else if(query.startsWith('query OrderLineAudit')&&isOrderAuditFixture())data={order:{id:auditIdentity.id,updatedAt:orderUpdated,discountCodes:[],shippingLines:{nodes:[],pageInfo:{hasNextPage:false}},lineItems:{nodes:[{title:linkSource.name,quantity:1,currentQuantity:1,sku:linkSource.sku,requiresShipping:true,variant:null,customAttributes:[{key:'WooCommerce product ID',value:'87'},{key:'WooCommerce variation ID',value:''},{key:'Original subtotal',value:'10.00'}],originalTotalSet:money('10.00'),discountAllocations:[],taxLines:[]}],pageInfo:{hasNextPage:false}}}};
+       else if(query.startsWith('query HistoryVariants')&&isOrderAuditFixture())data={product:{...orderCatalogProduct,hasOnlyDefaultVariant:true,variants:{nodes:[{...linkVariant,inventoryItem:{requiresShipping:true}}],pageInfo:{hasNextPage:false}}}};
+       else if((query.startsWith('query ReadAppField')&&variables.key==='full_run_v2'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:fullRun?{value:JSON.stringify(fullRun),compareDigest:fullDigest}:null}};
+       else if((query.startsWith('mutation WriteAppField')&&variables.fields[0].key==='full_run_v2')){const f=variables.fields[0];if(f.compareDigest!==fullDigest)throw Error('Full run checkpoint mismatch');fullRun=JSON.parse(f.value);fullDigest='f'+(++fullRev);data={metafieldsSet:{metafields:[{compareDigest:fullDigest}],userErrors:[]}}}
+       else if((query.startsWith('query ReadAppField')&&variables.key==='history_pending_v1'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:history?{value:JSON.stringify(history),compareDigest:historyDigest}:null}};
+       else if((query.startsWith('mutation WriteAppField')&&variables.fields[0].key==='history_pending_v1')){const f=variables.fields[0];if(f.compareDigest!==historyDigest)throw Error('History checkpoint mismatch');history=JSON.parse(f.value);historyDigest='h'+(++historyRev);data={metafieldsSet:{metafields:[{compareDigest:historyDigest}],userErrors:[]}}}
+       else if(query.startsWith('query HistoryCustomer'))data={customers:{nodes:variables.q.includes(customerAuditTag)&&customerAction?[customerAuditProfile]:customer?[customer]:[],pageInfo:{hasNextPage:false}}};
+       else if(query.startsWith('query MergeCustomer'))data={customer:variables.id===customerAuditProfile.id?customerAuditProfile:customer};
+       else if(customerAction&&query.startsWith('query WooBulkCustomerLatest'))data={customers:{nodes:[{id:customerAuditProfile.id}]}};
+       else if(customerAction&&query.startsWith('query WooBulkCustomerCount')){if(variables.q!=='id:<=101')throw Error('Unbounded customer count');data={customersCount:{count:1,precision:'EXACT'}};}
+       else if(customerAction&&query.startsWith('query WooBulkCustomerIdentities')){if(variables.q!=='id:<=101')throw Error('Unbounded customer index');data={customers:{nodes:[customerAuditProfile],pageInfo:{hasNextPage:false}}};}
+       else if(customerAction&&query.startsWith('query WooCustomerAuditProfiles')){if(JSON.stringify(variables.ids)!==JSON.stringify([customerAuditProfile.id]))throw Error('Unexpected customer audit lookup');data={nodes:[customerAuditProfile]};}
+       else if(query.startsWith('mutation HistoryCustomerCreate')){const input=variables.input;writes.push({customer:true});customer={id:'gid://shopify/Customer/1',firstName:input.firstName,lastName:input.lastName,tags:input.tags,defaultEmailAddress:{emailAddress:input.email},addressesV2:{nodes:input.addresses,pageInfo:{hasNextPage:false}}};data={customerCreate:{customer:{id:customer.id},userErrors:[]}}}
+       else if(query.startsWith('query StockLocations'))data={locations:{
+        nodes:catalogAction?[{id:warehouse,name:'Audit warehouse',isActive:true},{id:'gid://shopify/Location/45',name:'Other warehouse',isActive:true}]:[],
+        pageInfo:{hasNextPage:false}
+       }};
+       else if(query.startsWith('query ProductHandles'))data={products:{nodes:isCollectionFixture()?[{...legacy,metafield:{value:JSON.stringify(['https://source.example.com','woo:87'])}},extraProduct]:isOrderAuditFixture()?[orderCatalogProduct]:isLinkFixture()?[legacy]:[],pageInfo:{hasNextPage:false}}};
+       else if(query.startsWith('query CollectionHandles'))data={collections:{nodes:isCollectionFixture()?[oneCollection]:[],pageInfo:{hasNextPage:false}}};
+       else if(query.startsWith('query MappedCollectionMembers'))data={collection:{...oneCollection,products:{nodes:collectionMembers,pageInfo:{hasNextPage:false}}}};
+       else if(query.startsWith('mutation MergeCollectionMembers')){
+         const {id,sourcesToCreate}=variables.collection;
+         const [item]=sourcesToCreate[0].source.inclusion.selections;
+         if(id!==oneCollection.id||item.productId!==extraProduct.id||!history?.pending||collectionMembers.length!==1)throw Error('Unexpected collection update');
+         collectionMembers.push({id:item.productId});writes.push({updated:id});
+         data={collectionUpdate:{collection:{id},job:null,userErrors:[]}};
+       }
+       else if(query.startsWith('query CutoverProduct'))data={product:legacy};
+       else if(query.startsWith('mutation CutoverPrices')){
+         const [patch]=variables.variants;
+         if(!shippingFixture||!history?.pending||variables.id!==legacy.id||variables.variants.length!==1||patch.id!==linkVariant.id||Object.keys(patch).length!==2)throw Error('Unexpected variant update');
+         if(patch.inventoryPolicy==='CONTINUE'){
+          linkVariant.inventoryPolicy=patch.inventoryPolicy;writes.push({backorder:patch.id});
+         }else{
+          if(JSON.stringify(patch.inventoryItem)!=='{"requiresShipping":true}')throw Error('Unexpected shipping update');
+          linkVariant.inventoryItem.requiresShipping=true;writes.push({shipping:patch.id});
+         }
+         data={productVariantsBulkUpdate:{productVariants:[{id:patch.id}],userErrors:[]}};
+       }
+       else if(query.startsWith('query StoreCloneLinkSkus'))data={productVariants:legacy.variants};
+       else if(query.startsWith('mutation StoreCloneLinkSource')){
+         const f=variables.fields[0];
+         if(f.ownerId!==legacy.id||f.compareDigest!==null||legacy.metafield||!history?.pending)throw Error('Unexpected product link');
+         legacy.metafield={value:f.value};writes.push({linked:legacy.id});
+         data={metafieldsSet:{metafields:[legacy.metafield],userErrors:[]}};
+       }
        else if(query.startsWith('query WooDuplicateVariants'))data={productVariants:{nodes:[],pageInfo:{hasNextPage:false}}};
        else if(query.startsWith('query ExistingProduct'))data={productByIdentifier:null};
        else if(query.startsWith('query ExistingCollection'))data={collectionByIdentifier:null};
@@ -68,20 +320,114 @@ try{
        else throw Error('Unexpected Shopify operation '+query.slice(0,50));
        return new Response(JSON.stringify({data}),{status:200,headers:{'Content-Type':'application/json'}});
      }
+     if(catalogAction)catalogSourceReads.push(url);
+     if(catalogAction&&url.startsWith(storefrontOrigin+'/')){
+       if(url!==storefrontOrigin+'/products.json?limit=250&page=1'||opts?.credentials!=='omit'||opts.redirect!=='error'||opts.headers?.Authorization){
+         throw Error('Unexpected anonymous Shopify storefront request');
+       }
+       storefrontRequested=true;
+       return Response.json({products:[publicProduct]});
+     }
      if(url.includes('/wp-json/wc/v3/settings/general/woocommerce_currency'))return new Response(JSON.stringify({value:'USD'}),{status:200});
-     if(url.includes('/wp-json/wc/v3/customers'))return new Response(JSON.stringify([{id:1,email:'fixture@example.com',first_name:'Test',last_name:'Person',billing:{},shipping:{}}]),{status:200,headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+     if(discountAction&&url.includes('/wp-json/wc/v3/coupons')){
+       const params=new URL(url).searchParams;
+       if(opts.method!=='GET'||opts.credentials!=='omit'||params.get('page')!=='1'||params.get('orderby')!=='id'||params.get('order')!=='asc'||
+          !params.get('_fields')?.split(',').includes('date_expires_gmt'))throw Error('Unexpected WooCommerce coupon census');
+       return new Response(JSON.stringify(coupons),{headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
+     }
+     if(catalogAction&&url.includes('/wp-json/wc/v3/products')){
+       const u=new URL(url),path=u.pathname.split('/wc/v3/')[1];
+       if(opts.method!=='GET'||opts.credentials!=='omit'||opts.redirect!=='error')throw Error('Unexpected WooCommerce catalog request');
+       if(path==='products/categories'||path==='products/brands'){
+         if(!includesAuditCollections()||u.searchParams.get('hide_empty')!=='false')throw Error('Unexpected WooCommerce term census');
+         const rows=path==='products/categories'?[auditCategory]:[];
+         return new Response(JSON.stringify(rows),{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':String(rows.length)}});
+       }
+       if(u.searchParams.get('status')!=='any')throw Error('The WooCommerce product census excluded a status');
+       const changed=sessionStorage.getItem('mock-catalog-change')==='yes',color=changed?'Pale pink':'Pink';
+       const date_modified_gmt=catalogStamp.slice(0,-1);
+       const parent={...linkSource,type:'variable',permalink:'https://source.example.com'+redirectPath+'/',date_modified_gmt,tax_status:'taxable',description:'',tags:[],brands:[],categories:[auditCategory],
+        attributes:[{id:1,name:'Color',variation:true}],variations:[880]};
+       const variation={id:880,parent_id:87,sku:linkVariant.sku,date_modified_gmt,status:'publish',price:'10.00',regular_price:'10.00',
+        virtual:false,manage_stock:true,stock_quantity:changed?9:7,stock_status:'instock',backorders:'no',attributes:[{id:1,name:'Color',option:color}]};
+       if(!['products','products/87/variations'].includes(path))throw Error('Unexpected WooCommerce catalog endpoint');
+       wooStamps.push([path,date_modified_gmt]);
+       const rows=path.endsWith('/variations')?[variation]:includesAuditCollections()?[parent,spareWooProduct]:[parent];
+       return new Response(JSON.stringify(rows),{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':'1'}});
+     }
+     if(url.includes('/wp-json/wc/v3/customers')){
+       const params=new URL(url).searchParams,per=Number(params.get('per_page')),page=Number(params.get('page'));
+       const rows=[{id:1,email:'fixture@example.com',first_name:'Test',last_name:'Person',billing:{},shipping:{}}];
+       if(customerAction&&sessionStorage.getItem('mock-missing-customer')==='yes')rows.push({
+        id:2,email:'missing-customer@example.test',first_name:'Synthetic',last_name:'Customer',shipping:{},
+        billing:{address_1:'Fixture Mailing Road',city:'Austin',country:'US',state:'TX',postcode:'78701',phone:'+15125550104'}
+       });
+       if(params.get('order')==='desc')rows.reverse();
+       const paged=rows.slice((page-1)*per,page*per);
+       const body=params.get('_fields')==='id'?paged.map(({id})=>({id})):paged;
+       return new Response(JSON.stringify(body),{status:200,headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':String(Math.ceil(rows.length/per))}});
+     }
+     if(url.includes('/wp-json/wc/v3/orders')&&isCutover()){
+       const params=new URL(url).searchParams,per=Number(params.get('per_page')),page=Number(params.get('page'));
+       if(params.has('modified_after')||params.has('modified_before')||params.has('dates_are_gmt'))throw Error('The cutover audit must pin dates locally');
+       const recent={id:2,date_modified_gmt:'2026-09-28T01:00:00'};
+       const all=[{id:1,date_modified_gmt:'2020-01-01T12:00:00'},recent],include=params.get('include');
+       const rows=include?all.filter(row=>include.split(',').includes(String(row.id))):all;
+       return new Response(JSON.stringify(rows.slice((page-1)*per,page*per)),{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':String(Math.ceil(rows.length/per))}});
+     }
+     if(url.includes('/wp-json/wc/v3/orders')&&isOrderAuditFixture()){
+       const present={
+        id:73,number:'73',status:'completed',currency:'USD',date_created_gmt:'2020-01-01T12:00:00',
+        date_modified_gmt:'2020-01-02T12:00:00',date_paid_gmt:'2020-01-01T12:05:00',date_completed_gmt:'2020-01-02T12:00:00',
+        billing:{first_name:'Private fixture name',address_1:'Private fixture road',city:'Portland',country:'US',email:'fixture-buyer@example.com',phone:'+12025550197'},
+        total:'10.00',total_tax:'0.00',shipping_total:'0.00',discount_total:'0.00',line_items:[{product_id:87,variation_id:0,name:linkSource.name,sku:linkSource.sku,quantity:1,total:'10.00',subtotal:'10.00',total_tax:'0.00'}]
+       };
+       if(!orderAction)return new Response(JSON.stringify([present]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+       const params=new URL(url).searchParams,fields=params.get('_fields'),include=params.get('include');
+       if(opts.method!=='GET'||params.get('page')!=='1'||params.get('orderby')!=='id'||params.get('order')!=='asc'||
+          params.has('modified_after')||params.has('modified_before'))throw Error('Unexpected historical order source request');
+       const absent={id:74,number:'74',status:'pending',currency:'USD',date_created_gmt:'2020-02-03T12:00:00',date_modified_gmt:'2020-02-03T12:00:00',total:'5.00'};
+       orderSourceReads.push({fields,include});
+       if(include==='73'&&!fields&&params.get('per_page')==='1')return new Response(JSON.stringify([present]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+       if(include||fields!=='id,date_modified_gmt,number,date_created_gmt,total,currency,status'||params.get('per_page')!=='100')throw Error('Unexpected indexed order detail request');
+       const census=[present,absent].map(row=>Object.fromEntries(fields.split(',').map(key=>[key,row[key]])));
+       return new Response(JSON.stringify(census),{headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
+     }
+     if(catalogAction&&url.includes('/wp-json/wp/v2/')&&(opts?.credentials!=='omit'||opts.redirect!=='error'||opts.headers?.Authorization)){
+       throw Error('Unexpected public WordPress audit request');
+     }
+     if(url.includes('/wp-json/wp/v2/media')){
+       const params=new URL(url).searchParams;
+       if(catalogAction&&!params.has('include'))return Response.json([
+         inlineSource,
+         {id:22,media_type:'file',mime_type:'video/mp4',source_url:'https://source.example.com/wp-content/uploads/guide.mp4',alt_text:'Guide clip'},
+         {...inlineSource,id:23,source_url:'https://source.example.com/wp-content/uploads/missing.webp'},
+       ],{headers:{'X-WP-Total':'3','X-WP-TotalPages':'1'}});
+       if(params.get('include')!=='21')throw Error('Unexpected WordPress attachment lookup');
+       return new Response(JSON.stringify([inlineSource]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+     }
+     if(catalogAction&&url.includes('/wp-json/wp/v2/posts'))return Response.json([],{headers:{'X-WP-Total':'0','X-WP-TotalPages':'0'}});
+     if(url.includes('/wp-json/wp/v2/pages'))return new Response(JSON.stringify([
+       {id:8,status:'publish',slug:'wp-guide',title:{rendered:'WP guide &amp; care'},content:{rendered:'<p><a href="/help/" onclick="unsafe()">Help</a></p><img class="wp-image-21" src="/wp-content/uploads/guide.webp" alt="Texture" onerror="unsafe()">'}},
+       {id:9,status:'publish',slug:'wp-fashion',title:{rendered:'WP fashion'},content:{rendered:'<p>Fashion</p>'+Array.from({length:111},(_,i)=>'<img src="/wp-content/uploads/'+(i%92)+'.png">').join('')}}
+     ]),{headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
+     if(url.includes('/wp-json/wc/v3/products/categories')&&isCollectionFixture())return new Response(JSON.stringify([{id:3,name:'Sample',slug:'sample'}]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
      if(url.includes('/wp-json/wc/v3/products/categories'))return new Response(JSON.stringify([
        {id:1,name:'Sample catalog category',slug:'sample-catalog-category'},
        {id:2,name:'Other catalog category',slug:'other-catalog-category'},
      ]),{status:200,headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
-     if(url.includes('/wp-json/wc/v3/products'))return new Response('[]',{status:200,headers:{'X-WP-Total':'0','X-WP-TotalPages':'0'}});
+     if(url.includes('/wp-json/wc/v3/products')){
+       const fixture=sessionStorage.getItem('mock-source-changed')==='yes'?{...linkSource,virtual:true}:linkSource;
+       const rows=isCollectionFixture()?[87,88].map(id=>({id,status:'publish',categories:[{id:3}]})):isLinkFixture()||orderAction?[fixture]:[];
+       return new Response(JSON.stringify(rows),{status:200,headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':rows.length?'1':'0'}});
+     }
      if(url.startsWith('https://source.example.com/'))return new Response(JSON.stringify(new URL(url).pathname==='/collections.json'?{collections:[]}:{products}),{status:200,headers:{'Content-Type':'application/json'}});
      return original(input,opts);
    };
- },translations);
+ },{messages:translations,auditTag,customerAuditTag,discountCases,operationNames,customerOperationNames,catalogOperationNames,orderOperationNames,discountOperationNames,inlineFilename,videoFilename});
  await page.goto(base);
  const heading=async text=>page.waitForFunction(t=>document.querySelector('s-page')?.getAttribute('heading')===t,text,{timeout:15000});
- const action=async text=>{const target=page.locator('s-page s-button').filter({hasText:text}).first();assert.equal(await target.evaluate(el=>el.disabled),false,text+' must be enabled');return target.evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})))};
+ const action=async text=>{const target=page.locator('s-page s-button,s-admin-action s-button').filter({hasText:text}).first();assert.equal(await target.evaluate(el=>el.disabled),false,text+' must be enabled');return target.evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})))};
  const field=async(label,value)=>page.locator('[label="'+label+'"]').first().evaluate((el,v)=>{if(typeof v==='boolean')el.checked=v;else el.value=v;el.dispatchEvent(new Event(typeof v==='boolean'||el.localName==='s-select'?'change':'input',{bubbles:true,composed:true}))},value);
  const link=async text=>page.locator('s-page s-link').filter({hasText:text}).first().evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})));
  await heading('Migrations');await page.waitForFunction(()=>document.body.textContent.includes('Start your first migration'));
@@ -189,6 +535,368 @@ try{
  await confirmation.locator('s-button[slot="primary-action"]').click();await heading('Migration activity');
  await page.waitForFunction(()=>window.__saved?.active?.rows?.[0]?.state==='created');
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{customer:true},{collection:'sample-catalog-category'}]);
+ await page.goto(base+'/additional');await heading('Additional WooCommerce data');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await field('Data to migrate','product_links');await action('Scan source page');
+ const legacyRow=page.locator('s-checkbox[label*="Legacy cream · legacy-cream"]');
+ const linkButton=page.locator('s-page s-button').filter({hasText:'Link existing products'});
+ await legacyRow.waitFor({state:'attached'});
+ assert.equal(await linkButton.evaluate(el=>el.disabled),true);
+ assert.equal(await page.evaluate(()=>window.__writes.length),0);
+ const legacyLabel=await legacyRow.getAttribute('label');
+ await field(legacyLabel,false);await field('I confirm this destination and selected records',true);
+ assert.equal(await linkButton.evaluate(el=>el.disabled),true);
+ await field(legacyLabel,true);await field('I confirm this destination and selected records',true);
+ await action('Link existing products');
+ await page.getByText('1 linked · 0 skipped · 0 review',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[{linked:'gid://shopify/Product/87'}]);
+ await page.evaluate(()=>sessionStorage.setItem('mock-shipping-preview','yes'));
+ const shipping=page.locator('s-checkbox[label="Requires shipping"]');
+ const scanVariantUpdate=async(policy=false)=>{
+  await page.reload();await heading('Additional WooCommerce data');
+  await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+  await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+  await action('Continue to data selection');
+  await field('Data to migrate','product_updates');
+  assert.equal(await shipping.evaluate(el=>el.checked),false);
+  const backorders=page.locator('s-checkbox[label="Backorder policy"]');
+  assert.equal(await backorders.evaluate(el=>el.checked),false);
+  await field(policy?'Backorder policy':'Requires shipping',true);
+  await action('Scan source page');
+  const reviewed=policy?page.locator('s-checkbox[label="Backorder policy · Allow 1 · Deny 0"]'):shipping;
+  await reviewed.waitFor({state:'attached'});
+  assert.equal(await reviewed.evaluate(el=>el.checked),true);
+  assert.equal(await page.evaluate(()=>window.__writes.length),0);
+  await field('I confirm this destination and selected records',true);
+ };
+ await scanVariantUpdate();
+ await page.evaluate(()=>sessionStorage.setItem('mock-source-changed','yes'));
+ await action('Import selected records');
+ await page.getByText('Source page changed. Close the checkpoint and rescan.',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.evaluate(()=>sessionStorage.removeItem('mock-source-changed'));
+ await scanVariantUpdate();
+ await action('Import selected records');
+ await page.getByText('1 created · 0 skipped · 0 review',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[{shipping:'gid://shopify/ProductVariant/87'}]);
+ await scanVariantUpdate(true);
+ await action('Import selected records');
+ await page.getByText('1 created · 0 skipped · 0 review',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[{backorder:'gid://shopify/ProductVariant/87'}]);
+ await page.evaluate(()=>{sessionStorage.removeItem('mock-shipping-preview');sessionStorage.setItem('mock-collection-preview','yes')});
+ await page.reload();await heading('Additional WooCommerce data');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await field('Data to migrate','collection_merge');await field('Woo category slug','sample');
+ await action('Scan source page');
+ await page.locator('s-checkbox[label*="Sample · 1 present · 1 to add · 0 unmapped"]').waitFor({state:'attached'});
+ assert.equal(await page.evaluate(()=>window.__writes.length),0);
+ const addButton=page.locator('s-page s-button').filter({hasText:'Add collection members'});
+ assert.equal(await addButton.evaluate(el=>el.disabled),true);
+ await field('I confirm this destination and selected records',true);
+ await action('Add collection members');
+ await page.getByText('1 updated · 0 skipped · 0 review',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[{updated:'gid://shopify/Collection/88'}]);
+ await page.evaluate(()=>{
+  sessionStorage.removeItem('mock-collection-preview');
+  sessionStorage.removeItem('mock-shipping-preview');
+  sessionStorage.setItem('mock-order-audit','yes');
+ });
+ await page.reload();await heading('Additional WooCommerce data');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await field('Data to migrate','orders_audit');await action('Scan source page');
+ await page.locator('s-checkbox[label="Record 1 — eligible"]').waitFor({state:'attached'});
+ await field('I confirm this destination and selected records',true);await action('Prepare CSV');
+ const auditDownload=page.locator('s-button[download="storeclone-orders_audit-page-1.csv"]');
+ const auditCsv=decodeURIComponent((await auditDownload.getAttribute('href')).split(',').slice(1).join(','));
+ const [auditHeader,auditRecord]=auditCsv.replace(/^\uFEFF/,'').trimEnd().split('\r\n');
+ const auditValues=[...auditRecord.matchAll(/"((?:[^"]|"")*)"(?:,|$)/g)].map(([,value])=>value.replaceAll('""','"'));
+ const auditRow=Object.fromEntries(auditHeader.split(',').map((name,i)=>[name,auditValues[i]]));
+ assert.equal(auditRow.destination_current_total,'10.00');
+ assert.equal(auditRow.destination_current_tax,'0.00');
+ for(const name of ['order_summary_match','payment_ledger_match','line_items_match','match'])assert.equal(auditRow[name],'review',name);
+ for(const name of ['billing_address_match','buyer_email_match','buyer_phone_match'])assert.equal(auditRow[name],'missing',name);
+ for(const name of ['catalog_mapping_match','customer_link_match','closed_at_match','line_amounts_match','line_source_identity_match','shipping_lines_match','discount_codes_match'])assert.equal(auditRow[name],'matched',name);
+ assert.doesNotMatch(auditCsv,/Private fixture|12025550197|fixture-buyer@example\.com/);
+ assert.equal(await page.evaluate(()=>window.__writes.length),0);
+ await page.reload();await heading('Additional WooCommerce data');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ const customersLink=page.locator('s-page s-link[slot="secondary-actions"]').filter({hasText:'Open Customers for customer audits'});
+ assert.equal(await customersLink.getAttribute('href'),'shopify:admin/customers');
+ assert.equal(await page.locator('s-option[value="customers_audit"]').count(),0);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.goto(base+'/customer-audit');
+ await page.locator('s-admin-action[heading="StoreClone customer audit"]').waitFor({state:'attached'});
+ await page.locator('s-text-field[label="Passphrase (16–256 characters)"]').waitFor({state:'attached'});
+ assert.equal(await page.getByText('Forget saved connection',{exact:true}).count(),0);
+ await field('Passphrase (16–256 characters)',phrase);await action('Unlock saved connection');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await action('Audit all customers');
+ await page.getByText('0 matched · 0 missing · 1 review',{exact:true}).waitFor({state:'attached'});
+ const bulkAuditDownload=page.locator('s-button[download="storeclone-customer-audit-1.csv"]');
+ const bulkAuditCsv=decodeURIComponent((await bulkAuditDownload.getAttribute('href')).split(',').slice(1).join(','));
+ assert.match(bulkAuditCsv,/source_customer_hash,match,source_link_match/);
+ assert.match(bulkAuditCsv,/"review","matched","matched","review","matched"/);
+ assert.doesNotMatch(bulkAuditCsv,/fixture@example\.com|Changed|Customer\/101/);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await field('Audit scope','page');
+ await bulkAuditDownload.waitFor({state:'detached'});
+ await action('Scan source page');
+ const selectedCustomer=page.locator('s-checkbox[label="Record 1 · review"]');
+ await selectedCustomer.waitFor({state:'attached'});
+ assert.equal(await selectedCustomer.evaluate(el=>el.checked),true);
+ await action('Prepare selected CSV');
+ const customerDownload=page.locator('s-button[download="storeclone-customers_audit-page-1.csv"]');
+ const customerAuditCsv=decodeURIComponent((await customerDownload.getAttribute('href')).split(',').slice(1).join(','));
+ const [customerHeader,customerRecord]=customerAuditCsv.replace(/^\uFEFF/,'').trimEnd().split('\r\n');
+ const customerAudit=Object.fromEntries(customerHeader.split(',').map((name,i)=>[name,customerRecord.split(',')[i]?.replace(/^"|"$/g,'')]));
+ assert.equal(customerAudit.first_name_match,'matched');
+ assert.equal(customerAudit.last_name_match,'review');
+ assert.equal(customerAudit.email_match,'matched');
+ assert.equal(customerAudit.source_link_match,'matched');
+ assert.doesNotMatch(customerAuditCsv,/fixture@example\.com|Changed|Customer\/101/);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await field('Audit scope','missing');
+ await customerDownload.waitFor({state:'detached'});
+ const missingDownload=page.locator('s-button[download="storeclone-customers-1.csv"]').filter({hasText:'Download customer CSV'});
+ await action('Prepare missing customer CSV');
+ await page.getByText('0 ready · 1 existing',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await missingDownload.count(),0);
+ await page.evaluate(()=>sessionStorage.setItem('mock-missing-customer','yes'));
+ await action('Prepare missing customer CSV');
+ await page.getByText('1 ready · 1 existing',{exact:true}).waitFor({state:'attached'});
+ const missingCsv=decodeURIComponent((await missingDownload.getAttribute('href')).split(',').slice(1).join(','));
+ const missingRows=missingCsv.replace(/^\uFEFF/,'').trimEnd().split('\r\n');
+ assert.equal(missingRows.length,2);
+ assert.match(missingRows[0],/^First Name,Last Name,Email,Phone,Accepts Email Marketing,Accepts SMS Marketing/);
+ assert.match(missingRows[1],/^"Synthetic","Customer","missing-customer@example\.test","\+15125550104","no","no"/);
+ assert.doesNotMatch(missingCsv,/fixture@example\.com|Customer\/101/);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.evaluate(()=>sessionStorage.removeItem('mock-missing-customer'));
+ await action('Close');
+ assert.equal(await page.evaluate(()=>window.__closed),true);
+ await page.goto(base+'/catalog-audit');
+ await page.locator('s-admin-action[heading="StoreClone catalog audit"]').waitFor({state:'attached'});
+ await field('Passphrase (16–256 characters)',phrase);await action('Unlock saved connection');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ const catalogContinue=page.locator('s-admin-action s-button').filter({hasText:'Continue to data selection'});
+ assert.equal(await catalogContinue.evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>window.__catalogReads),[]);
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ const auditLocation='gid://shopify/Location/44';
+ await page.locator('s-option[value="'+auditLocation+'"]').waitFor({state:'attached'});
+ assert.equal(await page.locator('s-select[label="Shopify inventory location"]').evaluate(el=>el.value),'');
+ await field('Shopify inventory location',auditLocation);
+ const includeCollections=page.locator('s-checkbox[label="Include collections and their members"]');
+ assert.equal(await includeCollections.evaluate(el=>el.checked),false);
+ const includeRedirects=page.locator('s-checkbox[label="Include product redirects"]');
+ assert.equal(await includeRedirects.evaluate(el=>el.checked),false);
+ const catalogDownload=page.locator('s-button[download="storeclone-catalog-audit-1.csv"]').filter({hasText:'Download catalog audit CSV'});
+ async function csvRows(download){
+  const csv=decodeURIComponent((await download.getAttribute('href')).split(',').slice(1).join(','));
+  const [header,...lines]=csv.replace(/^\uFEFF/,'').trimEnd().split('\r\n');
+  return lines.map(line=>{
+   const values=[...line.matchAll(/"((?:[^"]|"")*)"(?:,|$)/g)].map(([,value])=>value.replaceAll('""','"'));
+   return Object.fromEntries(header.split(',').map((name,index)=>[name,values[index]]));
+  });
+ }
+ await action('Audit all products');
+ await page.getByText('2 matched · 0 need review',{exact:true}).waitFor({state:'attached'});
+ const baseline=await csvRows(catalogDownload);
+ assert.deepEqual(baseline.map(row=>[row.record,row.ownership,row.match]),[['product','matched','matched'],['variant','matched','matched']]);
+ assert.equal(baseline[1].available_quantity_match,'matched');
+ assert.equal(await page.evaluate(()=>window.__catalogReads.some(read=>/^StoreClone(?:Collection|Redirect)/.test(read.name))),false);
+ await page.evaluate(()=>{
+  sessionStorage.setItem('mock-catalog-change','yes');
+  sessionStorage.setItem('mock-audit-collections','yes');
+ });
+ await field('Include collections and their members',true);
+ await catalogDownload.waitFor({state:'detached'});
+ await action('Audit catalog and collections');
+ await page.getByText('2 matched · 2 need review',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('1 WooCommerce categories and brands · 1 Shopify collections',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('0 collections matched · 1 need review',{exact:true}).waitFor({state:'attached'});
+ const [auditedProduct,auditedVariant,...remainingAuditRows]=await csvRows(catalogDownload);
+ assert.equal(auditedProduct.options_match,'different');
+ assert.equal(auditedProduct.title_match,'matched');
+ assert.equal(auditedVariant.shopify_variant_id,'gid://shopify/ProductVariant/87');
+ assert.equal(auditedVariant.pairing,'sku');
+ for(const key of ['options_match','available_quantity_match'])assert.equal(auditedVariant[key],'different',key);
+ for(const key of ['price_match','sku_match','shipping_match','tracking_match'])assert.equal(auditedVariant[key],'matched',key);
+ const collectionAudit=remainingAuditRows.find(row=>row.record==='collection');
+ for(const [key,expected] of Object.entries({
+  source_collection_id:'woo:category:3',shopify_collection_id:'gid://shopify/Collection/3',ownership:'matched',
+  source_member_count:'1',shopify_member_count:'1',member_count_match:'matched',membership_match:'different',
+  missing_member_count:'1',extra_member_count:'1',unmapped_source_member_count:'0',unmapped_shopify_member_count:'0',
+  shopify_online_store_published:'true',publication_match:'unverified'
+ }))assert.equal(collectionAudit[key],expected,key);
+ assert.deepEqual(remainingAuditRows.filter(row=>row.record==='collection_member').map(row=>[
+  row.source_product_id,row.shopify_product_id,row.match,row.shopify_membership
+ ]),[['87','gid://shopify/Product/87','missing','absent'],['88','gid://shopify/Product/88','extra','present']]);
+ const evidence=await page.evaluate(()=>({reads:window.__catalogReads,stamps:window.__wooStamps,writes:window.__writes}));
+ assert.deepEqual(evidence.stamps,[
+  ['products','2026-11-29T08:00:00'],['products/87/variations','2026-11-29T08:00:00'],
+  ['products','2026-11-29T08:00:00'],['products/87/variations','2026-11-29T08:00:00']
+ ]);
+ assert.deepEqual(evidence.reads.filter(read=>read.name==='StoreCloneCatalogInventory').map(read=>read.variables),
+  [{ids:['gid://shopify/InventoryItem/87'],location:auditLocation},{ids:['gid://shopify/InventoryItem/87','gid://shopify/InventoryItem/88'],location:auditLocation}]);
+ assert.deepEqual(evidence.reads.filter(read=>read.name==='StoreCloneCollectionPublication').map(read=>read.variables.filter),
+  ['published_status:published','published_status:unpublished']);
+ assert.deepEqual(evidence.writes,[]);
+ await page.evaluate(()=>{
+  sessionStorage.removeItem('mock-catalog-change');
+  sessionStorage.removeItem('mock-audit-collections');
+ });
+ await field('Include collections and their members',false);
+ await field('Include product redirects',true);
+ await catalogDownload.waitFor({state:'detached'});
+ await action('Audit products and redirects');
+ await page.getByText('2 Shopify redirects · 1 stored paths and targets matched',{exact:true}).waitFor({state:'attached'});
+ const redirects=(await csvRows(catalogDownload)).filter(row=>row.record==='redirect');
+ assert.deepEqual(redirects.map(row=>[row.match,row.delivery_match]),[['matched','unverified'],['destination_only','unverified']]);
+ assert.equal(redirects[0].source_path,'/product/legacy-cream');
+ assert.equal(redirects[0].expected_target,'/products/legacy-cream');
+ assert.equal(redirects[1].destination_values_redacted,'true');
+ assert.doesNotMatch(JSON.stringify(redirects),/redact-fixture/);
+ await field('Audit data','content');
+ await catalogDownload.waitFor({state:'detached'});
+ await action('Audit WordPress content');
+ await page.getByText('2 public WordPress pages · 0 public WordPress posts',{exact:true}).waitFor({state:'attached'});
+ const contentDownload=page.locator('s-button[download]').filter({hasText:'Download content audit CSV'});
+ const [guide,missingPage]=await csvRows(contentDownload);
+ assert.deepEqual([guide.source_id,guide.destination_id,guide.title_match,guide.body_match,guide.inline_media_match,guide.publication_match,guide.match],
+  ['8','gid://shopify/Page/12','matched','matched','matched','different','different']);
+ assert.deepEqual([missingPage.source_id,missingPage.match],['9','missing']);
+ assert.doesNotMatch(JSON.stringify(guide),/<img|guide\.webp/);
+ await field('Audit data','media');
+ await contentDownload.waitFor({state:'detached'});
+ await action('Audit WordPress media');
+ await page.getByText('2 metadata matches · 1 missing · 0 need review',{exact:true}).waitFor({state:'attached'});
+ const mediaReport=await csvRows(page.locator('s-button[download]').filter({hasText:'Download media audit CSV'}));
+ assert.deepEqual(mediaReport.map(row=>[row.source_id,row.association_match,row.match]),
+  [['21','matched','metadata_matched'],['22','matched','metadata_matched'],['23','missing','missing']]);
+ assert.equal(mediaReport[0].alt_match,'matched');
+ assert.equal(mediaReport[1].mime_match,'matched');
+ assert.equal(mediaReport[1].playable_match,'rendition_available');
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await action('Close');
+ assert.equal(await page.evaluate(()=>window.__closed),true);
+ await page.goto(base+'/catalog-audit');
+ await page.locator('s-admin-action[heading="StoreClone catalog audit"]').waitFor({state:'attached'});
+ await field('Source platform','shopify');
+ const storefrontAction=page.locator('s-admin-action s-button').filter({hasText:'Audit Shopify storefront'});
+ assert.equal(await storefrontAction.evaluate(el=>el.disabled),true);
+ assert.equal(await page.locator('s-text-field[label="Passphrase (16–256 characters)"]').count(),0);
+ await field('Source Shopify storefront URL','https://catalog.example.com');
+ await field('Source price currency','usd');
+ await action('Audit Shopify storefront');
+ await page.getByText('1 exact source links · 0 legacy handle candidates · 0 conflicts',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('1 passed public field checks · 0 source products outside the observed import footprint',{exact:true}).waitFor({state:'attached'});
+ const [storefrontRow,...storefrontVariantRows]=await csvRows(page.locator('s-button[download="storeclone-storefront-catalog-audit-1.csv"]'));
+ assert.deepEqual([storefrontRow.ownership,storefrontRow.source_product_id,storefrontRow.online_store_publication_match,storefrontRow.match],
+  ['source_marker','401','matched','matched']);
+ assert.deepEqual(storefrontVariantRows.map(row=>[row.source_variant_id,row.pairing,row.price_match,row.match]),
+  [['501','options_and_sku','matched','matched'],['502','options_and_sku','matched','matched']]);
+ assert.ok(storefrontVariantRows.every(row=>row.source_stock_quantity_match==='unverified'));
+ assert.deepEqual(await page.evaluate(()=>window.__catalogSourceReads),['https://catalog.example.com/products.json?limit=250&page=1']);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await action('Close');
+ await page.goto(base+'/order-audit');
+ await page.locator('s-admin-action[heading="StoreClone order audit"]').waitFor({state:'attached'});
+ await field('Passphrase (16–256 characters)',phrase);await action('Unlock saved connection');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ const orderContinue=page.locator('s-admin-action s-button').filter({hasText:'Continue to data selection'});
+ assert.equal(await orderContinue.evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>window.__orderSourceReads),[]);
+ assert.equal(await page.getByText('Audit all historical orders',{exact:true}).count(),0);
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await action('Audit all historical orders');
+ await page.getByText('2 of 2 WooCommerce orders checked',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('0 matched · 1 missing · 0 ambiguous · 1 review',{exact:true}).waitFor({state:'attached'});
+ const ordersDownload=page.locator('s-button[download="storeclone-order-audit-1.csv"]').filter({hasText:'Download order audit CSV'});
+ const ordersCsv=decodeURIComponent((await ordersDownload.getAttribute('href')).split(',').slice(1).join(','));
+ const auditedOrders=await csvRows(ordersDownload);
+ assert.deepEqual(auditedOrders.map(row=>[row.source_order_id,row.match]),[['73','review'],['74','missing']]);
+ const [presentOrder,absentOrder]=auditedOrders;
+ assert.equal(presentOrder.source_order_hash,auditHash);
+ for(const name of ['catalog_mapping_match','line_amounts_match','line_source_identity_match'])assert.equal(presentOrder[name],'matched',name);
+ assert.equal(presentOrder.billing_address_match,'missing');
+ assert.equal(presentOrder.line_items_match,'review');
+ for(const name of ['catalog_mapping_match','billing_address_match','line_items_match'])assert.equal(absentOrder[name],'');
+ assert.doesNotMatch(ordersCsv,/Private fixture|fixture-buyer@example\.com|12025550197|gid:\/\/shopify\//);
+ const orderEvidence=await page.evaluate(()=>({reads:window.__orderReads,woo:window.__orderSourceReads,writes:window.__writes}));
+ const projected='id,date_modified_gmt,number,date_created_gmt,total,currency,status';
+ assert.deepEqual(orderEvidence.woo,[{fields:projected,include:null},{fields:null,include:'73'},{fields:projected,include:null}]);
+ assert.deepEqual(orderEvidence.reads.filter(name=>name==='StoreCloneOrderIndexPage'||name==='ImportedOrderMoney'||name==='OrderLineAudit'),
+  ['StoreCloneOrderIndexPage','ImportedOrderMoney','OrderLineAudit','StoreCloneOrderIndexPage']);
+ assert.deepEqual(orderEvidence.writes,[]);
+ await action('Close');
+ assert.equal(await page.evaluate(()=>window.__closed),true);
+ await page.goto(base+'/discount-audit');
+ await page.locator('s-admin-action[heading="StoreClone discount audit"]').waitFor({state:'attached'});
+ await field('Passphrase (16–256 characters)',phrase);await action('Unlock saved connection');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ const discountContinue=page.locator('s-admin-action s-button').filter({hasText:'Continue to data selection'});
+ assert.equal(await discountContinue.evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>window.__discountReads),[]);
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await action('Audit all discounts');
+ await page.getByText('2 WooCommerce coupons · 2 Shopify discounts',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('1 matched · 0 missing · 1 need review',{exact:true}).waitFor({state:'attached'});
+ const discountsDownload=page.locator('s-button[download="storeclone-discount-audit-1.csv"]').filter({hasText:'Download discount audit CSV'});
+ const auditedDiscounts=await csvRows(discountsDownload);
+ assert.deepEqual(auditedDiscounts.map(row=>[row.match,row.amount_match]),[['matched','matched'],['review','review']]);
+ for(const [i,row] of auditedDiscounts.entries()){
+  const ownerHash=createHash('sha256').update(JSON.stringify(['destination.myshopify.com',discountCases[i].hash])).digest('hex');
+  assert.equal(row.source_coupon_hash,ownerHash);
+  for(const key of ['identity_match','scope_match','schedule_match','original_expiry_match','usage_limit_match','recorded_usage_match'])assert.equal(row[key],'matched',key);
+  assert.equal(row.native_expiry_match,'metadata_only');
+ }
+ const discountsCsv=decodeURIComponent((await discountsDownload.getAttribute('href')).split(',').slice(1).join(','));
+ for(const {code} of discountCases)assert.ok(!discountsCsv.toLowerCase().includes(code));
+ assert.doesNotMatch(discountsCsv,/DiscountCodeNode|scwoo-/);
+ assert.deepEqual(await page.evaluate(()=>window.__discountReads),['DiscountAuditShop','DiscountAuditDestination','DiscountAuditShop']);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await action('Close');
+ assert.equal(await page.evaluate(()=>window.__closed),true);
+ await page.goto(base+'/additional');await heading('Additional WooCommerce data');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await field('Data to migrate','pages');await action('Scan source page');
+ await page.getByText('Unsupported content · 111 unresolved inline media references',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await page.locator('s-checkbox[label="Record 2 · WP fashion — review"]').evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await field('I confirm this destination and selected records',true);
+ await action('Import selected records');
+ await page.getByText('1 created · 0 skipped · 1 review',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[{page:'wp-guide'}]);
+ await page.goto(base+'/cutover');await heading('Final cutover');
+ await page.getByText('Audit all order dates. Back up the source, freeze edits and checkout, and pause automations.',{exact:true}).waitFor({state:'attached'});
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await field('Modified after (UTC, optional)','2026-09-28T00:00:00Z');
+ await field('Modified before (UTC, optional)','2026-09-29T00:00:00Z');
+ await field('I froze source and destination changes, paused automations and kept a backup.',true);
+ await action('Scan selected data');
+ const review=page.locator('s-section[heading="Review migration"]');
+ await review.waitFor({state:'attached'});
+ const totalFor=name=>review.locator('s-table-row').filter({hasText:name}).locator('s-table-cell').nth(1).textContent();
+ assert.equal(await totalFor('Historical orders'),'1');
+ assert.equal(await totalFor('Order financial reconciliation (CSV)'),'2');
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await page.goto(base+'/full-migration');await heading('WooCommerce full-store migration');
  await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
  await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
@@ -196,5 +904,8 @@ try{
  await action('Disconnect source');
  await page.locator('s-text-field[label="Passphrase (16–256 characters)"]').waitFor({state:'attached'});
  assert.deepEqual(errors,[]);
- console.log('PASS: catalog confirmation and cancel, WooCommerce connection reuse and collection-only submission (mocked Shopify host).');
-}finally{await browser.close();await new Promise(r=>server.close(r))}
+ console.log('PASS: catalog confirmation, saved connection, native audit CSVs, targeted catalog updates, cutover preview, and WordPress draft readback (mocked Shopify host).');
+}finally{
+ try{await browser?.close()}
+ finally{await new Promise(r=>server.close(r))}
+}

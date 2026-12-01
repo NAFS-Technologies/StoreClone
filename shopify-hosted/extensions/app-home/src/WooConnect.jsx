@@ -5,6 +5,7 @@ import {adminQuery} from './admin.js';
 import {forgetWooBrowser,openWooConnection,readWooConnection,rememberWooBrowser,restoreWooBrowser,sealWooConnection,wooBrowserContext,writeWooConnection} from './saved-woo.js';
 
 const sameSavedConnection = (a,b) => !!a && !!b && a.ownerId===b.ownerId && a.digest===b.digest;
+const auditOnly=typeof STORECLONE_AUDIT_ONLY!=='undefined'&&STORECLONE_AUDIT_ONLY;
 
 export function WooConnect({disabled,source,setSource,resume,session,setSession,onConnect}) {
   const [snapshot,setSnapshot] = useState(undefined), [browser,setBrowser] = useState(null), [manual,setManual] = useState(false);
@@ -74,7 +75,7 @@ export function WooConnect({disabled,source,setSource,resume,session,setSession,
           throw Error(translate('zAc'));
         }
       }
-      if (!reuse && remember && snapshot && !snapshot.value) {
+      if (!auditOnly && !reuse && remember && snapshot && !snapshot.value) {
         if (passphrase!==confirm) throw Error(translate('zAa'));
         const encrypted = await sealWooConnection(snapshot.ownerId,conn,passphrase);
         const {body} = await wooRead(conn)('settings/general/woocommerce_currency');
@@ -97,7 +98,7 @@ export function WooConnect({disabled,source,setSource,resume,session,setSession,
         const conn = await openWooConnection(snapshot.ownerId,snapshot.value,passphrase);
         await keepConnection(snapshot,conn);
       }),!passphrase)}</>}
-      {snapshot?.value&&button('zA4',()=>work(async()=>{
+      {!auditOnly&&snapshot?.value&&button('zA4',()=>work(async()=>{
         const clean = await persist(null);
         await forgetWooBrowser(browser);
         if(active.current){setSnapshot(clean);setSession(null);}
@@ -107,12 +108,12 @@ export function WooConnect({disabled,source,setSource,resume,session,setSession,
       {manual&&button('zA8',()=>{setManual(false);setKey('');setSecret('');setError('')})}
       <s-text-field label={translate('y6')} value={source} disabled={locked||resume} onInput={e=>{setSource(e.currentTarget.value);setKey('');setSecret('')}}/>
       {password('r11',key,setKey)}{password('q4',secret,setSecret)}
-      {snapshot&&!snapshot.value&&<>
+      {!auditOnly&&snapshot&&!snapshot.value&&<>
         <s-checkbox label={translate('zA0')} disabled={locked} checked={remember} onChange={e=>{setRemember(e.currentTarget.checked);setPassphrase('');setConfirm('')}}/>
         {remember&&<>{password('zA1',passphrase,setPassphrase)}{password('zA2',confirm,setConfirm)}</>}
       </>}
     </>}
     <s-checkbox label={translate('z2l')} disabled={locked} checked={authorized} onChange={e=>setAuthorized(e.currentTarget.checked)}/>
-    <s-button variant="primary" loading={busy} disabled={locked||!authorized||(reuse?!unlocked:!source||!key||!secret||snapshot&&!snapshot.value&&remember&&(!passphrase||!confirm))} onClick={connect}>{translate('z2m')}</s-button>
+    <s-button variant="primary" loading={busy} disabled={locked||!authorized||(reuse?!unlocked:!source||!key||!secret||!auditOnly&&snapshot&&!snapshot.value&&remember&&(!passphrase||!confirm))} onClick={connect}>{translate('z2m')}</s-button>
   </>;
 }

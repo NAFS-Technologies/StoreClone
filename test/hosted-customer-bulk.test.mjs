@@ -1,21 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {prepareMissingCustomerCsv} from '../shopify-hosted/extensions/app-home/src/customer-bulk.js';
+import {prepareCustomerAuditCsv,readCustomerAuditPage} from '../shopify-hosted/extensions/customer-audit/src/customer-audit.js';
 import {fingerprint} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
 
 const conn={url:'https://merchant.example',key:'fixture-key',secret:'fixture-secret'};
 const shop={myshopifyDomain:'target.myshopify.com',currencyCode:'BDT'};
 const tag=async id=>'scwoo-'+(await fingerprint([conn.url,'customers',id])).slice(0,48);
 const destination=(id,email,phone,tags=[])=>({id:`gid://shopify/Customer/${id}`,tags,defaultEmailAddress:email?{emailAddress:email}:null,defaultPhoneNumber:phone?{phoneNumber:phone}:null});
-const shopQuery=(rows,{reported=rows.length,precision='EXACT'}={})=>async(q,{q:filter}={})=>{
+const shopQuery=(rows,{reported,precision='EXACT'}={})=>async(q,{q:filter}={})=>{
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'write_customers'}]}};
-  if(q.startsWith('query WooBulkCustomerCount'))return {customersCount:{count:reported,precision}};
+  if(q.startsWith('query WooBulkCustomerLatest'))return {customers:{nodes:rows.slice(-1)}};
+  assert.match(filter,/^id:<=\d+(?: id:>\d+)?$/);
+  const [upper,after=0]=filter.match(/\d+/g).map(Number);
+  const next=rows.filter(row=>{
+    const id=Number(row.id.split('/').at(-1));
+    return id>after&&id<=upper;
+  });
+  if(q.startsWith('query WooBulkCustomerCount'))return {customersCount:{count:reported??next.length,precision}};
   assert.match(q,/^query WooBulkCustomerIdentities/);
-  const after=filter?Number(filter.slice('id:>'.length)):0;
-  const next=rows.filter(row=>Number(row.id.split('/').at(-1))>after);
   return {customers:{nodes:next.slice(0,250),pageInfo:{hasNextPage:next.length>250}}};
 };
-const wooResponse=(rows,total=rows.length)=>new Response(JSON.stringify(rows),{headers:{'X-WP-Total':String(total),'X-WP-TotalPages':String(Math.ceil(total/100))}});
+const wooResponse=(rows,total=rows.length,perPage=100)=>new Response(JSON.stringify(rows),{headers:{'X-WP-Total':String(total),'X-WP-TotalPages':String(Math.ceil(total/perPage))}});
+const initialPage=url=>new URL(url).searchParams.get('order')==='desc';
+const customerResponse=(url,rows)=>initialPage(url)?wooResponse(rows.slice(-1),rows.length,1):wooResponse(rows);
 const customer=(id,email,number)=>({id,email,billing:{country:'BD',phone:number}});
 
 test('customer CSV holds shared identity groups and preserves matching Shopify profiles',async()=>{
@@ -28,28 +36,30 @@ test('customer CSV holds shared identity groups and preserves matching Shopify p
     {...customer(8,'another@example.test'),first_name:'Another',last_name:'Customer'},customer(9,'changed@example.test'),
     {...customer(10,'first-only@example.test'),first_name:'First'},customer(11,'nameless@example.test'),
     {...customer(12,'link@example.test'),first_name:'https://example.test',last_name:'Link'},
+    {...customer(13,'district@example.test'),first_name:'District',last_name:'Example',billing:{country:'BD',address_1:'District street',state:'BD-13'}},
   ];
   const seen=[];
   const result=await prepareMissingCustomerCsv(conn,{
     query:shopQuery([destination(1,'existing@example.test','+8801722222222'),destination(2,'old@example.test',null,[await tag(9)])]),
-    fetcher:async(url,options)=>{assert.match(url,/\/wp-json\/wc\/v3\/customers\?/);assert.equal(options.credentials,'omit');return wooResponse(rows)},
+    fetcher:async(url,options)=>{assert.match(url,/\/wp-json\/wc\/v3\/customers\?/);assert.equal(options.credentials,'omit');return customerResponse(url,rows)},
     progress:(read,total)=>seen.push([read,total]),maxBytes:520,
   });
-  assert.deepEqual(seen,[[12,12]]);
-  assert.deepEqual(result.counts,{source:12,destination:2,existing:2,conflicts:3,multipleAddresses:1,invalid:4,eligible:2});
+  assert.deepEqual(seen,[[13,13]]);
+  assert.deepEqual(result.counts,{source:13,destination:2,existing:2,conflicts:3,multipleAddresses:1,invalid:5,eligible:2});
   assert.equal(result.files.length,2);
   assert.ok(result.files.every(file=>file.rows===1&&file.bytes===Buffer.byteLength(file.csv)&&file.bytes<=520));
   const text=result.files.map(file=>file.csv).join('');
   assert.match(text,/First Name,Last Name,Email,Phone,Accepts Email Marketing,Accepts SMS Marketing/);
   assert.match(text,/"মিনা","দাস","ready@example.test","\+8801733333333","no","no"/);
   assert.match(text,new RegExp(await tag(7)));
-  assert.doesNotMatch(text,/"(?:existing@|duplicate-|other@|addresses@|invalid@|changed@|first-only@|nameless@|link@)|fixture-secret/);
+  assert.doesNotMatch(text,/"(?:existing@|duplicate-|other@|addresses@|invalid@|changed@|first-only@|nameless@|link@|district@)|fixture-secret/);
 });
 
 test('customer CSV rejects incomplete inventory and a repeated source ID',async()=>{
   await assert.rejects(prepareMissingCustomerCsv(conn,{query:shopQuery([],{reported:1}),fetcher:()=>assert.fail('must validate Shopify first')}));
   await assert.rejects(prepareMissingCustomerCsv(conn,{query:shopQuery([],{precision:'AT_LEAST'}),fetcher:()=>assert.fail('must validate exact count first')}));
   await assert.rejects(prepareMissingCustomerCsv(conn,{query:shopQuery([]),fetcher:async url=>{
+    if(initialPage(url))return wooResponse([{id:101}],101,1);
     const page=new URL(url).searchParams.get('page');
     return page==='1'?wooResponse(Array.from({length:100},(_,i)=>customer(i+1,`c${i}@example.test`)),101):wooResponse([customer(100,'repeated@example.test')],101);
   }}));
@@ -59,12 +69,249 @@ test('customer CSV refreshes the destination before exporting',async()=>{
   let query=shopQuery([]);
   const result=await prepareMissingCustomerCsv(conn,{
     query:(q,v)=>query(q,v),
-    fetcher:async()=>{
+    fetcher:async url=>{
       query=shopQuery([destination(1,'newly-matched@example.test')]);
-      return wooResponse([customer(1,'newly-matched@example.test')]);
+      return customerResponse(url,[customer(1,'newly-matched@example.test')]);
     },
   });
   assert.equal(result.counts.existing,1);
   assert.equal(result.counts.eligible,0);
   assert.deepEqual(result.files,[]);
+});
+
+test('destination refresh verifies only its starting Shopify customer IDs across pages',async()=>{
+  const rows=Array.from({length:251},(_,i)=>destination(i+1,`c${i+1}@example.test`));
+  let finalScan=false;
+  const query=shopQuery(rows);
+  const source={...customer(1,'missing@example.test'),first_name:'Fixture',last_name:'Customer'};
+  const result=await prepareMissingCustomerCsv(conn,{
+    fetcher:async url=>{finalScan=true;return customerResponse(url,[source])},
+    query:async(q,v)=>{
+      const response=await query(q,v);
+      if(finalScan&&q.startsWith('query WooBulkCustomerIdentities')&&v.q==='id:<=251'){
+        rows.push(destination(252,'new-signup@example.test'));
+        assert.equal(response.customers.nodes.length,250);
+        assert.equal(response.customers.pageInfo.hasNextPage,true);
+      }
+      return response;
+    },
+  });
+  assert.equal(rows.length,252);
+  assert.equal(result.counts.destination,251);
+  assert.equal(result.counts.eligible,1);
+});
+
+test('customer CSV holds when Shopify omits a starting ID or returns an out-of-range ID',async()=>{
+  for(const replacement of [[],[destination(252,'out-of-range@example.test')]]){
+    const query=shopQuery(Array.from({length:251},(_,i)=>destination(i+1,`c${i+1}@example.test`)));
+    await assert.rejects(prepareMissingCustomerCsv(conn,{
+      fetcher:async()=>assert.fail('must validate Shopify first'),
+      query:(q,v)=>v?.q==='id:<=251 id:>250'
+        ?{customers:{nodes:replacement,pageInfo:{hasNextPage:false}}}
+        :query(q,v),
+    }),/pagination exceeds scan limit/i);
+  }
+});
+
+test('customer CSV reports conflicting source tags even when email or a second tag matches',async()=>{
+  const other=await tag(91);
+  const rows=[customer(1,'wrong-source@example.test'),customer(2,'two-sources@example.test'),customer(3,'current@example.test')];
+  const query=shopQuery([
+    destination(1,rows[0].email,null,[other]),
+    destination(2,rows[1].email,null,[await tag(2),other]),
+    destination(3,rows[2].email,null,[(await tag(3)).toUpperCase()]),
+  ]);
+  const result=await prepareMissingCustomerCsv(conn,{query,fetcher:async url=>customerResponse(url,rows)});
+  assert.equal(result.counts.existing,1);
+  assert.equal(result.counts.conflicts,2);
+  assert.deepEqual(result.files,[]);
+});
+
+test('customer CSV covers its starting IDs when new accounts register during pagination',async()=>{
+ const rows=Array.from({length:101},(_,i)=>({...customer(i+1,`c${i+1}@example.test`),first_name:'Fixture',last_name:'Customer'}));
+ const newcomer={...customer(102,'new-arrival@example.test'),first_name:'New',last_name:'Customer'};
+ const run=(sourceRows)=>prepareMissingCustomerCsv(conn,{query:shopQuery([]),fetcher:async url=>{
+  if(initialPage(url))return wooResponse([{id:101}],101,1);
+  const page=Number(new URL(url).searchParams.get('page'));
+  return wooResponse(sourceRows.slice((page-1)*100,page*100),sourceRows.length);
+ }});
+ const result=await run([...rows,newcomer]);
+ assert.equal(result.counts.source,101);
+ assert.equal(result.counts.eligible,101);
+ assert.doesNotMatch(result.files[0].csv,/new-arrival@example\.test/);
+ await assert.rejects(run([...rows.slice(1),newcomer]));
+});
+
+test('both bulk customer CSVs overlap four WooCommerce reads and export in source order', {timeout:3000},async()=>{
+ const rows=Array.from({length:401},(_,i)=>({...customer(i+1,`cohort-${i+1}@example.test`),first_name:'Fixture',last_name:'Customer'}));
+ const growing=[...rows,customer(402,'new-arrival@example.test')];
+ const hashes=await Promise.all(rows.map(row=>fingerprint([conn.url,'customers',row.id])));
+ for(const prepare of [prepareMissingCustomerCsv,prepareCustomerAuditCsv]){
+  const pending=new Map(),completed=[],indexStarts=[],sourceProgress=[];
+  let active=0,peak=0;
+  const query=shopQuery([]);
+  const result=await prepare(conn,{
+   query:(document,variables)=>{
+    if(document.startsWith('query WooBulkCustomerLatest'))indexStarts.push(completed.length);
+    return query(document,variables);
+   },
+   fetcher:async url=>{
+    if(initialPage(url))return wooResponse([{id:401}],401,1);
+    const page=Number(new URL(url).searchParams.get('page'));
+    peak=Math.max(peak,++active);
+    return new Promise(resolve=>{
+     const finish=()=>{
+      active--;
+      completed.push(page);
+      resolve(wooResponse(growing.slice((page-1)*100,page*100),growing.length));
+     };
+     if(page===5){finish();return}
+     pending.set(page,finish);
+     if(pending.size===4)for(const index of [4,2,3,1])pending.get(index)();
+    });
+   },
+   sourceProgress:(n,total)=>sourceProgress.push([n,total])
+  });
+  assert.equal(peak,4);
+  assert.deepEqual(completed,[4,2,3,1,5]);
+  assert.deepEqual(indexStarts,[0,5]);
+  assert.equal(result.counts.source,401);
+  const exported=result.files.flatMap(({csv})=>csv.trimEnd().split('\r\n').slice(1));
+  if(prepare===prepareCustomerAuditCsv){
+   assert.deepEqual(sourceProgress,[[100,401],[200,401],[300,401],[400,401],[401,401]]);
+   assert.deepEqual(exported.map(line=>line.split(',')[0].slice(1,-1)),hashes);
+  }else assert.deepEqual(exported.map(line=>line.split(',')[2].slice(1,-1)),rows.map(row=>row.email));
+ }
+});
+
+test('a failed WooCommerce page drains pending reads and prevents destination refresh',async()=>{
+ const started=[],completed=[];
+ const query=shopQuery([]);
+ let indexStarts=0;
+ await assert.rejects(prepareMissingCustomerCsv(conn,{
+  query:(document,variables)=>{
+   if(document.startsWith('query WooBulkCustomerLatest'))indexStarts++;
+   return query(document,variables);
+  },
+  fetcher:async url=>{
+   if(initialPage(url))return wooResponse([{id:500}],500,1);
+   const page=Number(new URL(url).searchParams.get('page'));
+   started.push(page);
+   if(page===2)throw Error('Fixture source error');
+   await new Promise(resolve=>setImmediate(resolve));
+   completed.push(page);
+   return wooResponse(Array.from({length:100},(_,i)=>customer((page-1)*100+i+1,`cohort-${page}-${i}@example.test`)),500);
+  }
+ }));
+ assert.deepEqual(started,[1,2,3,4]);
+ assert.deepEqual(completed,[1,3,4]);
+ assert.equal(indexStarts,1);
+});
+
+test('cohort field audit reports private customer differences, missing matches and source ownership separately',async()=>{
+ const updatedAt='2020-01-01T12:00:00Z';
+ const billing={address_1:'Private Billing',city:'Dhaka',country:'BD'},shipping={address_1:'Private Shipping',city:'Dhaka',country:'BD'};
+ const addresses=[billing,shipping].map(a=>({address1:a.address_1,city:a.city,countryCodeV2:a.country}));
+ const rows=Array.from({length:11},(_,i)=>({...customer(i+1,`buyer-${i+1}@example.test`),first_name:'Private First',last_name:'Private Last'}));
+ for(const id of [1,2,3,8])Object.assign(rows[id-1],{billing,shipping});
+ for(const id of [5,6])rows[id-1].billing={country:'BD',phone:'01744444444'};
+ const indexed=await Promise.all([1,2,3,7,8,9,10,11].map(async id=>({...destination(id,rows[id-1].email,null,id===3?[]:[await tag(id)]),updatedAt})));
+ indexed.push({...destination(12,'other@example.test',null,[await tag(9)]),updatedAt});
+ const query=shopQuery(indexed),reads=[];
+ const result=await prepareCustomerAuditCsv(conn,{
+  query:(q,v)=>{
+   assert.match(q,/^query /);
+   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'read_customers'}]}};
+   if(!q.startsWith('query WooCustomerAuditProfiles'))return query(q,v);
+   reads.push(v.ids);
+   return {nodes:v.ids.map(id=>{
+    const c=indexed.find(row=>row.id===id),n=Number(id.split('/').at(-1));
+    if(n===10)return null;
+    return {...c,updatedAt:n===7?'2020-01-02T12:00:00Z':updatedAt,firstName:n===2?'Changed':'Private First',lastName:'Private Last',
+     addressesV2:{nodes:addresses,pageInfo:{hasNextPage:n===8||n===11}}};
+   })};
+  },
+  fetcher:async url=>customerResponse(url,rows),maxBytes:680
+ });
+ assert.deepEqual(reads,[[1,2,3,7,8,10,11].map(id=>`gid://shopify/Customer/${id}`)]);
+ assert.deepEqual(result.counts,{source:11,destination:9,matched:1,missing:1,review:9});
+ assert.ok(result.files.length>1&&result.files.every(file=>/^storeclone-customer-audit-\d+\.csv$/.test(file.name)&&file.bytes===Buffer.byteLength(file.csv)&&file.bytes<=680));
+ const statusRows=result.files.flatMap(file=>file.csv.trim().split('\r\n').slice(1)).map(line=>line.replaceAll('"','').split(','));
+ const status=Object.fromEntries(await Promise.all(statusRows.map(async row=>{
+  for(const {id} of rows)if(row[0]===await fingerprint([conn.url,'customers',id]))return [id,row.slice(1)];
+  assert.fail('unexpected customer hash');
+ })));
+ assert.deepEqual(status[1],['matched','matched','matched','matched','matched','','matched','matched','matched']);
+ assert.deepEqual(status[2].slice(0,4),['review','matched','review','matched']);
+ assert.deepEqual(status[3].slice(0,4),['review','missing','matched','matched']);
+ assert.deepEqual(status[8].slice(-3),['review','review','review']);
+ assert.equal(status[11][6],'review');
+ for(const id of [5,6,7,9,10])assert.deepEqual(status[id].slice(0,3),['review','','']);
+ assert.doesNotMatch(result.files.map(file=>file.csv).join(''),/example\.test|Private |gid:\/\/|fixture-secret/);
+});
+
+test('cohort field audit batches 25 exact profile IDs and rejects a malformed batch',async()=>{
+ const updatedAt='2020-01-01T12:00:00Z';
+ const rows=Array.from({length:26},(_,i)=>customer(i+1,`history-${i+1}@example.test`));
+ const indexed=await Promise.all(rows.map(async ({id,email})=>({...destination(id,email,null,[await tag(id)]),updatedAt,addressesV2:{nodes:[],pageInfo:{hasNextPage:false}}})));
+ const query=shopQuery(indexed),sizes=[],progress=[];
+ const run=invalid=>prepareCustomerAuditCsv(conn,{
+  query:(q,v)=>{
+   if(!q.startsWith('query WooCustomerAuditProfiles'))return query(q,v);
+   sizes.push(v.ids.length);
+   const nodes=v.ids.map(id=>indexed.find(row=>row.id===id));
+   return {nodes:invalid?[...nodes].reverse():nodes};
+  },
+  fetcher:async url=>customerResponse(url,rows),progress:(n,total)=>progress.push([n,total])
+ });
+ const result=await run(false);
+ assert.deepEqual(sizes,[25,1]);
+ assert.deepEqual(progress,[[25,26],[26,26]]);
+ assert.equal(result.counts.matched,26);
+ assert.equal(result.files[0].rows,26);
+ await assert.rejects(run(true),/pagination exceeds scan limit/i);
+});
+
+test('targeted audit validates the full source page and checks only the five sampled records',async()=>{
+ const rows=Array.from({length:6},(_,i)=>({...customer(i+101,`page-${i+101}@example.test`),first_name:'Private sample'}));
+ const expectedTag=await tag(101),id='gid://shopify/Customer/554';
+ const profile={...destination(554,rows[0].email,null,[expectedTag]),firstName:'Private sample'};
+ const progress=[],matches=[];
+ const query=async(q,variables)=>{
+  assert.match(q,/^query /);
+  if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'read_customers'}]}};
+  if(q.startsWith('query HistoryCustomer')){
+   matches.push(variables.q);
+   return {customers:{nodes:variables.q.includes(expectedTag)?[profile]:[],pageInfo:{hasNextPage:false}}};
+  }
+  assert.match(q,/^query MergeCustomer/);
+  assert.equal(variables.id,id);
+  return {customer:profile};
+ };
+ const fetcher=async url=>{
+  const {pathname,searchParams}=new URL(url);
+  assert.match(pathname,/\/wp-json\/wc\/v3\/customers$/);
+  assert.equal(searchParams.get('page'),'2');
+  assert.equal(searchParams.get('per_page'),'100');
+  return wooResponse(rows,106);
+ };
+ const result=await readCustomerAuditPage(conn,{page:2,demo:true,query,fetcher,progress:(n,total)=>progress.push([n,total])});
+ assert.deepEqual([result.page,result.pages,result.total],[2,2,106]);
+ assert.deepEqual(result.records.map(row=>row.match),['matched','missing','missing','missing','missing']);
+ assert.equal(result.records[0].source_customer_hash,await fingerprint([conn.url,'customers',101]));
+ assert.deepEqual(progress,[[1,5],[2,5],[3,5],[4,5],[5,5]]);
+ assert.equal(matches.length,5);
+ assert.doesNotMatch(JSON.stringify(result),/example\.test|Private sample|gid:\/\/|fixture-secret/);
+ await assert.rejects(readCustomerAuditPage(conn,{page:0,query:()=>assert.fail('Invalid page read Shopify'),fetcher}));
+ await assert.rejects(readCustomerAuditPage(conn,{page:2,demo:true,query,fetcher:async()=>wooResponse(rows.slice(0,5),106)}));
+ let stop=false;
+ await assert.rejects(readCustomerAuditPage(conn,{page:2,query,fetcher,stop:()=>stop,progress:()=>{stop=true}}));
+ let permissionReads=0;
+ await assert.rejects(readCustomerAuditPage(conn,{page:2,fetcher,query:async(document,variables)=>{
+  const response=await query(document,variables);
+  if(document.startsWith('query HistoryPermissions')&&++permissionReads===2){
+   return {...response,shop:{...shop,myshopifyDomain:'other.myshopify.com'}};
+  }
+  return response;
+ }}),/Destination changed/);
 });

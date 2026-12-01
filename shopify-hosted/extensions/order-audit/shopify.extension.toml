@@ -1,0 +1,11 @@
+api_version = "2026-10"
+
+[[extensions]]
+name = "StoreClone order audit"
+handle = "order-audit"
+uid = "4bc582ff-6f2a-4c46-93e4-21a1baab229f"
+type = "ui_extension"
+
+[[extensions.targeting]]
+module = "./src/OrderAudit.jsx"
+target = "admin.order-index.action.render"

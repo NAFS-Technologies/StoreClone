@@ -45,7 +45,13 @@ export function transformPlan(plan,{markup=0,vendor='',type='',fields={},suggest
 }
 
 export function collectionsOnly(plan,{all=false}={}){
- const deps=new Map(plan.products.filter(p=>p.existingId&&!p.issue).map(p=>[p.handle,{handle:p.handle,destinationHandle:p.destinationHandle,existingId:p.existingId,sourceId:p.sourceId??p.handle}]));
+ const deps=new Map();
+ for(const p of plan.products){
+  if(!p.existingId||p.issue)continue;
+  const sourceId=p.sourceId??p.handle;
+  if(plan.platform==='woocommerce'&&plan.target.productMappings?.get(JSON.stringify([plan.origin,sourceId]))?.id!==p.existingId)continue;
+  deps.set(p.handle,{handle:p.handle,destinationHandle:p.destinationHandle,existingId:p.existingId,sourceId});
+ }
  const candidates=plan.collections.map(c=>!c.input?c:c.handles.some(h=>!deps.has(h))?{...c,input:undefined,issue:translate('collections_with_missing'),needsReview:true}:c);
  const ready=candidates.filter(c=>c.input&&!c.issue),collections=all?candidates:ready.slice(0,250);
  const warnings=[...plan.warnings];if(!all&&candidates.some(c=>c.issue))warnings.push(translate('collections_with_missing'));

@@ -1,7 +1,6 @@
 import {translate} from './i18n.js';
 import {wooRead,wooPages} from './woo.js';
-const text=(x,n=255)=>typeof x==='string'?x.trim().slice(0,n):'';
-const rows=x=>Array.isArray(x)?x:[];
+import {list as rows,boundedText as text} from './values.js';
 const numeric=x=>typeof x==='string'&&/^\d+(\.\d{1,4})?$/.test(x)?x:'';
 export async function sourceConfiguration(conn,fetcher=fetch){
  const read=wooRead(conn,fetcher),records=[];

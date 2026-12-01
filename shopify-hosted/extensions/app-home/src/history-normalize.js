@@ -1,12 +1,13 @@
 import {translate} from './i18n.js';
+import {list as rows,boundedText as text,positiveId as integer,sameJson} from './values.js';
 // Browser-safe migration normalization; adapted from src/woo-history.mjs.
-const rows=x=>Array.isArray(x)?x:[];
-const text=(x,n=255)=>typeof x==='string'?x.trim().slice(0,n):'';
+export const customerSourceTags=tags=>rows(tags).filter(t=>/^scwoo-[a-f0-9]{48}$/i.test(t)).map(t=>t.toLowerCase());
+export const customerSourceConflict=(tags,expected)=>!!expected&&customerSourceTags(tags).some(t=>t!==expected);
+// Shopify's customer address writes discard WooCommerce's Bangladesh district.
+export const unsupportedCustomerAddress=a=>a.countryCode==='BD'&&!!a.provinceCode;
 const omitEmpty=o=>Object.fromEntries(Object.entries(o).filter(([,v])=>v!==undefined&&v!==''));
 const email=x=>/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text(x))?text(x).toLowerCase():'';
 const date=x=>{if(typeof x!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)?$/.test(x))return undefined;const d=new Date(/Z$|[+-]\d\d:\d\d$/.test(x)?x:x+'Z'),calendar=new Date(x.slice(0,19)+'Z');return Number.isFinite(d.getTime())&&Number.isFinite(calendar.getTime())&&calendar.toISOString().slice(0,19)===x.slice(0,19)?d.toISOString():undefined};
-const quote=x=>'"'+String(x).replace(/\\/g,'\\\\').replace(/"/g,'\\"')+'"';
-const integer=x=>Number.isSafeInteger(x)&&x>0;
 export function normalizedPhone(value,country){
  let p=text(value).replace(/[\s().-]/g,'');
  if(country==='BD'){
@@ -23,11 +24,23 @@ function address(a){
   if(!/^[A-Z]{2}$/.test(a.country))throw Error(translate('z56'));
   return omitEmpty({firstName:text(a.first_name),lastName:text(a.last_name),company:text(a.company),address1:text(a.address_1),address2:text(a.address_2),city:text(a.city),countryCode:a.country,provinceCode:text(a.state,30),zip:text(a.postcode,30),phone:normalizedPhone(a.phone,a.country)});
 }
+export {address as customerAddress};
+export function orderAddressName(input){
+  if(!input?.firstName||input.lastName)return input;
+  // Shopify drops an order address without a last name. Preserve the full displayed name.
+  const {firstName,...fields}=input;
+  return {...fields,lastName:firstName};
+}
+function orderAddress(source){
+  const input=address(source);
+  if(input&&!input.firstName&&!input.lastName)throw Error(translate('z1g'));
+  return orderAddressName(input);
+}
 export function normalizeCustomer(c,tag){
   const mail=email(c.email),phone=normalizedPhone(c.billing?.phone,c.billing?.country);
   if(!mail&&!phone)throw Error(translate('z57'));
   const billing=address(c.billing),shipping=address(c.shipping);
-  const addresses=[billing,shipping].filter(Boolean).filter((v,i,a)=>a.findIndex(x=>JSON.stringify(x)===JSON.stringify(v))===i);
+  const addresses=[billing,shipping].filter(Boolean).filter((value,index,rows)=>rows.findIndex(row=>sameJson(row,value))===index);
   return {input:omitEmpty({email:mail,firstName:text(c.first_name),lastName:text(c.last_name),phone,tags:[tag,'storeclone-woocommerce']}),addresses};
 }
 export function shipmentHistory(o){
@@ -60,7 +73,14 @@ export function normalizeOrder(o,tag,currency,{terminal=false,refundDetails=[]}=
   if(!lineItems.length||lineItems.length>250)throw Error(translate('z5i'));
   const shippingLines=rows(o.shipping_lines).map(l=>{const net=cents(l.total);shippingTotal+=net;return {title:text(l.method_title)||'Shipping',priceSet:bag(net,currency),taxLines:tax(l.total_tax,net,'WooCommerce shipping tax')}});
   if(shippingTotal!==sourceShipping||discountTotal!==sourceDiscount||taxTotal!==sourceTax||lineTotal+shippingTotal+taxTotal!==sourceTotal)throw Error(translate('z5j'));
+  const coupons=rows(o.coupon_lines),couponCodes=coupons.map(c=>text(c.code)),gross=lineTotal+sourceDiscount;
+  // A single fixed deduction has exact allocations only when each share is proportional to the gross line amount.
+  const nativeDiscount=sourceDiscount>0&&coupons.length===1&&/^[a-z0-9_-]{1,64}$/i.test(couponCodes[0])&&Number(coupons[0].discount)===sourceDiscount/100&&lineItems.every(line=>{
+   const subtotal=cents(line.originalSubtotal),net=cents(line.priceSet.shopMoney.amount)*line.quantity;
+   return subtotal%line.quantity===0&&BigInt(subtotal-net)*BigInt(gross)===BigInt(sourceDiscount)*BigInt(subtotal);
+  });
   const mail=email(o.billing?.email);
+  const phone=normalizedPhone(o.billing?.phone,o.billing?.country);
   let financialStatus=paid?'PAID':'PENDING',refundTotal=0;
   const refundTransactions=[];
   if(refunds.length||o.status==='refunded'){
@@ -75,8 +95,9 @@ export function normalizeOrder(o,tag,currency,{terminal=false,refundDetails=[]}=
   if(refundTotal)attributes.push({key:'WooCommerce recorded refund total',value:amount(refundTotal)});
   if(rows(o.coupon_lines).length)attributes.push({key:'WooCommerce coupon codes',value:rows(o.coupon_lines).map(c=>text(c.code,50)).join(', ').slice(0,255)});
   const shipment=shipmentHistory(o);
-  const input=omitEmpty({...(shipment.length?{metafields:[{namespace:'storeclone_history',key:'shipments',type:'json',value:JSON.stringify(shipment)}]}:{}),currency,presentmentCurrency:currency,processedAt,sourceIdentifier:tag,tags:[tag,'storeclone-woocommerce'],note:text(o.customer_note,5000)||undefined,email:mail||undefined,billingAddress:address(o.billing),shippingAddress:address(o.shipping),financialStatus,fulfillmentStatus:o.status==='completed'?'FULFILLED':undefined,closedAt:o.status==='completed'?completedAt:undefined,taxesIncluded:false,customAttributes:attributes,shippingLines,transactions:paid&&sourceTotal>0?[{kind:'SALE',status:'SUCCESS',gateway:refundTotal?'Imported WooCommerce history':text(o.payment_method_title||o.payment_method)||'WooCommerce',processedAt:paidAt,amountSet:bag(sourceTotal,currency)},...refundTransactions]:undefined});
-  return {input,lineItems,expectedTotal:sourceTotal,expectedTax:sourceTax,expectedReceived:paid?sourceTotal:0,financialStatus,expectedRefund:refundTotal,cancellation,sourceCustomerId:integer(o.customer_id)?o.customer_id:null,mail};
+  const input=omitEmpty({...(shipment.length?{metafields:[{namespace:'storeclone_history',key:'shipments',type:'json',value:JSON.stringify(shipment)}]}:{}),currency,presentmentCurrency:currency,processedAt,sourceIdentifier:tag,tags:[tag,'storeclone-woocommerce'],note:text(o.customer_note,5000)||undefined,email:mail||undefined,phone,billingAddress:orderAddress(o.billing),shippingAddress:orderAddress(o.shipping),financialStatus,fulfillmentStatus:o.status==='completed'?'FULFILLED':undefined,closedAt:o.status==='completed'?completedAt:undefined,taxesIncluded:false,customAttributes:attributes,shippingLines,transactions:paid&&sourceTotal>0?[{kind:'SALE',status:'SUCCESS',gateway:refundTotal?'Imported WooCommerce history':text(o.payment_method_title||o.payment_method)||'WooCommerce',processedAt:paidAt,amountSet:bag(sourceTotal,currency)},...refundTransactions]:undefined});
+  if(nativeDiscount)input.discountCode={itemFixedDiscountCode:{code:couponCodes[0],amountSet:bag(sourceDiscount,currency)}};
+  return {input,lineItems,couponCodes,expectedDiscount:sourceDiscount,expectedTotal:sourceTotal,expectedTax:sourceTax,expectedReceived:paid?sourceTotal:0,financialStatus,expectedRefund:refundTotal,cancellation,sourceCustomerId:integer(o.customer_id)?o.customer_id:null,mail};
 }
 export function normalizeCoupon(c,currency,sourceCurrency,mapping){
   const products=rows(c.product_ids),collections=rows(c.product_categories);

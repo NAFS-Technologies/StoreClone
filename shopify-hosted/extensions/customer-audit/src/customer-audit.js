@@ -1,0 +1,116 @@
+import {adminQuery} from '../../app-home/src/admin.js';
+import {customerAudit,pageCheck,sourcePage,verifyAccess} from '../../app-home/src/additional.js';
+import {checkStop,customerCohort,customerIndex,emailKey,IDENTITIES,incomplete,MAX_BYTES,phoneKey,tagKey} from '../../app-home/src/customer-bulk.js';
+import {customerAddress,customerSourceTags,normalizeCustomer} from '../../app-home/src/history-normalize.js';
+import {translate} from '../../app-home/src/i18n.js';
+import {auditFieldsMatch,customerFieldChecks} from '../../app-home/src/mapped-updates.js';
+import {fingerprint,utf8} from '../../app-home/src/values.js';
+
+const AUDIT_IDENTITIES='query WooBulkCustomerIdentities($q:String){customers(first:250,sortKey:ID,query:$q){nodes{id updatedAt tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} defaultAddress{phone countryCodeV2}} pageInfo{hasNextPage}}}';
+const PROFILES='query WooCustomerAuditProfiles($ids:[ID!]!){nodes(ids:$ids){... on Customer{id updatedAt firstName lastName tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} addressesV2(first:5){nodes{firstName lastName company address1 address2 city provinceCode province countryCodeV2 zip phone} pageInfo{hasNextPage}}}}}';
+const EMPTY_FIELDS=customerFieldChecks();
+const HEADER=['source_customer_hash','match','source_link_match',...Object.keys(EMPTY_FIELDS)].join(',')+'\r\n';
+
+export async function readCustomerAuditPage(conn,{page=1,demo=false,query=adminQuery,fetcher=fetch,progress=()=>{},stop=()=>false}={}){
+  if(!Number.isSafeInteger(page)||page<1||page>10000)throw Error(translate('zg'));
+  checkStop(stop);
+  const shop=await verifyAccess(query,'customers_audit');
+  const response=await sourcePage(conn,'customers',page,fetcher);
+  const counts=pageCheck(response,page);
+  const rows=demo?response.body.slice(0,5):response.body,records=[];
+  for(const row of rows){
+    checkStop(stop);
+    const hash=await fingerprint([conn.url,'customers',row.id]);
+    records.push(await customerAudit(row,hash,'scwoo-'+hash.slice(0,48),query));
+    progress(records.length,rows.length);
+  }
+  checkStop(stop);
+  const current=await verifyAccess(query,'customers_audit');
+  if(current.myshopifyDomain!==shop.myshopifyDomain)throw Error(translate('z6h'));
+  checkStop(stop);
+  return {shop,page,...counts,records};
+}
+
+async function readProfiles(rows,revisions,query,stop,progress){
+  const pending=rows.filter(row=>row.target&&row.payload);
+  for(let offset=0;offset<pending.length;offset+=25){
+    checkStop(stop);
+    const batch=pending.slice(offset,offset+25),ids=batch.map(row=>row.target.id);
+    const {nodes}=await query(PROFILES,{ids});
+    if(!Array.isArray(nodes)||nodes.length!==batch.length||nodes.some((profile,i)=>profile!==null&&profile?.id!==ids[i]))throw incomplete();
+    for(const [i,row] of batch.entries()){
+      const c=nodes[i];
+      const revision=revisions.get(row.target.id);
+      if(!revision||revision!==c?.updatedAt||!Array.isArray(c.tags))continue;
+      const tags=customerSourceTags(c.tags).map(tagKey);
+      if(tags.some(tag=>tag!==row.stableTag))continue;
+      if(tags.length)row.proof='matched';
+      else if(row.email&&emailKey(c.defaultEmailAddress?.emailAddress)===row.email)row.proof='missing';
+      if(row.proof){
+        row.checks=customerFieldChecks(row.payload,c,...row.roles);
+        if(c.addressesV2?.pageInfo?.hasNextPage!==false)row.checks.addresses_match='review';
+      }
+    }
+    progress(rows.length-pending.length+offset+batch.length,rows.length);
+  }
+  if(!pending.length)progress(rows.length,rows.length);
+}
+
+export async function prepareCustomerAuditCsv(conn,{query=adminQuery,fetcher=fetch,progress=()=>{},sourceProgress=()=>{},stop=()=>false,maxBytes=MAX_BYTES}={}){
+  const headerBytes=utf8(HEADER).length;
+  if(!Number.isSafeInteger(maxBytes)||maxBytes<=headerBytes||maxBytes>MAX_BYTES)throw incomplete();
+  checkStop(stop);
+  const shop=await verifyAccess(query,'customers_audit');
+  await customerIndex(query,stop);
+  const candidates=[],frequency=new Map();
+  for await(const {rows,total} of customerCohort(conn,fetcher,stop)){
+    for(const row of rows){
+      const hash=await fingerprint([conn.url,'customers',row.id]),tag='scwoo-'+hash.slice(0,48);
+      const email=emailKey(row.email),stableTag=tagKey(tag);
+      const ids=[...new Set([email,stableTag,emailKey(row.billing?.email),phoneKey(row.billing?.phone,row.billing?.country),phoneKey(row.shipping?.phone,row.shipping?.country)].filter(Boolean))];
+      for(const id of ids)frequency.set(id,(frequency.get(id)||0)+1);
+      let payload;
+      try{payload=normalizeCustomer(row,tag)}catch{/* Invalid contact data remains on hold. */}
+      candidates.push({ids,email,stableTag,hash,payload,roles:payload&&[customerAddress(row.billing),customerAddress(row.shipping)]});
+    }
+    sourceProgress(candidates.length,total);
+  }
+  const revisions=new Map();
+  const {count,keys}=await customerIndex(async(document,variables)=>{
+    if(document!==IDENTITIES)return query(document,variables);
+    const response=await query(AUDIT_IDENTITIES,variables);
+    for(const row of response.customers?.nodes||[])revisions.set(row.id,row.updatedAt);
+    return response;
+  },stop);
+  for(const row of candidates){
+    if(row.ids.some(id=>frequency.get(id)>1)){row.target=null;continue}
+    const matches=new Set(row.ids.filter(id=>keys.has(id)).map(id=>keys.get(id)));
+    if(!matches.size)continue;
+    const [match]=matches;
+    row.target=matches.size===1&&match&&match.tags.every(tag=>tagKey(tag)===row.stableTag)&&(keys.has(row.email)||keys.has(row.stableTag))?match:null;
+  }
+  await readProfiles(candidates,revisions,query,stop,progress);
+  const latestShop=await verifyAccess(query,'customers_audit');
+  if(latestShop.myshopifyDomain!==shop.myshopifyDomain)throw Error(translate('z6h'));
+  const counts={source:candidates.length,destination:count,matched:0,missing:0,review:0};
+  const files=[];
+  let lines=[],bytes=headerBytes;
+  const flush=()=>{
+    if(!lines.length)return;
+    files.push({name:`storeclone-customer-audit-${files.length+1}.csv`,rows:lines.length,bytes,csv:HEADER+lines.join('')});
+    lines=[];bytes=headerBytes;
+  };
+  for(const row of candidates){
+    checkStop(stop);
+    const match=row.target===undefined&&row.payload?'missing':row.proof==='matched'&&auditFieldsMatch(row.checks)?'matched':'review';
+    counts[match]++;
+    const line=[row.hash,match,row.proof,...Object.values(row.checks||EMPTY_FIELDS)].map(value=>'"'+(value||'')+'"').join(',')+'\r\n';
+    const size=utf8(line).length;
+    if(headerBytes+size>maxBytes)throw incomplete();
+    if(bytes+size>maxBytes)flush();
+    lines.push(line);bytes+=size;
+  }
+  checkStop(stop);
+  flush();
+  return {shop,counts,files};
+}

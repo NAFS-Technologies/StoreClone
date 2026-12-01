@@ -1,0 +1,319 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {normalizeOrder} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
+import {historicalLineProperties} from '../shopify-hosted/extensions/app-home/src/order-amounts.js';
+import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
+import {fingerprint} from '../shopify-hosted/extensions/app-home/src/values.js';
+import {prepareOrderAuditCsv} from '../shopify-hosted/extensions/order-audit/src/order-audit.js';
+
+const conn = connection('https://orders.example.com', 'ck_' + 'a'.repeat(40), 'cs_' + 'b'.repeat(40));
+const shop = {myshopifyDomain: 'target.myshopify.com', currencyCode: 'BDT'};
+const permissions = ['read_orders', 'read_all_orders'].map(handle => ({handle}));
+const projectedFields = 'id,date_modified_gmt,number,date_created_gmt,total,currency,status';
+const order = id => ({id, number:String(id), date_created_gmt:'2020-01-01T01:00:00', date_modified_gmt:'2020-02-02T03:04:05',
+  total:'5.00',currency:'BDT',status:'pending',billing:{email:'buyer@example.com',phone:'+8801712345678',address_1:'Private buyer road'}});
+
+function source(rows, transform = rows => rows) {
+  const requests = [];
+  const fetcher = async (url, options) => {
+    const {origin, pathname, searchParams: params} = new URL(url);
+    assert.equal(origin, conn.url);
+    assert.equal(pathname, '/wp-json/wc/v3/orders');
+    assert.equal(options.method, 'GET');
+    assert.equal(params.get('orderby'), 'id');
+    assert.equal(params.get('order'), 'asc');
+    assert.equal(params.has('modified_after'), false);
+    assert.equal(params.has('modified_before'), false);
+    const page = +params.get('page'), perPage = +params.get('per_page');
+    const fields = params.get('_fields'), include = params.get('include')?.split(',').map(Number);
+    requests.push({page, perPage, fields, include});
+    const cohort = transform(rows, {page, perPage, fields, include, requests});
+    const selected = include ? cohort.filter(row => include.includes(row.id)) : cohort;
+    const pageRows = selected.slice((page - 1) * perPage, page * perPage);
+    const body = fields ? pageRows.map(row => Object.fromEntries(fields.split(',').map(key => [key,row[key]]))) : pageRows;
+    return new Response(JSON.stringify(body), {headers: {'X-WP-Total': String(selected.length), 'X-WP-TotalPages': String(Math.ceil(selected.length / perPage))}});
+  };
+  return {fetcher, requests};
+}
+
+function native() {
+  const requests = [];
+  const query = async document => {
+    requests.push(document);
+    assert.match(document, /^query /, 'No mutation can reach Shopify.');
+    assert.match(document, /^query HistoryPermissions/);
+    return {shop, currentAppInstallation: {accessScopes: permissions}};
+  };
+  return {query, requests};
+}
+
+const reviewMatched = ({rows}) => rows.map(({id}) => ({id, match: 'matched', order_summary_match: 'matched'}));
+
+test('the order audit accepts compiled GraphQL query shorthand', async () => {
+  const admin = native();
+  const shorthand = '{shop{myshopifyDomain}}';
+  const scopes = await prepareOrderAuditCsv(conn, {
+    loadIdentity:null,
+    fetcher: source([order(4)]).fetcher,
+    query: (document, variables) => document === shorthand ? {shop} : admin.query(document, variables),
+    reviewPage: async context => {
+      assert.equal((await context.query(shorthand)).shop, shop);
+      return reviewMatched(context);
+    },
+  });
+  assert.equal(scopes.counts.matched, 1);
+});
+function readCsv(files) {
+  const csv = files.map(file => file.csv.trimEnd().split('\r\n'));
+  const keys = csv[0][0].split(',');
+  return csv.flatMap(([header, ...lines]) => {
+    assert.deepEqual(header.split(','), keys);
+    return lines.map(line => Object.fromEntries(line.split(',').map((value, i) => [keys[i], value.slice(1,-1)])));
+  });
+}
+
+test('read-only order audit pins every source ID, exports fixed verdicts, and excludes private fields', async () => {
+  const orders = Array.from({length: 101}, (_, i) => order(4 * (i + 1)));
+  orders[4].date_modified_gmt = '2020-02-30T03:04:05';
+  const woo = source(orders), admin = native(), progress = [];
+  const reviewPage = ({rows}) => rows.map(({id, billing}) => ({
+    id,
+    match: id === 8 ? 'missing' : id === 12 ? 'ambiguous' : id === 16 ? 'review' : 'matched',
+    reason: id === 16 ? 'invalid_source' : billing.email,
+    order_summary_match: id === 16 ? '' : id === 24 ? billing.address_1 : 'matched',
+    buyer_email_match: id === 28 ? 'missing' : '',
+    private_phone: billing.phone,
+  }));
+  const result = await prepareOrderAuditCsv(conn, {loadIdentity:null, fetcher:woo.fetcher, query:admin.query, reviewPage, maxBytes:4_096, progress:part=>progress.push(part)});
+  assert.deepEqual(result.counts, {source: 101, audited: 101, matched: 95, review: 4, missing: 1, ambiguous: 1});
+  assert.equal(result.shop, shop);
+  assert.match(result.sourceFingerprint, /^[0-9a-f]{64}$/);
+  assert.equal(admin.requests.length, 2);
+  assert.deepEqual(woo.requests.map(({page,perPage,fields,include}) => [page, perPage, fields, include?.length]), [
+    [1,100,projectedFields,undefined], [2,100,projectedFields,undefined], [1,100,null,100],
+    [1,1,null,1], [1,100,projectedFields,undefined], [2,100,projectedFields,undefined],
+  ]);
+  assert.deepEqual(woo.requests.filter(request => request.include).flatMap(request => request.include), orders.map(row => row.id));
+  assert.ok(result.files.length > 1);
+  assert.ok(result.files.every(file => file.bytes === Buffer.byteLength(file.csv) && file.bytes <= 4096));
+  const records = readCsv(result.files);
+  assert.deepEqual(records.map(row => Number(row.source_order_id)), orders.map(row => row.id));
+  assert.equal(records[0].source_order_hash, await fingerprint([conn.url,'orders',4]));
+  assert.equal(records[0].order_summary_match, 'matched');
+  assert.equal(records[3].review_reason, 'invalid_source');
+  assert.equal(records[4].review_reason, 'unverifiable_revision');
+  assert.equal(records[4].order_summary_match, '');
+  assert.equal(records[5].order_summary_match, 'review');
+  assert.equal(records[6].buyer_email_match, 'missing');
+  assert.doesNotMatch(result.files.map(file => file.csv).join(''), /buyer@example\.com|Private buyer road|1712345678/);
+  assert.deepEqual(progress.at(-1), {phase:'verify',done:101,total:101});
+});
+
+test('the indexed audit bounds Woo paging and fetches only exact candidates and inconclusive rows', async () => {
+  const orders = Array.from({length:601},(_,i)=>order((i+1)*2));
+  orders[2].status = 'custom-status';
+  orders[3].number = null;
+  orders[4].date_modified_gmt = null;
+  const woo = source(orders), calls = [], reviewIds = [];
+  const detailIds = [6,8,10,202,1202];
+  let inFlight=0, peak=0, censusVerified=false;
+  const fetcher = async (...args) => {
+    peak=Math.max(peak,++inFlight);
+    try {
+      await new Promise(resolve=>setImmediate(resolve));
+      return await woo.fetcher(...args);
+    } finally {inFlight--;}
+  };
+  const loadIdentity = async ({origin,shop:target,query,progress}) => {
+    assert.equal(origin,conn.url);
+    assert.equal(target,shop);
+    assert.equal((await query('query HistoryPermissions {shop{myshopifyDomain}}')).shop,shop);
+    progress(3,3);
+    return {
+      async hasCandidate(row,hash){
+        assert.match(hash,/^[a-f0-9]{64}$/);
+        assert.equal(row.number,String(row.id));
+        assert.equal(row.date_created_gmt,orders[0].date_created_gmt);
+        assert.equal(row.total,'5.00');
+        assert.equal(row.currency,'BDT');
+        assert.equal(row.billing,undefined);
+        calls.push(row.id);
+        return detailIds.includes(row.id);
+      },
+      async verify(){
+        assert.equal(woo.requests.filter(row=>row.fields===projectedFields).length,14);
+        censusVerified=true;
+      },
+    };
+  };
+  const reviewPage = ({rows}) => rows.map(row => {
+    reviewIds.push(row.id);
+    return {id:row.id,match:row.id===6?'review':'matched',...(row.id===6?{reason:'invalid_source'}:{order_summary_match:'matched'})};
+  });
+  const result = await prepareOrderAuditCsv(conn,{fetcher,query:native().query,loadIdentity,reviewPage});
+  assert.equal(peak,4);
+  assert.equal(inFlight,0);
+  assert.equal(censusVerified,true);
+  assert.equal(calls.length,598);
+  assert.deepEqual(reviewIds,detailIds);
+  assert.deepEqual(woo.requests.filter(row=>row.include).map(row=>row.include),[detailIds]);
+  assert.deepEqual(result.coverage,{details:5,indexedMissing:596});
+  assert.deepEqual(result.counts,{source:601,audited:601,matched:3,review:2,missing:596,ambiguous:0});
+  const records = readCsv(result.files);
+  assert.deepEqual(records.map(row=>Number(row.source_order_id)),orders.map(row=>row.id));
+  assert.equal(records[0].match,'missing');
+  assert.equal(records[0].order_summary_match,'');
+  assert.equal(records[2].review_reason,'invalid_source');
+  assert.equal(records[4].review_reason,'unverifiable_revision');
+});
+
+test('changes to indexed Shopify identity evidence block CSV release', async () => {
+  const row=order(4), woo=source([row]);
+  const loadIdentity=async()=>({
+    async classify(value){return {hash:await fingerprint([conn.url,'orders',value.id]),candidate:false};},
+    async verify(){throw Error('The Shopify historical order evidence changed.');},
+  });
+  await assert.rejects(prepareOrderAuditCsv(conn,{
+    fetcher:woo.fetcher,query:native().query,loadIdentity,reviewPage:()=>assert.fail('An indexed absence needs no full source read.'),
+  }),/Shopify.*changed/);
+  assert.deepEqual(woo.requests.map(row=>row.fields),[projectedFields,projectedFields]);
+});
+
+test('source drift, cancellation and a reviewer mutation stop the audit without a partial export', async () => {
+  const orders = [order(4), order(8)], changed = {...order(8), date_modified_gmt:'2020-02-02T03:04:06'};
+  const scenarios = {
+    'include revision': (_, state) => state.include ? [orders[0], changed] : orders,
+    'include same revision but changed total': (_, state) => state.include ? [orders[0], {...orders[1],total:'6.00'}] : orders,
+    'final census revision': (_, state) => state.fields && state.requests.length > 2 ? [orders[0], changed] : orders,
+    'final census same revision but changed number': (_, state) => state.fields && state.requests.length > 2 ? [orders[0],{...orders[1],number:'49'}] : orders,
+    'same total, different ID': (_, state) => state.fields && state.requests.length > 2 ? [orders[0], order(12)] : orders,
+  };
+  for (const [name, transform] of Object.entries(scenarios)) {
+    await assert.rejects(prepareOrderAuditCsv(conn, {loadIdentity:null, fetcher:source(orders,transform).fetcher, query:native().query, reviewPage:reviewMatched}), /changed/i, name);
+  }
+  const api = native();
+  const mutate = ({query}) => query('mutation Unexpected { orderDelete { deletedId } }');
+  await assert.rejects(prepareOrderAuditCsv(conn, {loadIdentity:null, fetcher:source(orders).fetcher, query:api.query, reviewPage:mutate}), /read.only/i);
+  assert.equal(api.requests.length, 1);
+  let stopped = false;
+  const pending = source(orders);
+  const cancel = payload => {stopped = true; return reviewMatched(payload);};
+  await assert.rejects(prepareOrderAuditCsv(conn, {loadIdentity:null, fetcher:pending.fetcher, query:native().query, reviewPage:cancel, stop:()=>stopped}), /stopped/i);
+  assert.equal(pending.requests.length, 2);
+});
+
+test('the hosted reviewer exports missing billing and variant checks without writing the order', async () => {
+  const money = amount => ({shopMoney:{amount,currencyCode:shop.currencyCode}});
+  const list = nodes => ({nodes,pageInfo:{hasNextPage:false}});
+  const productId = 'gid://shopify/Product/58', variantId = 'gid://shopify/ProductVariant/59';
+  const marker = {value:JSON.stringify([conn.url,'woo:58'])};
+  const line = {name:'Rose',sku:'SKU-59',product_id:58,variation_id:59,quantity:1,total:'5.00',subtotal:'5.00',total_tax:'0.00'};
+  const rows = [4,8,12,16].map(id => ({
+    ...order(id),
+    billing:{...order(id).billing,first_name:'Private Buyer',city:'Dhaka',country:'BD'},
+    date_created_gmt:'2020-01-01T01:00:00',currency:'BDT',status:id===16?'unsupported':'pending',
+    total:'5.00',total_tax:'0.00',discount_total:'0.00',shipping_total:'0.00',line_items:[line],
+  }));
+  const tag = 'scwoo-' + (await fingerprint([conn.url,'orders',4])).slice(0,48);
+  const input = normalizeOrder(rows[0],tag,'BDT').input;
+  const id = 'gid://shopify/Order/4', updatedAt = '2026-12-01T09:50:00Z';
+  const actual = {
+    id,updatedAt,tags:[],sourceIdentifier:tag,processedAt:input.processedAt,customer:null,
+    currencyCode:'BDT',presentmentCurrencyCode:'BDT',
+    displayFinancialStatus:'PENDING',displayFulfillmentStatus:'UNFULFILLED',cancelledAt:null,closedAt:null,
+    email:input.email,phone:input.phone,billingAddress:null,shippingAddress:null,customAttributes:input.customAttributes,
+    totalPriceSet:money('5.00'),currentTotalPriceSet:money('5.00'),totalTaxSet:money('0.00'),currentTotalTaxSet:money('0.00'),
+    totalReceivedSet:money('0.00'),totalRefundedSet:money('0.00'),netPaymentSet:money('0.00'),
+    transactions:[],transactionsCount:{count:0,precision:'EXACT'},refunds:[],lineItems:list([{variant:null}]),
+  };
+  const details = {
+    id,updatedAt,discountCodes:[],shippingLines:list([]),lineItems:list([{
+      title:line.name,sku:line.sku,quantity:1,currentQuantity:1,variant:null,requiresShipping:true,
+      customAttributes:historicalLineProperties({sourceProductId:58,sourceVariationId:59,originalSubtotal:'5.00'}).map(({name:key,value})=>({key,value})),
+      originalTotalSet:money('5.00'),discountAllocations:[],taxLines:[],
+    }]),
+  };
+  const orderSource = source(rows);
+  const fetcher = (url, options) => new URL(url).pathname.endsWith('/products/58/variations')
+    ? new Response(JSON.stringify([{id:59,sku:line.sku,virtual:false,attributes:[{name:'Shade',option:'Rose'}]}]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}})
+    : orderSource.fetcher(url,options);
+  let productReads = 0, destination = actual;
+  const query = (document, variables) => {
+    assert.match(document, /^query /);
+    switch (document.match(/^query (\w+)/)[1]) {
+      case 'HistoryPermissions': return {shop,currentAppInstallation:{accessScopes:permissions}};
+      case 'ProductHandles': productReads++; return {products:list([{id:productId,handle:'rose',metafield:marker}])};
+      case 'OrderDuplicateIdentity': return {orders:list(variables.q.includes(tag)?[{id,tags:[],sourceIdentifier:tag}]:[])};
+      case 'OrderDuplicateLegacy': return {orders:list(variables.q.includes('source_identifier:"12"')?[{id:'gid://shopify/Order/12',name:'#12'}]:[])};
+      case 'ImportedOrderMoney':
+        assert.match(document,/processedAt currencyCode presentmentCurrencyCode/);
+        return {order:destination};
+      case 'HistoryVariants': return {product:{id:productId,metafield:marker,variants:list([{
+        id:variantId,sku:line.sku,selectedOptions:[{name:'Shade',value:'Rose'}],inventoryItem:{requiresShipping:true},
+      }])}};
+      case 'OrderLineAudit': return {order:details};
+      case 'HistoryCustomer': return {customers:list([])};
+      default: assert.fail('Unexpected audit operation '+document);
+    }
+  };
+  const audit = await prepareOrderAuditCsv(conn,{loadIdentity:null,fetcher,query,expectedDomain:shop.myshopifyDomain});
+  const [linked,missing,ambiguous,malformed] = readCsv(audit.files);
+  assert.deepEqual(audit.counts,{source:4,audited:4,matched:0,review:2,missing:1,ambiguous:1});
+  assert.equal(productReads,1);
+  assert.equal(linked.order_summary_match,'matched');
+  const summaryKeys = [
+    'processed_at_match','currency_match','presentment_currency_match','grand_total_match','tax_total_match',
+    'current_total_match','current_tax_total_match','total_received_match','total_refunded_match',
+    'net_payment_match','financial_status_match','fulfillment_status_match','cancellation_match',
+  ];
+  for (const key of summaryKeys) assert.equal(linked[key],'matched',key);
+  for (const key of summaryKeys) for (const unchecked of [missing,ambiguous,malformed]) assert.equal(unchecked[key],'',key);
+  assert.equal(linked.catalog_mapping_match,'matched');
+  assert.equal(linked.billing_address_match,'missing');
+  assert.equal(linked.line_items_match,'review');
+  assert.equal(linked.line_amounts_match,'matched');
+  assert.equal(missing.match,'missing');
+  assert.equal(ambiguous.match,'ambiguous');
+  assert.equal(malformed.review_reason,'invalid_source');
+  assert.doesNotMatch(audit.files.map(file=>file.csv).join(''),/Private Buyer|buyer@example\.com|1712345678|Private buyer road/);
+
+  const checkSummary = async patch => {
+    destination = {...actual,...patch};
+    const review = await prepareOrderAuditCsv(conn,{loadIdentity:null,fetcher,query,expectedDomain:shop.myshopifyDomain});
+    return readCsv(review.files)[0];
+  };
+  const changed = await checkSummary({
+    processedAt:'2020-01-01T02:00:00Z',currencyCode:'USD',presentmentCurrencyCode:undefined,
+    totalPriceSet:money('6.00'),totalTaxSet:null,currentTotalTaxSet:money('not a money amount'),
+    totalReceivedSet:money('1.00'),displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED',
+  });
+  for (const key of ['processed_at_match','currency_match','grand_total_match','current_tax_total_match','total_received_match','financial_status_match','fulfillment_status_match']) assert.equal(changed[key],'review',key);
+  for (const key of ['presentment_currency_match','tax_total_match']) assert.equal(changed[key],'missing',key);
+  for (const key of ['current_total_match','total_refunded_match','net_payment_match','cancellation_match']) assert.equal(changed[key],'matched',key);
+  assert.equal(changed.order_summary_match,'review');
+
+  const presentation = await checkSummary({presentmentCurrencyCode:'USD'});
+  assert.equal(presentation.order_summary_match,'matched');
+  assert.equal(presentation.currency_match,'matched');
+  assert.equal(presentation.presentment_currency_match,'review');
+  const adjusted = await checkSummary({currentTotalPriceSet:money('6.00')});
+  assert.equal(adjusted.grand_total_match,'matched');
+  assert.equal(adjusted.current_total_match,'review');
+  assert.equal(adjusted.current_tax_total_match,'matched');
+  const refundMismatch = await checkSummary({totalRefundedSet:money('1.00'),netPaymentSet:money('1.00')});
+  assert.equal(refundMismatch.total_refunded_match,'review');
+  assert.equal(refundMismatch.net_payment_match,'review');
+  assert.equal(refundMismatch.current_total_match,'');
+  assert.equal(refundMismatch.current_tax_total_match,'');
+
+  const changedIdentity = await checkSummary({sourceIdentifier:null});
+  for (const key of summaryKeys) assert.equal(changedIdentity[key],'',key);
+
+  rows[0].status='cancelled';
+  const cancellation = await checkSummary({cancelledAt:'2020-02-02T03:04:05Z',displayFinancialStatus:'VOIDED'});
+  assert.equal(cancellation.cancellation_match,'matched');
+  assert.equal(cancellation.financial_status_match,'matched');
+  assert.equal(cancellation.fulfillment_status_match,'');
+  assert.equal(cancellation.current_total_match,'');
+  assert.equal(cancellation.current_tax_total_match,'');
+});

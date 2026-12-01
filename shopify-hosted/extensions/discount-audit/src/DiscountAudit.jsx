@@ -1,0 +1,78 @@
+import {render} from 'preact';
+import {useEffect, useMemo, useRef, useState} from 'preact/hooks';
+import {WooConnect} from '../../app-home/src/WooConnect.jsx';
+import {csvDownloadUrl} from '../../app-home/src/workspace.js';
+import {prepareDiscountAuditCsv} from './discount-audit.js';
+
+export default async () => render(<DiscountAudit />, document.body);
+
+function DiscountAudit() {
+  const [source, setSource] = useState('');
+  const [session, setSession] = useState(null);
+  const [connection, setConnection] = useState(null);
+  const [report, setReport] = useState(null);
+  const [part, setPart] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  const [error, setError] = useState('');
+  const active = useRef(true), stop = useRef(false), running = useRef(false);
+  const file = report?.files[part];
+  const href = useMemo(() => file ? csvDownloadUrl(file.csv) : '', [file]);
+
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; stop.current = true; };
+  }, []);
+
+  async function audit() {
+    if (!connection || running.current) return;
+    running.current = true;
+    stop.current = false;
+    setBusy(true);
+    setError('');
+    setReport(null);
+    setPart(0);
+    setStatus('Reading WooCommerce coupons');
+    try {
+      const result = await prepareDiscountAuditCsv(connection, {
+        stop: () => stop.current,
+        onProgress: ({phase, done, total}) => {
+          if (!active.current || stop.current) return;
+          if (phase === 'source') setStatus(`${done} WooCommerce coupons read`);
+          if (phase === 'shopify') setStatus(`${done} Shopify discounts read`);
+          if (phase === 'compare') setStatus(`${done} of ${total} coupons compared`);
+        },
+      });
+      if (active.current && !stop.current) setReport(result);
+    } catch (cause) {
+      if (active.current && !stop.current) setError(cause.message || 'The discount audit could not finish.');
+    } finally {
+      running.current = false;
+      if (active.current) setBusy(false);
+    }
+  }
+
+  return <s-admin-action heading="StoreClone discount audit">
+    <s-stack gap="base">
+      <s-paragraph>Compare WooCommerce coupons with Shopify discounts. Download field verdicts, including usage limits, eligibility, and expiry.</s-paragraph>
+      {error && <s-banner tone="critical">{error}</s-banner>}
+      {!connection ? <WooConnect disabled={busy} source={source} setSource={setSource} session={session} setSession={setSession} onConnect={setConnection} /> : <>
+        <s-text>Source {connection.url}</s-text>
+        {busy && <s-text>{status}</s-text>}
+        {report && <>
+          <s-text>{report.counts.source} WooCommerce coupons · {report.counts.destination} Shopify discounts</s-text>
+          <s-text>{report.counts.matched} matched · {report.counts.missing} missing · {report.counts.review} need review</s-text>
+          <s-text>{report.counts.legacy} unlinked · {report.counts.conflict} identity conflicts · {report.counts.unsupported} unsupported</s-text>
+          {file && <>
+            {report.files.length > 1 && <s-select label="Discount audit CSV file" value={String(part)} onChange={event => setPart(Number(event.currentTarget.value))}>
+              {report.files.map((row, index) => <s-option key={row.name} value={String(index)}>File {index + 1} · {row.rows} coupons</s-option>)}
+            </s-select>}
+            <s-button href={href} download={file.name}>Download discount audit CSV</s-button>
+          </>}
+        </>}
+      </>}
+    </s-stack>
+    {connection && <s-button slot="primary-action" variant="primary" disabled={busy} loading={busy} onClick={audit}>Audit all discounts</s-button>}
+    <s-button slot="secondary-actions" onClick={() => { stop.current = true; globalThis.shopify.close(); }}>Close</s-button>
+  </s-admin-action>;
+}

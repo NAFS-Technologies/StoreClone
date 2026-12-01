@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fullStoreConfig,previewFullStore,executeFullStore} from '../shopify-hosted/extensions/app-home/src/full-store.js';
+import {scanAdditional,executeAdditional} from '../shopify-hosted/extensions/app-home/src/additional.js';
 import {auditProduct,auditCollection} from '../shopify-hosted/extensions/app-home/src/catalog-audit.js';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
+import {openRunLedger,previewFingerprint,readRunLedger} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
+import {shopifyCustomerFixture} from './helpers/shopify-customer-fixture.mjs';
 const conn=connection('https://source.example.com','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
 const shop={name:'Target',myshopifyDomain:'target.myshopify.com',currencyCode:'BDT'};
 const c={id:1,email:'person@example.com',first_name:'Test',last_name:'Customer',billing:{address_1:'Example',country:'BD',city:'Dhaka'},shipping:{}};
@@ -15,20 +18,43 @@ function source({count=1}={}){
   throw Error('Unexpected source request');
  };
 }
+const modifiedAfter='2026-09-28T00:00:00Z',modifiedBefore='2026-09-29T00:00:00Z';
+function datedSource(entity,rows,requests=[],includeRows=rows){
+ return (url,options)=>{
+  const u=new URL(url);
+  if(!u.pathname.endsWith('/'+entity))return source()(url,options);
+  const params=u.searchParams,per=Number(params.get('per_page')),page=Number(params.get('page'));
+  const fields=params.get('_fields'),include=params.get('include')?.split(',').map(Number);
+  assert.equal(params.get('modified_after'),null);
+  assert.equal(params.get('modified_before'),null);
+  assert.equal(params.get('dates_are_gmt'),null);
+  assert.equal(params.get('order'),'asc');
+  assert.equal(params.get('orderby'),'id');
+  if(fields)assert.equal(fields,'id,date_modified_gmt');
+  if(include){assert.equal(page,1);assert.equal(per,include.length)}
+  requests.push({page,per,fields,include});
+  const matches=include?includeRows.filter(row=>include.includes(row.id)):rows;
+  let body=matches.slice((page-1)*per,page*per);
+  if(fields)body=body.map(({id,date_modified_gmt})=>({id,date_modified_gmt}));
+  return new Response(JSON.stringify(body),{headers:{'x-wp-total':String(matches.length),'x-wp-totalpages':String(Math.ceil(matches.length/per))}});
+ };
+}
+const windowItem=(id,stamp='2026-09-28T01:00:00')=>({id,date_modified_gmt:stamp});
 function target(){
- let journal=null,digest=null,writes=0,run=null,runDigest=null;
+ let journal=null,digest=null,writes=0,run=null,runDigest=null,customer;
  const query=async(q,v)=>{
   if(q.startsWith('query Destination')||q.startsWith('query FullStoreIdentity'))return {shop};
   if(q.startsWith('query ProductHandles'))return {products:{nodes:[],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('query CollectionHandles'))return {collections:{nodes:[],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'write_customers'}]}};
-  if(q.startsWith('query StoreCloneState'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:null}};
-  if(q.startsWith('query FullRunLedger'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:run?{value:JSON.stringify(run),compareDigest:runDigest}:null}};
-  if(q.startsWith('mutation FullRunSave')){const f=v.fields[0];assert.equal(f.compareDigest,runDigest);run=JSON.parse(f.value);runDigest=String((Number(runDigest)||0)+1);return {metafieldsSet:{metafields:[{compareDigest:runDigest}],userErrors:[]}};}
-  if(q.startsWith('query HistoryLock'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:journal?{value:JSON.stringify(journal),compareDigest:digest}:null}};
-  if(q.startsWith('mutation HistoryCheckpoint')){assert.equal(v.fields[0].compareDigest,digest);journal=JSON.parse(v.fields[0].value);digest=String((Number(digest)||0)+1);assert.ok(!JSON.stringify(journal).includes(c.email));return {metafieldsSet:{metafields:[{compareDigest:digest}],userErrors:[]}};}
+  if((q.startsWith('query ReadAppField')&&v.key==='workspace_v1'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:null}};
+  if((q.startsWith('query ReadAppField')&&v.key==='full_run_v2'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:run?{value:JSON.stringify(run),compareDigest:runDigest}:null}};
+  if((q.startsWith('mutation WriteAppField')&&v.fields[0].key==='full_run_v2')){const f=v.fields[0];assert.equal(f.compareDigest,runDigest);run=JSON.parse(f.value);runDigest=String((Number(runDigest)||0)+1);return {metafieldsSet:{metafields:[{compareDigest:runDigest}],userErrors:[]}};}
+  if((q.startsWith('query ReadAppField')&&v.key==='history_pending_v1'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:journal?{value:JSON.stringify(journal),compareDigest:digest}:null}};
+  if((q.startsWith('mutation WriteAppField')&&v.fields[0].key==='history_pending_v1')){assert.equal(v.fields[0].compareDigest,digest);journal=JSON.parse(v.fields[0].value);digest=String((Number(digest)||0)+1);assert.ok(!JSON.stringify(journal).includes(c.email));return {metafieldsSet:{metafields:[{compareDigest:digest}],userErrors:[]}};}
   if(q.startsWith('query HistoryCustomer'))return {customers:{nodes:[],pageInfo:{hasNextPage:false}}};
-  if(q.startsWith('mutation HistoryCustomerCreate')){writes++;return {customerCreate:{customer:{id:'gid://shopify/Customer/1'},userErrors:[]}}}
+  if(q.startsWith('query MergeCustomer'))return {customer};
+  if(q.startsWith('mutation HistoryCustomerCreate')){writes++;customer=shopifyCustomerFixture('gid://shopify/Customer/1',v.input);return {customerCreate:{customer:{id:customer.id},userErrors:[]}}}
   throw Error('Unexpected query '+q);
  };
  return {query,get writes(){return writes}};
@@ -54,6 +80,149 @@ test('unified migration stops before writes if source count changes after previe
 test('unified preview blocks inaccessible historical orders',async()=>{
  const m=target(),p=await previewFullStore(conn,{selected:['orders']},{query:m.query,fetcher:source(),authorized:true});
  assert.equal(p.counts[0].blocked,true);await assert.rejects(executeFullStore(p,conn,{confirmed:true,query:m.query}),/unblocked/);
+});
+test('incremental preview checks the first full source page and rejects same-count drift before writes',async()=>{
+ const m=target();
+ const config={selected:['customers','orders'],modifiedAfter,modifiedBefore};
+ const query=(q,v)=>q.startsWith('query HistoryPermissions')
+  ?{shop,currentAppInstallation:{accessScopes:['write_customers','write_orders','read_all_orders'].map(handle=>({handle}))}}
+  :m.query(q,v);
+ const first=windowItem(1),second=windowItem(2),older=windowItem(3,'2026-09-27T23:59:59'),later=windowItem(4,'2026-09-29T00:00:01');
+ const options={query,authorized:true};
+ const blocked=await previewFullStore(conn,config,{...options,fetcher:datedSource('orders',[first,windowItem(2,'2026-02-30T01:00:00')])});
+ assert.match(blocked.counts.find(row=>row.entity==='orders').reason,/changed|window/i);
+ const requests=[];
+ const clean=await previewFullStore(conn,config,{...options,fetcher:datedSource('orders',[first,second,older,later],requests)});
+ const count=clean.counts.find(row=>row.entity==='orders');
+ assert.equal(count.total,2);
+ assert.match(count.firstSourceFingerprint,/^[a-f0-9]{64}$/);
+ assert.match(count.windowFingerprint,/^[a-f0-9]{64}$/);
+ assert.deepEqual(requests,[{page:1,per:100,fields:'id,date_modified_gmt',include:undefined},{page:1,per:2,fields:null,include:[1,2]}]);
+ await assert.rejects(executeFullStore(clean,conn,{query,confirmed:true,fetcher:datedSource('orders',[first,windowItem(3),later])}),/changed|drift/i);
+ assert.equal(m.writes,0);
+});
+test('Full Store rejects a changed second product-window page before any mutation',async()=>{
+ const m=target(),rows=Array.from({length:102},(_,i)=>windowItem(i+1));
+ let allowJournal=false;
+ const query=(q,v)=>{
+  if(q.startsWith('mutation'))assert.ok(allowJournal&&q.startsWith('mutation WriteAppField'),'drift must stop before the run journal or catalog mutations');
+  if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'write_products'}]}};
+  return m.query(q,v);
+ };
+ const config={selected:['product_updates'],modifiedAfter,modifiedBefore};
+ const p=await previewFullStore(conn,config,{query,fetcher:datedSource('products',rows),authorized:true});
+ assert.equal(p.counts[0].total,102);
+ assert.match(p.counts[0].windowFingerprint,/^[a-f0-9]{64}$/);
+ for(const changed of [[...rows.slice(0,-1),windowItem(103)],rows.slice(0,-1)]){
+  await assert.rejects(executeFullStore(p,conn,{query,confirmed:true,fetcher:datedSource('products',changed)}),/changed|drift/i);
+ }
+ let pause=false;
+ allowJournal=true;
+ const paused=await executeFullStore(p,conn,{query,confirmed:true,fetcher:datedSource('products',rows),
+  stop:()=>pause,checkpoint:r=>{if(r.modules[0].nextPage===2)pause=true}});
+ assert.equal(paused.state,'paused');
+ assert.equal(paused.modules[0].processed,100);
+ allowJournal=false;
+ const shifted=datedSource('products',[...rows.slice(0,-1),windowItem(103)]);
+ const newer=await previewFullStore(conn,config,{query,fetcher:shifted,authorized:true});
+ assert.equal(newer.counts[0].total,p.counts[0].total);
+ assert.equal(newer.counts[0].firstSourceFingerprint,p.counts[0].firstSourceFingerprint);
+ assert.notEqual(newer.counts[0].windowFingerprint,p.counts[0].windowFingerprint);
+ await assert.rejects(executeFullStore(newer,conn,{query,fetcher:shifted,confirmed:true,resume:true}),/checkpoint|resume|changed/i);
+ assert.equal(m.writes,0);
+});
+test('Additional pins exact product IDs and dates on page two and before confirmation',async()=>{
+ const m=target(),rows=Array.from({length:102},(_,i)=>windowItem(i+1));
+ const query=(q,v)=>{
+  assert.ok(!q.startsWith('mutation'),'source drift must stop before the run journal or catalog mutations');
+  if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'write_products'}]}};
+  return m.query(q,v);
+ };
+ const requests=[];
+ const options={entity:'product_updates',page:2,authorized:true,crossCheck:true,options:{modifiedAfter,modifiedBefore}};
+ const preview=await scanAdditional(conn,options,query,datedSource('products',rows,requests));
+ assert.equal(preview.total,102);
+ assert.equal(preview.records.length,2);
+ assert.deepEqual(requests.at(-1),{page:1,per:2,fields:null,include:[101,102]});
+ for(const drift of [[...rows.slice(0,-1),windowItem(102,'2026-09-28T01:00:01')],rows.slice(0,-1)]){
+  const fetcher=datedSource('products',rows,[],drift);
+  await assert.rejects(scanAdditional(conn,options,query,fetcher),/changed|drift/i);
+  await assert.rejects(executeAdditional(preview,{query,confirmed:true,sourceConnection:conn,fetcher}),/changed|drift/i);
+ }
+ assert.equal(m.writes,0);
+});
+test('a new candidate after approved writes interrupts the final census and preserves the watermark',async()=>{
+ const approved={...windowItem(1),type:'simple',name:'Approved title',sku:'SKU-1'};
+ const priorWatermark='2026-09-28T00:30:00.000Z';
+ for(const drift of [false,true]){
+  const m=target();
+  let writes=0;
+  const product={id:'gid://shopify/Product/1',handle:'sample',title:'Before',updatedAt:modifiedAfter,
+   metafield:{value:JSON.stringify([conn.url,'woo:1'])},
+   variants:{nodes:[{id:'gid://shopify/ProductVariant/1',sku:'SKU-1'}],pageInfo:{hasNextPage:false}}};
+  const query=(q,v)=>{
+   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'write_products'}]}};
+   if(q.startsWith('query ProductHandles'))return {products:{nodes:[product],pageInfo:{hasNextPage:false}}};
+   if(q.startsWith('query CutoverProduct'))return {product};
+   if(q.startsWith('mutation CutoverScalars')){
+    assert.deepEqual(v.product,{id:product.id,title:approved.name});
+    product.title=v.product.title;writes++;
+    return {productUpdate:{product:{id:product.id},userErrors:[]}};
+   }
+   return m.query(q,v);
+  };
+  const fetcher=(url,options)=>datedSource('products',[approved,windowItem(2,drift&&writes?'2026-09-28T02:00:00':'2026-09-27T01:00:00')])(url,options);
+  const input={selected:['product_updates'],modifiedAfter,modifiedBefore,updateFields:{descriptionHtml:false,vendor:false,productType:false,seo:false,prices:false,cost:false}};
+  const preview=await previewFullStore(conn,input,{query,fetcher,authorized:true});
+  assert.equal(preview.counts[0].total,1);
+  const prior={origin:conn.url,destination:shop.myshopifyDomain,startedAt:priorWatermark,demo:false,state:'complete',
+   modules:[{entity:'product_updates',total:1,processed:1,state:'complete'}]};
+  const ledger=await openRunLedger(query,{...preview,config:{...preview.config,window:{}}},prior);
+  await ledger.checkpoint(prior,{finish:true});
+  assert.equal((await readRunLedger(query)).value.watermarks.product_updates.at,priorWatermark);
+  const result=await executeFullStore(preview,conn,{query,fetcher,confirmed:true});
+  const saved=(await readRunLedger(query)).value;
+  assert.equal(writes,1);
+  assert.equal(result.modules[0].created,1);
+  assert.equal(result.state,drift?'interrupted':'complete');
+  assert.equal(saved.watermarks.product_updates.at,drift?priorWatermark:new Date(modifiedBefore).toISOString());
+  assert.equal(saved.report.modules[0].previousPageFingerprint,preview.counts[0].firstSourceFingerprint);
+  assert.equal(saved.fingerprint,await previewFingerprint(preview));
+ }
+});
+test('final cutover audits older orders even when a change window is set and the run resumes',async()=>{
+ const m=target(),input={selected:['orders_audit'],modifiedAfter,modifiedBefore};
+ const orders=Array.from({length:101},(_,i)=>({id:i+1,number:String(i+1),status:'pending',currency:'BDT',
+  date_created_gmt:'2020-01-01T01:00:00',date_modified_gmt:i===100?'2026-09-28T01:00:00':'2020-01-01T01:00:00',
+  total:'1.00',total_tax:'0.00',shipping_total:'0.00',discount_total:'0.00',
+  line_items:[{name:'Synthetic item',quantity:1,total:'1.00',subtotal:'1.00',total_tax:'0.00'}]}));
+ const requests=[];
+ const fetcher=datedSource('orders',orders,requests);
+ const query=(q,v)=>{
+  if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:['read_orders','read_all_orders'].map(handle=>({handle}))}};
+  if(q.startsWith('query OrderDuplicateIdentity')||q.startsWith('query OrderDuplicateLegacy'))return {orders:{nodes:[],pageInfo:{hasNextPage:false}}};
+  return m.query(q,v);
+ };
+ const options={query,fetcher,authorized:true};
+ const ordinary=await previewFullStore(conn,input,options);
+ assert.equal(ordinary.counts[0].total,1);
+ assert.deepEqual(requests.at(-1).include,[101]);
+ requests.length=0;
+ const preview=()=>previewFullStore(conn,{...input,cutover:true},options);
+ const p=await preview();assert.equal(p.counts[0].total,101);
+ const pages=[];let pause=false;
+ const run={query,fetcher,confirmed:true,onExport:async part=>{pages.push([part.page,part.records]);return true}};
+ const first=await executeFullStore(p,conn,{...run,stop:()=>pause,checkpoint:r=>{if(r.modules[0].nextPage===2)pause=true}});
+ assert.equal(first.state,'paused');
+ assert.equal((await readRunLedger(query)).value.settings.cutover,true);
+ const finished=await executeFullStore(await preview(),conn,{...run,resume:true});
+ assert.deepEqual(pages,[[1,100],[2,1]]);
+ assert.ok(requests.every(r=>!r.fields&&!r.include));
+ assert.ok(requests.some(r=>r.page===2));
+ assert.equal(finished.state,'review');
+ assert.equal(finished.modules[0].review,101);
+ assert.equal((await readRunLedger(query)).value.watermarks.orders_audit,undefined);
+ assert.equal(m.writes,0);
 });
 test('catalog verification distinguishes identity-only from actual price and media verification',async()=>{
  const id='gid://shopify/Product/1',row={input:{title:'Item',status:'DRAFT',tags:['a'],variants:[{price:'10.00',optionValues:[{optionName:'Title',name:'Default Title'}],inventoryItem:{sku:'S1',tracked:false}}],files:[{originalSource:'https://source.example.com/image.jpg'}]}};

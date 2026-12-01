@@ -10,9 +10,9 @@ import {readHistory,normalizeHistory,migrationId,migrationPath,readRoute,migrati
 import {Migrations,SourceCatalogs,Settings,SourceForm,OptionsForm,MigrationDetail,Catalog,ResourceDetail,Review,Activity,Unavailable} from './pages.jsx';
 
 import {FullMigration} from './FullMigration.jsx';
+import {defaultFields} from './full-store.js';
 import {WooConnect} from './WooConnect.jsx';
 
-const defaultFields={images:true,description:true,vendor:true,tags:true,collections:true,metadata:true};
 const runtime=()=>globalThis.shopify;
 function toast(message,error=false){runtime()?.toast?.show(message,{isError:error})}
 function loading(on){runtime()?.loading?.(on)}
@@ -168,11 +168,12 @@ function StoreClone(){
   const isActive=!!activePlan&&route.id===activeId;
   const pending=saved?.active&&unfinished(saved.active);
   const headerWarning=<>{stateError&&<s-banner tone="critical">{stateError} <s-button disabled={!!busy} onClick={refreshState}>{translate('q13')}</s-button></s-banner>}{pending&&busy!=='import'&&<s-banner tone="warning" heading={translate('yy22')}><s-text>{saved.active.origin} · {saved.active.rows.length}{translate('y22')}</s-text><s-stack direction="inline" gap="small"><s-button disabled={!!busy} onClick={()=>beginNew({id:saved.active.id})}>{translate('q14')}</s-button><s-button disabled={!!busy} onClick={()=>manage(async()=>{const result=await abandonPending(adminQuery);clearPlan();setRestoring(false);go('/migrations');return result})}>{translate('y23')}</s-button></s-stack></s-banner>}{storageWarning&&<s-banner tone="warning">{translate('y24')}</s-banner>}</>;
-  const presetProps={presets:saved?.presets||[],loadPreset:c=>{applySettings(c);setRestoring(false);go('/migrations/new')},saveNamedPreset:name=>manage(()=>savePreset(adminQuery,name,settings())),deletePreset:name=>manage(()=>removePreset(adminQuery,name))};
+  const presetProps={presets:saved?.presets||[],loadPreset:c=>{applySettings(c);setRestoring(false);go('/migrations/new')},deletePreset:name=>manage(()=>removePreset(adminQuery,name))};
+  const saveNamedPreset=name=>manage(()=>savePreset(adminQuery,name,settings()));
   const newBatch=()=>{if(selectionLocked)return;setExcluded(nextBatch(plan,250,saved?.blocked||[]));setExcludedCollections(new Set(plan.collections.map(c=>c.handle)));setCollectionOnly(false);resetConsent()};
   const onlyCollections=()=>{if(!plan||busy||phase!=='draft'||restoring)return;setCollectionOnly(true);resetConsent()};
   const safety={saved,pending,archive:handle=>manage(()=>archiveDraft(adminQuery,handle)),clearBlock:r=>manage(()=>resolveBlocked(adminQuery,...r))};
-  const context={go,beginNew,history,identity,plan,activePlan,activeId,phase,results,busy,progress,error,scanProgress,storageWarning,headerWarning,selectionLocked,excluded,excludedCollections,selectRows,saveSelection,permission,currency,setPermission,setCurrency,runImport,stop:()=>{stop.current=true},inspectDestination,newBatch,onlyCollections,collectionOnly,resetCollectionMode:()=>{setCollectionOnly(false);resetConsent()},blocked:!!stateError||!!pending&&!restoring,restoring,...safety};
+  const context={beginNew,history,plan,activePlan,activeId,phase,results,busy,progress,error,headerWarning,selectionLocked,excluded,excludedCollections,selectRows,saveSelection,permission,currency,setPermission,setCurrency,runImport,stop:()=>{stop.current=true},inspectDestination,newBatch,onlyCollections,collectionOnly,resetCollectionMode:()=>{setCollectionOnly(false);resetConsent()},blocked:!!stateError||!!pending&&!restoring,restoring};
   const wooProps={wooSession,setWooSession};
   let page;
   if(identityError)page=<s-page heading="StoreClone"><s-banner tone="critical" heading={translate('y25')}>{identityError}</s-banner><s-button slot="primary-action" variant="primary" onClick={boot}>Retry</s-button></s-page>;
@@ -186,7 +187,7 @@ function StoreClone(){
     const wooConnect=<WooConnect source={source} setSource={sourceChanged} resume={restoring} session={wooSession} setSession={setWooSession} onConnect={nextWooSource}/>;
     page=<SourceForm {...{platform,source,wooConnect,error,choosePlatform,restoring}} setSource={sourceChanged} next={nextSource} {...presetProps}/>;
   }
-  else if(route.page==='options')page=<OptionsForm {...{go,platform,source,percentage,setPercentage,fx,setFx,stock,setStock,locations,locationError,demo,setDemo,fields,setFields,busy,error,scanProgress,scan}} stop={()=>{stop.current=true}} restoring={restoring} {...{markup,setMarkup,vendor,setVendor,type,setType,suggestions,setSuggestions}} {...presetProps}/>;
+  else if(route.page==='options')page=<OptionsForm {...{platform,source,percentage,setPercentage,fx,setFx,stock,setStock,locations,locationError,demo,setDemo,fields,setFields,busy,error,scanProgress,scan}} stop={()=>{stop.current=true}} restoring={restoring} {...{markup,setMarkup,vendor,setVendor,type,setType,suggestions,setSuggestions,saveNamedPreset}}/>;
   else if(route.id&&isActive){
     if(route.handle)page=<ResourceDetail {...context} kind={route.page} handle={route.handle}/>;
     else if(['products','collections','images'].includes(route.page))page=<Catalog {...context} kind={route.page}/>;
@@ -194,6 +195,6 @@ function StoreClone(){
     else if(route.page==='activity')page=<Activity {...context}/>;
     else page=<MigrationDetail {...context}/>;
   }else if(route.id&&viewRecord)page=<MigrationDetail {...context} activePlan={null} record={viewRecord}/>;
-  else page=<Unavailable go={go}/>;
+  else page=<Unavailable/>;
   return <><s-app-nav><s-link href="/migrations">Migrations</s-link><s-link href="/catalogs">{translate('q1')}</s-link><s-link href="/full-migration">{translate('q15')}</s-link><s-link href="/incremental">{translate('q16')}</s-link><s-link href="/migration-history">{translate('z25')}</s-link><s-link href="/cutover">{translate('z29')}</s-link><s-link href="/additional">{translate('q17')}</s-link><s-link href="/settings">Settings</s-link></s-app-nav>{page}</>;
 }

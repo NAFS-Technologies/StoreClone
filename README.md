@@ -1,6 +1,6 @@
 # StoreClone · NAFS Technologies
 
-StoreClone is a **Shopify-hosted custom app** for importing authorized Shopify storefront catalogs and migrating WooCommerce stores. The active project is [`shopify-hosted/`](shopify-hosted/). Shopify hosts its Preact App Home extension and native Polaris interface. Its foreground migration workflow needs no separate server, database or credential relay.
+StoreClone is a **Shopify-hosted custom app** for importing authorized Shopify storefront catalogs and migrating WooCommerce stores. The active project is [`shopify-hosted/`](shopify-hosted/). Shopify hosts its Preact App Home and customer audit action. Its foreground migration workflow needs no separate server, database or credential relay.
 
 The app targets Shopify API **2026-10**. Automated checks and a successful build do not certify live migration fidelity or large-store throughput. Follow [the release gates](docs/RELEASE-GATES.md) before releasing a version or running a production migration.
 
@@ -19,6 +19,20 @@ The app targets Shopify API **2026-10**. Automated checks and a successful build
 
 Full migration has connection, selection, review and activity steps. Export batches and consolidated reports provide native **Download CSV** controls and an optional text view. Downloads include a UTF-8 BOM, preserve Bengali text and escape spreadsheet formulas.
 
+Open **Customers → More actions → StoreClone customer audit** in Shopify Admin. Unlock an existing saved connection within the action or enter the read-only source keys. Audit all WooCommerce customers or select records from one source page. Audit CSVs contain source hashes and field match statuses. The **Missing customers** task prepares a separate Shopify import CSV for eligible customers and includes customer contact details.
+
+Open **Products → More actions → StoreClone catalog audit** to compare current WooCommerce products and variants with their Shopify records. Choose a Shopify location to verify available quantities. Select **Include collections and their members** to check WooCommerce categories, brands and Shopify collection membership. The CSV includes field results, unmatched records and duplicate identifier evidence.
+
+Select **Shopify storefront** as the source platform for a comparison to a public Shopify source. The report separates exact source links, legacy candidates, and the source catalog outside the observed import footprint. It can check members of corresponding collections. Public data leaves exact stock, hidden records, native video and image byte identity unverified.
+
+For WooCommerce, **Include product redirects** verifies stored Shopify paths and targets for current mapped product permalinks. Public redirect delivery and historical plugin rules are outside the comparison.
+
+Use **Audit data** in the same action to check public WordPress pages and posts or public images and videos independently. Enter the Shopify blog handle to verify article placement. The media report checks file association, metadata, and available video renditions. Private WordPress records and media byte identity are outside these reports.
+
+Open **Orders → More actions → StoreClone order audit** for the read-only historical comparison. The audit reconciles source orders against a verified Shopify order census. CSVs contain source identifiers and field verdicts. They omit names, contact details and addresses.
+
+Open **Discounts → More actions → StoreClone discount audit** to compare WooCommerce coupons, including usage, scope and expiry. The CSV contains store-bound coupon hashes and field verdicts.
+
 ## Supported data
 
 | Data | Destination behavior |
@@ -27,15 +41,17 @@ Full migration has connection, selection, review and activity steps. Export batc
 | Categories and brands | Unpublished collections, source identity mappings and supported memberships. Optional category hierarchy menu. |
 | Mapped products | Explicit selection of title, description, vendor, type, SEO, variant prices and cost. Optional inventory uses compare-and-set; missing variants and empty galleries can be added to eligible drafts. |
 | Customers | Supported email/address creation with stable source identity checks; optional missing-field/address additions. Existing marketing consent is preserved. |
-| Historical orders | Supported records with exact totals, mapped products, source provenance and duplicate protection. Received, refunded and net-payment amounts are reconciled, including zero-refund records. |
+| Historical orders | Supported records with exact line amounts, mapped variants, source provenance and duplicate protection. A single coupon is imported natively when its line allocations are exactly proportional. Other discount allocations require review before creating an order. |
 | Coupons | Supported restrictions and mappings; unsupported rules require review. |
-| WordPress content | Public pages/posts created unpublished, public images submitted to Files and eligible redirects to mapped active products. |
+| WordPress content | Public pages and posts created unpublished, supported public images and videos imported into Shopify Files, and eligible redirects mapped to active products. |
 | Reviews | Compatible CSV for a merchant-selected review app. Reviewer identity requires explicit permission; reviews remain pending/unverified in exports. |
 | Refunds, order audit, shipping/tax | Archive/reconciliation/configuration CSVs. Checkout configuration remains manual. Experimental terminal-order handling requires separate development-store verification. |
 
 Public Shopify storefront APIs cannot expose private data or exact inventory. Only Shopify and WooCommerce sources are supported. Unsupported source records remain explicit exceptions.
 
-Shopify historical order creation can change an associated customer's default address. StoreClone checks the current profile immediately before a new order write and stops conflicting records for review. An already-imported order can still reconcile after a later profile change. Unknown historical marketing consent is left unspecified.
+WordPress video imports require a direct MP4, MOV or WebM URL on the source origin that permits cross-origin reads and serves the correct content type and size. StoreClone checks the resulting Shopify video and its playable output before counting the file as created.
+
+Shopify can change a customer's default address when an order is created with an attached customer. StoreClone verifies the customer, creates the order with its historical addresses, and then links the customer. The import checks that the customer's saved addresses, default address, and contact details are preserved. Conflicting customer identities go to review. An already-imported order can still reconcile after a later profile change. Unknown historical marketing consent is left unspecified.
 
 ## Migration workflow
 
@@ -47,6 +63,10 @@ Shopify historical order creation can change an associated customer's default ad
 6. Review exceptions, destination totals, media processing and memberships. Configure checkout, review apps and theme placement separately; publish drafts after verification.
 
 ## Incremental migration
+
+For existing Shopify products that lack a StoreClone source ID, use **Additional data → Link existing products**. Review and select matches from the source page. StoreClone requires matching handles, titles, complete variant options and unique Shopify SKUs before recording the link. Use **Update explicitly mapped products** for a separate preview of price, stock and other field changes.
+
+Use **Additional data → Add collection members** to preview one WooCommerce category in its mapped Shopify collection. Enter the category slug, such as `bronzer`. The preview shows existing matches, proposed additions, unmapped products and unmatched Shopify members. Link unresolved products first, then confirm the proposed additions.
 
 Open **Incremental migration**, authorize the same WooCommerce source, select modules and choose **Use last reconciled change window**. The window covers modified orders, order reconciliation and mapped product updates only, with a five-minute overlap. A module advances its saved timestamp only when all its records have been accounted for without exceptions; interrupted/demo runs and gaps cannot advance it. If no common timestamp exists, enter both UTC dates manually or scan without a window. Only the most recent source's watermarks are retained. Catalog and customer modules still scan the source; reviews are explicit CSV exports with a stable source review ID for external deduplication. Existing orders with lifecycle differences remain reconciliation exceptions by default. A separate experimental opt-in can record a full missing historical manual payment with the original processed date only on an already mapped, exactly matching unpaid order with no transactions, no refunds and matching fulfillment, currency and outstanding balance. It omits the amount argument for non-Plus stores and verifies the resulting transaction. A separate lifecycle option is restricted to Shopify partner development stores. It can reconcile an exactly matched unpaid cancellation, complete single-location merchant-managed fulfillment or one missing offline refund with a verified manual payment parent. Other cases remain review-only, including all production-store lifecycle writes. Merchant-managed fulfillment permission must be approved. No customer notifications, restocking or live payment gateway refunds are requested. A complete product scan reports mapped destination products absent from the source without deleting or archiving them. Phone-only creation requires a valid international phone; ambiguous phone matches require review. Nothing is deleted automatically.
 
@@ -83,7 +103,7 @@ For a focused hosted test, include its native-host locale fixture:
 node --import ./test/helpers/hosted-runtime.mjs --test test/hosted-resume-boundaries.test.mjs
 ```
 
-The hosted browser test compiles the actual extension with mocked Shopify host services and APIs. It covers routes, selection, confirmation, checkpoints, full migration and report downloads; it does not reproduce Shopify's native renderer. The separate root UI test covers the optional server implementation. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to use an existing Chromium binary.
+The hosted browser test exercises the packaged release bundle with mocked Shopify host services and APIs. It covers routes, selection, confirmation, checkpoints, full migration and report downloads. The separate root UI test covers the optional server implementation. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to use an existing Chromium binary.
 
 UI copy and longer diagnostics use Shopify's native `locales/en.default.json`, delivered separately from JavaScript. The bundle gate validates referenced locale keys, application configurations and the 64 KiB compressed limit. Do not import the locale JSON into runtime code.
 
@@ -96,14 +116,14 @@ From `shopify-hosted/`:
 ```sh
 npm ci
 npm run check:bundle
-npm run build -- --no-input
+npm run build
 ```
 
 The default configuration serves the existing Lavishta.com custom app; `--config gear-and-go` serves the other existing registration. Preserve their client IDs and extension UID. App Home UI extensions use custom distribution; public App Store distribution is outside this model.
 
 The main-only **Prepare Shopify-hosted app release** workflow builds and stages an **unreleased** version with an app-scoped service token from the matching GitHub environment. It does not automatically release or permit configuration/extension deletion. Complete [the release gates](docs/RELEASE-GATES.md), inspect the staged version and release it in Shopify Dev Dashboard. Merging into `main` alone does not update installed stores.
 
-Only Preact ships as a runtime dependency. Shopify CLI, the extension SDK and esbuild are pinned build tools. CI audits runtime dependencies at moderate severity and the full toolchain at high severity; development-only moderate advisories are reported separately.
+Only Preact ships as a runtime dependency. Shopify CLI, the extension SDK, esbuild and Terser are pinned build tools. CI audits runtime dependencies at moderate severity and the full toolchain at high severity; development-only moderate advisories are reported separately.
 
 ## References
 

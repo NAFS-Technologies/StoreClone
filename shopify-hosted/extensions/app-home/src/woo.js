@@ -1,14 +1,18 @@
 import {translate} from './i18n.js';
 import {wooDuplicateMatch,wooSourceConflicts} from './admin.js';
-import {sourceSeo,shippingMetadata,metadata} from './fidelity.js';
+import {sourceSeo,shippingMetadata,metadata,plainDescription} from './fidelity.js';
 import {publicHttps,toProduct,selectProducts,descriptionHtml} from './catalog.js';
+import {list as arr,positiveId as isId} from './values.js';
 
 const PAGE=100,MAX=50000;
-const arr=x=>Array.isArray(x)?x:[];
 const str=x=>typeof x==='string'?x:'';
 const uniq=x=>[...new Set(x.filter(Boolean))];
+export const wooProductKey=(origin,id)=>JSON.stringify([origin,'woo:'+id]);
+export function wooInventoryPolicy(backorders){
+ if(backorders==='no')return 'DENY';
+ if(backorders==='yes'||backorders==='notify')return 'CONTINUE';
+}
 const safeSlug=(x,id)=>str(x).toLowerCase().replace(/[^a-z0-9-]+/g,'-').replace(/^-+|-+$/g,'').slice(0,230)||'woo-'+id;
-const isId=x=>Number.isSafeInteger(x)&&x>0;
 const cash=x=>typeof x==='string'&&/^\d+(?:\.\d{1,4})?$/.test(x)&&Number.isFinite(Number(x));
 const money=(x,fx)=>{if(!cash(x)||!Number.isFinite(fx)||fx<=0)throw Error(translate('z74'));const n=Number(x)*fx;if(!Number.isFinite(n)||n>999999999)throw Error(translate('z75'));return n.toFixed(2)};
 export function connection(source,key,secret){
@@ -89,7 +93,7 @@ function normalized(p,vars,fx,location){
       if(isVariable&&(v.manage_stock==='parent'||p.manage_stock===true&&v.manage_stock!==true))throw Error(translate('z68'));
       if(v.manage_stock===true){if(!Number.isSafeInteger(v.stock_quantity))throw Error(translate('z7s'));quantity=v.stock_quantity}
     }
-    stock.push({quantity,policy:['yes','notify'].includes(v.backorders??p.backorders)?'CONTINUE':'DENY'});
+    stock.push({quantity,policy:wooInventoryPolicy(v.backorders??p.backorders)??'DENY'});
     const out={price,compare_at_price:compareAtPrice,sku:v.sku,barcode:v.global_unique_id,featured_image:v.image?.id?{id:v.image.id}:undefined};
     options.forEach((name,i)=>out['option'+(i+1)]=name);return out;
   });
@@ -105,9 +109,8 @@ function googleAttributes(fields){
  return Object.keys(values).length?[{namespace:'woocommerce',key:'google_product_attributes',type:'json',value:JSON.stringify(values)}]:[];
 }
 function productMetadata(p,variants,input,fx,units){
- const plain=(x,n)=>descriptionHtml(String(x||'')).replace(/<[^>]*>/g,' ').trim().slice(0,n);
  const seo=sourceSeo(p);if(seo)input.seo=seo;
- const metafields=googleAttributes(metadata(p)),short=plain(p.short_description,20000);
+ const metafields=googleAttributes(metadata(p)),short=plainDescription(p.short_description||'',20000);
  if(short)metafields.push({namespace:'woocommerce',key:'short_description',type:'multi_line_text_field',value:short});
  const attrs=arr(p.attributes).filter(a=>!a.variation&&str(a.name).trim()).slice(0,100).map(a=>({name:str(a.name).slice(0,255),values:arr(a.options).slice(0,100).map(v=>str(v).slice(0,255)).filter(Boolean)}));
  if(attrs.length&&JSON.stringify(attrs).length<=32000)metafields.push({namespace:'woocommerce',key:'attributes',type:'json',value:JSON.stringify(attrs)});
@@ -121,6 +124,13 @@ function productMetadata(p,variants,input,fx,units){
   if(['taxable','shipping','none'].includes(tax))dest.taxable=tax==='taxable';
   const shipping=shippingMetadata(p,v,units);Object.assign(dest.inventoryItem,shipping.inventoryItem);const extra=[...shipping.metafields,...(v===p?[]:googleAttributes(fields))];if(extra.length)dest.metafields=[...(dest.metafields||[]),...extra];
  }
+}
+
+export function wooAuditProjection(parent,variations,origin,fx,units){
+ const {product}=normalized(parent,variations,fx);
+ const {status, ...expected}=toProduct(product,origin);
+ productMetadata(parent,parent.type==='variable'?variations:[parent],expected,fx,units);
+ return expected;
 }
 
 function flagWooDuplicates(rows,kind,index){

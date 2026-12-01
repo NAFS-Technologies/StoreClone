@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 import {sourcePageFingerprint} from '../shopify-hosted/extensions/app-home/src/additional.js';
 import {fullStoreConfig,previewFullStore,executeFullStore} from '../shopify-hosted/extensions/app-home/src/full-store.js';
-import {readRunLedger,previewFingerprint} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
+import {fingerprint,readRunLedger,previewFingerprint} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
 import {beginSession,readState,releaseFullRunBatch} from '../shopify-hosted/extensions/app-home/src/state.js';
 
 const conn=connection('https://source.example.com','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
@@ -17,9 +17,9 @@ function fixture(count=101){
   if(q.startsWith('query CollectionHandles'))return {collections:{nodes:[],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('query WooDuplicateVariants'))return {productVariants:{nodes:[],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[]}};
-  const key=q.startsWith('query FullRunLedger')?'full_run_v2':q.startsWith('query StoreCloneState')?'workspace_v1':q.startsWith('query HistoryLock')?'history_pending_v1':null;
+  const key=q.startsWith('query ReadAppField')?v.key:null;
   if(key)return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:saved.get(key)||null}};
-  if(q.startsWith('mutation FullRunSave')||q.startsWith('mutation StoreCloneSave')){
+  if((q.startsWith('mutation WriteAppField')&&v.fields[0].key==='full_run_v2')||(q.startsWith('mutation WriteAppField')&&v.fields[0].key==='workspace_v1')){
    const f=v.fields[0];if(f.compareDigest!==(saved.get(f.key)?.compareDigest??null))return {metafieldsSet:{userErrors:[{code:'STALE_OBJECT'}],metafields:[]}};
    const compareDigest=String(++revision);saved.set(f.key,{value:f.value,compareDigest});
    return {metafieldsSet:{userErrors:[],metafields:[{compareDigest}]}};
@@ -125,10 +125,110 @@ test('a paused full catalog run resumes its own never-dispatched rows and preser
  assert.equal(first.state,'paused');assert.equal(m.created.size,4);
  const journal=(await readState(m.query)).value.active,ledger=(await readRunLedger(m.query)).value;
  assert.equal(journal.fullRunId,ledger.id);assert.equal(journal.rows.filter(r=>r.state==='pending').length,2);
- const second=await executeFullStore(p,conn,{...m,confirmed:true,resume:true});
+ const fresh=structuredClone(p);
+ for(const row of fresh.catalog.products.slice(0,4)){
+  const {status,...expectedInput}=row.input;
+  row.expectedInput=expectedInput;
+  row.existingId=m.created.get(row.handle).id;
+  row.destinationHandle='renamed-'+row.handle;
+  delete row.input;
+ }
+ const changed=structuredClone(fresh);
+ changed.catalog.products[4].input.title='Changed source item';
+ const before=structuredClone(m.saved);
+ await assert.rejects(executeFullStore(changed,conn,{...m,confirmed:true,resume:true}),/same source, destination, options and records/);
+ assert.deepEqual(m.saved,before);assert.equal(m.created.size,4);
+ const checkpoint=m.saved.get('full_run_v2'),legacy=JSON.parse(checkpoint.value);
+ const identities=await fingerprint([p.catalog.products.map(row=>[row.handle,row.sourceId]),[]]);
+ legacy.fingerprint=await fingerprint([p.origin,p.target.domain,p.target.currency,p.sourceCurrency,p.config,[['products',6]],identities]);
+ checkpoint.value=JSON.stringify(legacy);
+ const oldCheckpoint=structuredClone(m.saved);
+ await assert.rejects(executeFullStore(fresh,conn,{...m,confirmed:true,resume:true}),/same source, destination, options and records/);
+ assert.deepEqual(m.saved,oldCheckpoint);
+ m.saved.set('full_run_v2',before.get('full_run_v2'));
+ const second=await executeFullStore(fresh,conn,{...m,confirmed:true,resume:true});
  assert.equal(m.created.size,6);assert.equal(second.modules[0].processed,6);assert.equal(second.modules[0].created,2);assert.equal(second.modules[0].skipped,4);
  // The fixture deliberately has no destination field-audit endpoint.
  assert.equal(second.state,'review');
+});
+
+test('the catalog checkpoint binds selected source values and collection membership',async()=>{
+ const p=catalogPreview();
+ p.config=fullStoreConfig({selected:['products','collections']});
+ const product=p.catalog.products[0].input;
+ product.descriptionHtml='<p>Approved</p>';
+ product.files=[{originalSource:'https://source.example.com/approved.jpg'}];
+ product.variants=[{price:'8.00',inventoryItem:{sku:'SC-1',requiresShipping:true},inventoryQuantities:[{quantity:10}]}];
+ p.catalog.collections=[{handle:'skin-care',sourceId:'woo:category:1',handles:['item-0','item-1'],input:{title:'Skin care'}}];
+ const original=await previewFingerprint(p);
+ for(const change of [
+  p=>p.catalog.products[0].input.variants[0].price='9.00',
+  p=>p.catalog.products[0].input.variants[0].inventoryItem.sku='SC-2',
+  p=>p.catalog.products[0].input.variants[0].inventoryItem.requiresShipping=false,
+  p=>p.catalog.products[0].input.variants[0].inventoryQuantities[0].quantity=9,
+  p=>p.catalog.products[0].input.descriptionHtml='<p>Changed</p>',
+  p=>p.catalog.products[0].input.files[0].originalSource='https://source.example.com/changed.jpg',
+  p=>p.catalog.collections[0].input.title='Changed',
+  p=>p.catalog.collections[0].handles[1]='item-2',
+ ]){
+  const changed=structuredClone(p);change(changed);
+  assert.notEqual(await previewFingerprint(changed),original);
+ }
+ p.catalog.collections[0].handles.reverse();
+ assert.equal(await previewFingerprint(p),original);
+ p.config=fullStoreConfig({selected:['collections']});
+ const collectionOnly=await previewFingerprint(p);
+ product.variants[0].price='9.00';
+ assert.equal(await previewFingerprint(p),collectionOnly);
+});
+
+test('resuming re-audits completed catalog modules before exporting or writing more records',async()=>{
+ const m=fixture(1),p=catalogPreview();
+ p.config=fullStoreConfig({selected:['products','collections','refund_archive']});
+ p.counts=p.config.selected.map(entity=>({entity,total:1}));
+ const product={id:'gid://shopify/Product/1',handle:'cleanser',title:'Cleanser',updatedAt:'2026-11-30T00:00:00Z',
+  metafield:{value:JSON.stringify([conn.url,'woo:1'])}};
+ const collection={id:'gid://shopify/Collection/1',handle:'skin-care',title:'Skin care',updatedAt:'2026-11-30T00:00:00Z',
+  metafield:{value:JSON.stringify([conn.url,'woo:category:1'])}};
+ const optionValues=[{optionName:'Title',name:'Default Title'}];
+ p.catalog.products=[{handle:product.handle,sourceId:'woo:1',expectedInput:{title:product.title,variants:[{price:'8.00',optionValues}]}}];
+ p.catalog.collections=[{handle:collection.handle,sourceId:'woo:category:1',handles:[product.handle],expectedInput:{title:collection.title}}];
+ m.created.set(product.handle,product);
+ let price='8.00',members=[{id:product.id}],stop=false,exports=0;
+ const page=nodes=>({nodes,pageInfo:{hasNextPage:false}});
+ const query=async(q,v)=>{
+  assert.ok(!q.startsWith('mutation')||(q.startsWith('mutation WriteAppField')&&v.fields[0].key==='full_run_v2'),'Resume must not mutate the catalog');
+  if(q.startsWith('query CollectionHandles'))return {collections:page([collection])};
+  if(q.startsWith('query FullProductAudit'))return {shop,product:{...product,variants:page([{id:'gid://shopify/ProductVariant/1',price,selectedOptions:[{name:'Title',value:'Default Title'}]}])}};
+  if(q.startsWith('query MappedCollectionMembers'))return {collection:{...collection,products:page(members)}};
+  return m.query(q,v);
+ };
+ const run=options=>executeFullStore(p,conn,{...m,query,confirmed:true,onExport:async()=>{exports++;return true},...options});
+ const initial=await run({stop:()=>stop,checkpoint:r=>{if(r.modules[1].state==='complete')stop=true}});
+ assert.equal(initial.state,'paused');
+ assert.deepEqual(initial.modules.slice(0,2).map(module=>module.verified),[1,1]);
+ assert.equal(exports,0);
+
+ price='9.00';
+ const changedPrice=await run({resume:true});
+ assert.equal(changedPrice.state,'interrupted');
+ assert.deepEqual(changedPrice.modules.map(module=>module.state),['review','complete','pending']);
+ assert.equal(changedPrice.modules[0].auditMissing,1);
+ assert.equal(changedPrice.modules[0].verified,0);
+ assert.equal(exports,0);
+
+ price='8.00';members.push({id:'gid://shopify/Product/2'});
+ const changedMembership=await run({resume:true});
+ assert.deepEqual(changedMembership.modules.map(module=>module.state),['complete','review','pending']);
+ assert.equal(changedMembership.modules[1].auditMissing,1);
+ assert.equal(exports,0);
+
+ members.pop();
+ const restored=await run({resume:true});
+ assert.equal(restored.state,'complete');
+ assert.deepEqual(restored.modules.slice(0,2).map(module=>[module.verified,module.auditMissing]),[[1,0],[1,0]]);
+ assert.equal(exports,1);
+ assert.equal(m.created.size,1);
 });
 
 test('full-run recovery refuses unrelated or dispatched journal rows and invalidates stale claimers',async()=>{

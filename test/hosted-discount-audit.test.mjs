@@ -1,0 +1,171 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {prepareDiscountAuditCsv} from '../shopify-hosted/extensions/discount-audit/src/discount-audit.js';
+import {fingerprint} from '../shopify-hosted/extensions/app-home/src/values.js';
+
+const conn={url:'https://merchant.example',key:'fixture-key',secret:'fixture-secret'};
+const shop={id:'gid://shopify/Shop/10',myshopifyDomain:'target.myshopify.com',currencyCode:'BDT'};
+const start='2099-01-01T00:00:00Z';
+const stableHash=id=>fingerprint([conn.url,'coupons',id]);
+const tag=async id=>'scwoo-'+(await stableHash(id)).slice(0,48);
+const codeId=id=>'gid://shopify/DiscountCodeNode/'+id;
+const source=(id,patch={})=>({
+ id,code:'fixture-code-'+id,discount_type:'percent',amount:'7.00',date_expires_gmt:null,
+ usage_count:0,individual_use:true,product_ids:[],excluded_product_ids:[],usage_limit:3,usage_limit_per_user:0,
+ limit_usage_to_x_items:0,free_shipping:false,product_categories:[],excluded_product_categories:[],exclude_sale_items:false,
+ minimum_amount:'0.00',maximum_amount:'0.00',email_restrictions:[],...patch
+});
+const codes=(values,hasNextPage=false)=>({nodes:values.map(code=>({code})),pageInfo:{hasNextPage}});
+const native=(id,row,tags,patch={})=>({
+ id:codeId(id),discount:{
+  __typename:'DiscountCodeBasic',tags,status:'SCHEDULED',startsAt:start,endsAt:null,asyncUsageCount:0,usageLimit:3,
+  appliesOncePerCustomer:false,codes:codes([row.code.toUpperCase()]),minimumRequirement:null,context:{__typename:'DiscountBuyerSelectionAll'},
+  combinesWith:{orderDiscounts:false,productDiscounts:false,shippingDiscounts:false},
+  customerGets:{items:{__typename:'AllDiscountItems'},value:{__typename:'DiscountPercentage',percentage:0.07}},...patch
+ }
+});
+function sourceFetcher(rows,total=rows.length,observed){
+ return async(raw,options)=>{
+  assert.equal(options.method,'GET');
+  assert.equal(options.credentials,'omit');
+  const url=new URL(raw);
+  assert.equal(url.origin,conn.url);
+  if(url.pathname.endsWith('/woocommerce_currency'))return Response.json({value:'BDT'});
+  assert.match(url.pathname,/\/coupons$/);
+  assert.equal(url.searchParams.get('orderby'),'id');
+  observed?.push(Number(url.searchParams.get('page')));
+  const page=Number(url.searchParams.get('page')),perPage=Number(url.searchParams.get('per_page'));
+  return Response.json(rows.slice((page-1)*perPage,page*perPage),{headers:{'X-WP-Total':String(total),'X-WP-TotalPages':String(Math.ceil(total/perPage))}});
+ };
+}
+const queryFor=(rows,{lookup={},target=shop,scopes=['read_discounts']}={})=>async(document,vars)=>{
+ assert.match(document,/^query /,'The audit must remain read-only.');
+ if(document.startsWith('query DiscountAuditShop'))return {shop:target,currentAppInstallation:{accessScopes:scopes.map(handle=>({handle}))}};
+ if(document.startsWith('query DiscountAuditDestination')){
+  const offset=vars.after?Number(vars.after):0;
+  return {discountNodes:{nodes:rows.slice(offset,offset+40),pageInfo:{hasNextPage:offset+40<rows.length,endCursor:String(offset+40)}}};
+ }
+ if(document.startsWith('query DiscountAuditCodes')){
+  return Object.fromEntries(Object.entries(vars).map(([key,code])=>[key,lookup[code]?{id:lookup[code]}:null]));
+ }
+ throw Error('Unexpected audit query');
+};
+function reportRows(report){
+ return report.files.flatMap(file=>{
+  const [header,...lines]=file.csv.trim().split(/\r\n/);
+  const keys=header.split(',');
+  return lines.map(line=>Object.fromEntries(line.slice(1,-1).split('","').map((value,i)=>[keys[i],value])));
+ });
+}
+
+test('discount audit proves exact identity, records independent field drift and excludes private inputs',async()=>{
+ const rows=[
+  source(1,{date_expires_gmt:'2090-02-01T17:00:00'}),
+  source(2,{amount:'10.00',usage_count:1,usage_limit_per_user:1,email_restrictions:['private@example.test']}),
+  source(3),source(4),source(5),source(6),source(7,{date_expires_gmt:'2020-02-29T00:00:00'}),
+ ];
+ const actual=[
+  native(1,rows[0],[await tag(1),'storeclone-original-expiry-2090-02-01']),
+  native(2,rows[1],[await tag(2)],{
+   usageLimit:4,status:'ACTIVE',startsAt:'2021-01-01T00:00:00Z',endsAt:'2026-12-01T00:00:00Z',
+   customerGets:{items:{__typename:'DiscountProducts'},value:{__typename:'DiscountPercentage',percentage:0.02}}
+  }),
+  native(3,rows[2],[]),
+  native(4,rows[3],[await tag(99)]),
+  native(5,source(105),[await tag(5)]),
+  native(7,rows[6],[await tag(7),'storeclone-original-expiry-2020-02-29']),
+  {id:'gid://shopify/DiscountAutomaticNode/1',discount:{__typename:'DiscountAutomaticBasic'}}
+ ];
+ const result=await prepareDiscountAuditCsv(conn,{query:queryFor(actual),fetcher:sourceFetcher(rows)});
+ assert.deepEqual(result.counts,{source:7,destination:7,matched:1,missing:1,review:5,legacy:1,conflict:2,unsupported:2});
+ const [exact,drift,legacy,wrongTag,wrongCode,missing,expired]=reportRows(result);
+ assert.equal(exact.source_coupon_hash,await fingerprint([shop.myshopifyDomain,await stableHash(1)]));
+ assert.equal(exact.native_expiry_match,'metadata_only');
+ assert.equal(exact.original_expiry_match,'matched');
+ assert.equal(drift.amount_match,'review');
+ assert.equal(drift.scope_match,'review');
+ assert.equal(drift.buyer_match,'unsupported');
+ assert.equal(drift.minimum_match,'matched');
+ assert.equal(drift.usage_limit_match,'review');
+ assert.equal(drift.per_buyer_limit_match,'review');
+ assert.equal(drift.recorded_usage_match,'review');
+ assert.equal(drift.schedule_match,'review');
+ assert.equal(drift.original_expiry_match,'matched');
+ assert.equal(drift.native_expiry_match,'review');
+ assert.equal(legacy.identity_match,'legacy');
+ assert.equal(legacy.amount_match,'matched');
+ assert.equal(wrongTag.identity_match,'conflict');
+ assert.equal(wrongCode.identity_match,'conflict');
+ assert.equal(missing.identity_match,'unmapped');
+ assert.equal(expired.source_support,'unsupported');
+ assert.equal(expired.amount_match,'matched');
+ assert.equal(expired.original_expiry_match,'matched');
+ assert.doesNotMatch(JSON.stringify(result),/fixture-code|private@example|fixture-secret|DiscountCodeNode\//i);
+});
+
+test('discount audit resolves codes beyond a Shopify redeem-code page and holds duplicate identities',async()=>{
+ const rows=[source(1),source(2),source(3,{code:'Repeated'}),source(4,{code:'REPEATED'}),source(5)];
+ const actual=[
+  native(1,rows[0],[],{codes:codes(['first','second'],true)}),
+  native(2,rows[1],[await tag(2)]),
+  native(3,source(35),[await tag(2)]),
+  native(5,rows[4],[await tag(5),'scwoo-'+'f'.repeat(48)])
+ ];
+ const result=await prepareDiscountAuditCsv(conn,{query:queryFor(actual,{lookup:{[rows[0].code]:codeId(1)}}),fetcher:sourceFetcher(rows)});
+ assert.deepEqual(result.counts,{source:5,destination:4,matched:0,missing:0,review:5,legacy:1,conflict:4,unsupported:0});
+ assert.equal(reportRows(result)[0].identity_match,'legacy');
+});
+
+test('discount audit verifies all Woo and Shopify pages, fails closed on a gap, and stops before export',async()=>{
+ const rows=Array.from({length:101},(_,i)=>source(i+1));
+ const actual=Array.from({length:41},(_,i)=>({id:'gid://shopify/DiscountAutomaticNode/'+(i+1),discount:{__typename:'DiscountAutomaticBasic'}}));
+ const observed=[];
+ const result=await prepareDiscountAuditCsv(conn,{query:queryFor(actual),fetcher:sourceFetcher(rows,101,observed)});
+ assert.deepEqual(observed,[1,2]);
+ assert.equal(result.counts.missing,101);
+ assert.equal(result.counts.destination,41);
+ assert.equal(reportRows(result).length,101);
+ await assert.rejects(prepareDiscountAuditCsv(conn,{query:queryFor(actual),fetcher:sourceFetcher(rows.slice(0,-1),101)}),/census/);
+ await assert.rejects(prepareDiscountAuditCsv(conn,{query:queryFor(actual,{scopes:[]}),fetcher:sourceFetcher(rows)}),/census/);
+ let stopped=false;
+ await assert.rejects(prepareDiscountAuditCsv(conn,{
+  query:queryFor(actual),fetcher:sourceFetcher(rows),stop:()=>stopped,
+  onProgress:event=>{if(event.phase==='compare')stopped=true}
+ }),/stopped/);
+});
+
+test('discount audit resolves exact product and collection scope and reports unmapped scope independently',async()=>{
+ const rows=[
+  source(1,{discount_type:'fixed_product',product_ids:[10]}),
+  source(2,{product_categories:[20]}),
+  source(3,{product_ids:[30]})
+ ];
+ const productId='gid://shopify/Product/101',collectionId='gid://shopify/Collection/201';
+ const actual=[
+  native(1,rows[0],[await tag(1)],{customerGets:{items:{__typename:'DiscountProducts'},value:{__typename:'DiscountAmount',amount:{amount:'7.0',currencyCode:'BDT'},appliesOnEachItem:true}}}),
+  native(2,rows[1],[await tag(2)],{customerGets:{items:{__typename:'DiscountCollections'},value:{__typename:'DiscountPercentage',percentage:0.07}}}),
+  native(3,rows[2],[await tag(3)])
+ ];
+ const page=nodes=>({nodes,pageInfo:{hasNextPage:false}});
+ const fallback=queryFor(actual);
+ const reads=[];
+ const query=(document,vars)=>{
+  assert.match(document,/^query /);
+  if(document.startsWith('query Destination'))return {shop};
+  if(document.startsWith('query ProductHandles'))return {products:page([{id:productId,handle:'product',metafield:{value:JSON.stringify([conn.url,'woo:10'])}}])};
+  if(document.startsWith('query CollectionHandles'))return {collections:page([{id:collectionId,handle:'collection',metafield:{value:JSON.stringify([conn.url,'woo:category:20'])}}])};
+  if(document.startsWith('query CouponScope')){
+   assert.equal(vars.first,1);
+   reads.push(vars.id);
+   const items=vars.id===codeId(1)?{__typename:'DiscountProducts',products:page([{id:productId}]),productVariants:page([])}:
+    {__typename:'DiscountCollections',collections:page([{id:collectionId}])};
+   return {codeDiscountNode:{id:vars.id,codeDiscount:{customerGets:{items}}}};
+  }
+  return fallback(document,vars);
+ };
+ const result=await prepareDiscountAuditCsv(conn,{query,fetcher:sourceFetcher(rows)});
+ assert.deepEqual(reads,[codeId(1),codeId(2)]);
+ assert.deepEqual(reportRows(result).map(row=>[row.amount_match,row.scope_match,row.match]),[
+  ['matched','matched','matched'],['matched','matched','matched'],['matched','unmapped','review']
+ ]);
+});

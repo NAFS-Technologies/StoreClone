@@ -1,0 +1,11 @@
+api_version = "2026-10"
+
+[[extensions]]
+name = "StoreClone catalog audit"
+handle = "catalog-audit"
+uid = "82458831-05db-4918-aec9-d71ad7617751"
+type = "ui_extension"
+
+[[extensions.targeting]]
+module = "./src/CatalogAudit.jsx"
+target = "admin.product-index.action.render"
