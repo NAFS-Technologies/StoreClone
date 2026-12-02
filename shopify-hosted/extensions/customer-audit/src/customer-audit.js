@@ -4,7 +4,7 @@ import {checkStop,customerCohort,customerIndex,emailKey,IDENTITIES,incomplete,MA
 import {customerSourceTags,normalizeCustomer} from '../../app-home/src/history-normalize.js';
 import {addressKey,customerAddressIndex,customerDistrictAudit,emptyDistrictChecks,reviewDistrictChecks} from '../../app-home/src/customer-districts.js';
 import {translate} from '../../app-home/src/i18n.js';
-import {auditFieldsMatch,customerFieldChecks} from '../../app-home/src/mapped-updates.js';
+import {auditFieldsMatch,customerFieldChecks,unmappedCustomerAuditFields} from '../../app-home/src/mapped-updates.js';
 import {fingerprint,utf8} from '../../app-home/src/values.js';
 
 const AUDIT_IDENTITIES='query WooBulkCustomerIdentities($q:String){customers(first:250,sortKey:ID,query:$q){nodes{id updatedAt tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} defaultAddress{phone countryCodeV2}} pageInfo{hasNextPage}}}';
@@ -83,7 +83,7 @@ async function readProfiles(rows,revisions,query,stop,progress,includeBackfillDa
       if(tags.length)row.proof='matched';
       else if(row.email&&emailKey(c.defaultEmailAddress?.emailAddress)===row.email)row.proof='missing';
       if(row.proof){
-        row.checks=customerFieldChecks(row.payload,c,...row.payload.roles);
+        row.checks={...customerFieldChecks(row.payload,c,...row.payload.roles),...row.unmapped};
         Object.assign(row.checks,await customerDistrictAudit(row.payload,c,row.checks,row.proof==='matched'));
         row.backfill=districtBackfillEvidence(row.payload,c,row.checks);
         if(includeBackfillData&&row.backfill.district_metadata_backfill==='eligible')row.profile=c;
@@ -101,7 +101,7 @@ export async function sourceCustomerAuditIdentity(origin,row){
   const ids=[...new Set([email,stableTag,emailKey(row.billing?.email),phoneKey(row.billing?.phone,row.billing?.country),phoneKey(row.shipping?.phone,row.shipping?.country)].filter(Boolean))];
   let payload;
   try{payload=normalizeCustomer(row,tag)}catch{/* Invalid contact data remains on hold. */}
-  return {sourceId:row.id,ids,email,stableTag,hash,payload};
+  return {sourceId:row.id,ids,email,stableTag,hash,payload,unmapped:payload?unmappedCustomerAuditFields(row,payload):{}};
 }
 
 export function customerAuditOwner(row,keys){
@@ -154,9 +154,9 @@ export async function prepareCustomerAuditCsv(conn,{maxBytes=MAX_BYTES,stop=()=>
   };
   for(const row of candidates){
     checkStop(stop);
-    const match=row.target===undefined&&row.payload?'missing':row.proof==='matched'&&auditFieldsMatch(row.checks)?'matched':'review';
+    const match=row.target===undefined&&row.payload&&auditFieldsMatch(row.unmapped)?'missing':row.proof==='matched'&&auditFieldsMatch(row.checks)?'matched':'review';
     counts[match]++;
-    const checks=row.checks||(match==='review'&&row.payload?{...EMPTY_FIELDS,...reviewDistrictChecks(...row.payload.roles)}:EMPTY_FIELDS);
+    const checks=row.checks||(match==='review'&&row.payload?{...EMPTY_FIELDS,...row.unmapped,...reviewDistrictChecks(...row.payload.roles)}:EMPTY_FIELDS);
     const backfill=row.backfill||EMPTY_BACKFILL;
     const status=backfill.district_metadata_backfill;
     if(status)districtBackfill[status]++;

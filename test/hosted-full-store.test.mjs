@@ -4,7 +4,7 @@ import {fullStoreConfig,previewFullStore,executeFullStore} from '../shopify-host
 import {scanAdditional,executeAdditional} from '../shopify-hosted/extensions/app-home/src/additional.js';
 import {auditProduct,auditCollection} from '../shopify-hosted/extensions/app-home/src/catalog-audit.js';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
-import {openRunLedger,previewFingerprint,readRunLedger} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
+import {customerSourceTag,openRunLedger,previewFingerprint,readRunLedger} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
 import {shopifyCustomerFixture} from './helpers/shopify-customer-fixture.mjs';
 const conn=connection('https://source.example.com','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
 const shop={name:'Target',myshopifyDomain:'target.myshopify.com',currencyCode:'BDT'};
@@ -109,6 +109,48 @@ test('unified customer sync preserves opt-in districts, records native review an
  const replay=await execute(await previewFullStore(conn,input,options));
  assert.equal(replay.modules[0].review,1);
  assert.equal(creates,1);
+});
+test('resumed customer merges recheck settled rows before writing the remaining page',async t=>{
+ for(const drift of ['unchanged','conflicting source tag','missing merged field'])await t.test(drift,async()=>{
+  const m=target(),writes=[];
+  const rows=[1,2].map(id=>({id,email:`merge${id}@example.test`,last_name:'Fixture',billing:{},shipping:{}}));
+  const profiles=await Promise.all(rows.map(async row=>({
+   id:`gid://shopify/Customer/${row.id}`,updatedAt:'2026-09-29T10:00:00Z',firstName:null,lastName:null,
+   tags:[await customerSourceTag(conn.url,row.id)],defaultEmailAddress:{emailAddress:row.email},defaultPhoneNumber:null,
+   addressesV2:{nodes:[],pageInfo:{hasNextPage:false}},
+  })));
+  const query=(document,v)=>{
+   if(document.startsWith('query HistoryCustomer'))return {customers:{nodes:profiles.filter(profile=>
+    v.q.includes('email:'+JSON.stringify(profile.defaultEmailAddress.emailAddress))||
+    profile.tags.some(tag=>v.q.includes('tag:'+JSON.stringify(tag)))),pageInfo:{hasNextPage:false}}};
+   if(document.startsWith('query MergeCustomer'))return {customer:structuredClone(profiles.find(profile=>profile.id===v.id))};
+   if(document.startsWith('mutation MergeCustomerUpdate')){
+    const customer=profiles.find(profile=>profile.id===v.input.id);
+    writes.push(customer.id);Object.assign(customer,v.input);
+    return {customerUpdate:{customer:structuredClone(customer),userErrors:[]}};
+   }
+   return m.query(document,v);
+  };
+  const fetcher=datedSource('customers',rows),options={query,fetcher,authorized:true};
+  const preview=()=>previewFullStore(conn,{selected:['customer_merge']},options);
+  const run=(plan,extra)=>executeFullStore(plan,conn,{...options,confirmed:true,...extra});
+  const paused=await run(await preview(),{stop:()=>writes.length===1});
+  assert.equal(paused.state,'paused');
+  assert.deepEqual(writes,[profiles[0].id]);
+  assert.equal((await readRunLedger(query)).value.report.modules[0].nextPage,1);
+  if(drift==='conflicting source tag')profiles[0].tags.push('scwoo-'+'f'.repeat(48));
+  if(drift==='missing merged field')profiles[0].lastName=null;
+  const resumed=await run(await preview(),{resume:true});
+  if(drift==='unchanged'){
+   assert.equal(resumed.state,'complete');
+   assert.equal(resumed.modules[0].created,2);
+   assert.deepEqual(writes,profiles.map(profile=>profile.id));
+  }else{
+   assert.equal(resumed.state,'interrupted');
+   assert.deepEqual(writes,[profiles[0].id]);
+   assert.equal(profiles[1].lastName,null);
+  }
+ });
 });
 test('unified migration stops before writes if source count changes after preview',async()=>{
  const m=target(),p=await previewFullStore(conn,{selected:['customers']},{query:m.query,fetcher:source(),authorized:true});

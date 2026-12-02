@@ -268,6 +268,49 @@ test('cohort field audit reports private customer differences, missing matches a
  assert.doesNotMatch(result.files.map(file=>file.csv).join(''),/example\.test|Private |gid:\/\/|fixture-secret/);
 });
 
+test('customer audits hold populated source fields omitted by normalization',async()=>{
+ const rows=[
+  customer(1,'invalid-phone@example.test','invalid phone'),
+  {...customer(2,'incomplete-address@example.test'),shipping:{address_1:'Private street'}},
+  customer(3,'invalid email','01731415926'),
+  {...customer(4,'shipping-phone@example.test'),shipping:{address_1:'Private street',country:'BD',phone:'invalid shipping phone'}},
+  customer(5,'missing-profile@example.test','another invalid phone'),
+  customer(6,'valid@example.test'),
+ ];
+ const updatedAt='2020-01-01T12:00:00Z';
+ const profiles=await Promise.all(rows.filter(row=>row.id!==5).map(async row=>({
+  ...destination(row.id,row.id===3?'valid-replacement@example.test':row.email,row.id===3?'+8801731415926':null,[await tag(row.id)]),
+  updatedAt,addressesV2:{nodes:row.id===4?[{address1:'Private street',countryCodeV2:'BD'}]:[],pageInfo:{hasNextPage:false}}
+ })));
+ const index=shopQuery(profiles);
+ const query=(document,variables)=>{
+  assert.match(document,/^query /);
+  if(document.startsWith('query HistoryCustomer'))return {customers:{nodes:profiles.filter(row=>variables.q.includes(row.tags[0])),pageInfo:{hasNextPage:false}}};
+  if(document.startsWith('query MergeCustomer'))return {customer:profiles.find(row=>row.id===variables.id)};
+  if(document.startsWith('query WooCustomerAuditProfiles'))return {nodes:variables.ids.map(id=>profiles.find(row=>row.id===id))};
+  return index(document,variables);
+ };
+ const options={query,fetcher:async url=>customerResponse(url,rows)};
+ const cohort=await prepareCustomerAuditCsv(conn,options);
+ const targeted=await readCustomerAuditPage(conn,options);
+ assert.deepEqual(cohort.counts,{source:6,destination:5,matched:1,missing:0,review:5});
+ assert.deepEqual(targeted.records.map(row=>row.match),['review','review','review','review','review','matched']);
+ const csv=cohort.files[0].csv;
+ const [header,...lines]=csv.trim().split('\r\n');
+ const keys=header.split(',');
+ const csvRows=lines.map(line=>{
+  const values=line.replaceAll('"','').split(',');
+  return Object.fromEntries(keys.map((key,i)=>[key,values[i]]));
+ });
+ for(const audit of [csvRows,targeted.records]){
+  for(const [i,field] of [[0,'phone_match'],[1,'shipping_address_match'],[2,'email_match'],[3,'shipping_address_match'],[4,'phone_match']]){
+   assert.equal(audit[i][field],'review');
+  }
+  for(const i of [1,3])assert.equal(audit[i].addresses_match,'review');
+ }
+ assert.doesNotMatch(csv,/example\.test|Private street|invalid phone|invalid email/);
+});
+
 test('cohort field audit batches 25 exact profile IDs and rejects a malformed batch',async()=>{
  const updatedAt='2020-01-01T12:00:00Z';
  const rows=Array.from({length:26},(_,i)=>customer(i+1,`history-${i+1}@example.test`));

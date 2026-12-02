@@ -14,7 +14,7 @@ import {reviewExtras,orderArchive,cutoverWindow,categoryMenu,mediaInput} from '.
 import {originalImageMatches,readImageProof,unchangedImage} from './image-proof.js';
 import {readWooWindow,readWooWindowPage} from './woo-window.js';
 import {sourceConfiguration} from './configuration.js';
-import {previewMappedProduct,mappedProductAction,productLinkAction,productLinkError,previewCustomerMerge,customerMergeAction,customerProfileMatches,readCustomerProfile,customerFieldChecks,auditFieldsMatch,addressKey,normalizedProductTitle,verifyUniqueVariantSkus} from './mapped-updates.js';
+import {previewMappedProduct,mappedProductAction,productLinkAction,productLinkError,previewCustomerMerge,customerMergeAction,customerProfileMatches,readCustomerProfile,customerFieldChecks,unmappedCustomerAuditFields,auditFieldsMatch,addressKey,normalizedProductTitle,verifyUniqueVariantSkus} from './mapped-updates.js';
 import {adminQuery,readDestination,readOrderCatalog,readMappedCollectionMembers,collectionMembershipAction,checkMappingTargets} from './admin.js';
 import {descriptionHtml,normalizedCatalogTitle,publicHttps} from './catalog.js';
 import {normalizeCustomer,normalizeOrder,normalizeCoupon,normalizedPhone,cents,reviewExport,refundExport,exportCsv,customerSourceTags,orderAddressName,unsupportedCustomerAddress} from './history-normalize.js';
@@ -507,24 +507,25 @@ async function findCustomer(query,mail,tag,phone,knownGuest){
 }
 async function exactCustomer(...args){return (await findCustomer(...args))?.id??null;}
 export async function customerAudit(row,hash,tag,query){
- let match='review',source_link_match='',fields,districts=emptyDistrictChecks;
+ let match='review',source_link_match='',fields,unmapped,districts=emptyDistrictChecks;
  try{
   const p=normalizeCustomer(row,tag),{email,phone}=p.input;
+  unmapped=unmappedCustomerAuditFields(row,p);
   districts=reviewDistrictChecks(...p.roles);
   const id=await exactCustomer(query,email,tag,phone);
-  if(!id){match='missing';districts=emptyDistrictChecks;}
+  if(!id){if(auditFieldsMatch(unmapped))match='missing';districts=emptyDistrictChecks;}
   else {
    const c=await readCustomerProfile(id,query),proof=c?.id===id&&customerProof(c,email,tag);
    if(proof){
     source_link_match=proof;
     // Shopify customer addresses are untyped. Check each source role's address book membership.
-    fields=customerFieldChecks(p,c,...p.roles);
+    fields={...customerFieldChecks(p,c,...p.roles),...unmapped};
     districts=await customerDistrictAudit(p,c,fields,proof==='matched');
     if(proof==='matched'&&auditFieldsMatch(fields))match='matched';
    }
   }
  }catch{}
- return {source_customer_hash:hash,match,source_link_match,...(fields||customerFieldChecks()),...districts};
+ return {source_customer_hash:hash,match,source_link_match,...(fields||customerFieldChecks()),...unmapped,...districts};
 }
 async function historicalCustomerMatch(p,origin,query,knownGuest){
  const tag=p.sourceCustomerId?await customerSourceTag(origin,p.sourceCustomerId):undefined;
@@ -861,7 +862,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
  const results=cursor?[...cursor.outcomes].map((code,i)=>({position:plan.records[i].position,status:decode[code]})):[];
  const advance=status=>cursor?{...cursor,outcomes:cursor.outcomes+({created:'c',skipped:'s',review:'r'}[status])}:lock.cursor;
  const recheck={orders:'zx',pages:'z1i',posts:'z1i',customers:'z73',media:'z1b',collection_merge:'z4h',...(productLinkScope?{product_links:'z62'}:{})}[plan.entity];
- if(recheck)for(const [index,{status}] of results.entries()){
+ if(recheck||plan.entity==='customer_merge')for(const [index,{status}] of results.entries()){
   if(stop())throw Error(translate('y1t'));
   const row=plan.records[index];
   if(status!=='review'&&(row.issue||!row.payload||await action(plan,row,query,fetcher)))throw Error(translate('z4k'));
