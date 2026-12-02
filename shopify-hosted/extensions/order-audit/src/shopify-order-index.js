@@ -67,10 +67,15 @@ function readEvidence(row, index) {
   const orderName = numberKey(name);
   const source = numberKey(sourceIdentifier);
   const day = dateDay(processedAt);
+  const markers = [source, ...(Array.isArray(tags) ? tags.filter(tag => typeof tag === 'string').map(tag => tag.trim().toLowerCase()) : [])];
+  for (const marker of markers) {
+    if (!OWN_TAG.test(marker)) continue;
+    const previous = index.markerOwners.get(marker);
+    index.markerOwners.set(marker, previous === undefined || previous === row.id ? row.id : null);
+  }
   if (!orderName || !day || !dateDay(row.updatedAt) || (sourceIdentifier !== null && typeof sourceIdentifier !== 'string') ||
       (sourceIdentifier?.trim() && !source) || !Array.isArray(tags) || tags.some(tag => typeof tag !== 'string')) return false;
   for (const key of [...numberKeys(orderName), ...numberKeys(source)]) if (key && !OWN_TAG.test(key)) index.numbers.add(key);
-  for (const value of [source, ...tags.map(tag => tag.trim().toLowerCase())]) if (OWN_TAG.test(value)) index.tags.add(value);
   for (const money of [totalPriceSet?.shopMoney, totalPriceSet?.presentmentMoney, currentTotalPriceSet?.shopMoney, currentTotalPriceSet?.presentmentMoney]) {
     const amount = amountKey(money?.amount, true);
     if (!amount || typeof money?.currencyCode !== 'string' || !CURRENCY.test(money.currencyCode)) return false;
@@ -152,7 +157,7 @@ export async function loadShopifyOrderIndex({query = adminQuery, shop, origin, s
   if (origin !== source.origin + source.pathname.replace(/\/+$/, '')) {
     throw Error('Verify the WooCommerce connection before auditing historical orders.');
   }
-  const index = {tags: new Set(), numbers: new Set(), money: new Set(), complete: true};
+  const index = {markerOwners: new Map(), numbers: new Set(), money: new Set(), complete: true};
   const options = {query, shop, stop, progress};
   const snapshot = await scanShopifyOrderCensus(options, index);
   async function classify(row, expectedHash) {
@@ -162,11 +167,12 @@ export async function loadShopifyOrderIndex({query = adminQuery, shop, origin, s
     if (stop()) throw Error('Order audit stopped.');
     const number = numberKey(row.number), day = dateDay(row.date_created_gmt, true), amount = amountKey(row.total);
     const currency = typeof row.currency === 'string' && CURRENCY.test(row.currency) && row.currency;
+    const markerOwner = index.markerOwners.get('scwoo-' + hash.slice(0, 48));
     const candidate = !index.complete || (expectedHash !== undefined && hash !== expectedHash) ||
-      !number || !day || !amount || !currency || index.tags.has('scwoo-' + hash.slice(0, 48)) ||
+      !number || !day || !amount || !currency || markerOwner !== undefined ||
       index.numbers.has(String(row.id)) || numberKeys(number).some(key => index.numbers.has(key)) ||
       index.money.has(moneyKey(day, amount, currency));
-    return {hash, candidate};
+    return {hash, candidate, ...(markerOwner !== undefined ? {markerOwner} : {})};
   }
   async function verify() {
     const current = await scanShopifyOrderCensus(options);

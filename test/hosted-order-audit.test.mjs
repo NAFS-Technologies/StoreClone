@@ -21,14 +21,17 @@ function source(rows, transform = rows => rows) {
     assert.equal(pathname, '/wp-json/wc/v3/orders');
     assert.equal(options.method, 'GET');
     assert.equal(params.get('orderby'), 'id');
-    assert.equal(params.get('order'), 'asc');
     assert.equal(params.has('modified_after'), false);
     assert.equal(params.has('modified_before'), false);
     const page = +params.get('page'), perPage = +params.get('per_page');
     const fields = params.get('_fields'), include = params.get('include')?.split(',').map(Number);
-    requests.push({page, perPage, fields, include});
-    const cohort = transform(rows, {page, perPage, fields, include, requests});
-    const selected = include ? cohort.filter(row => include.includes(row.id)) : cohort;
+    const direction = params.get('order');
+    if (direction === 'desc') assert.deepEqual([page, perPage, fields, include], [1,1,'id',undefined]);
+    else assert.equal(direction, 'asc');
+    const request = {page, perPage, fields, include, direction};
+    requests.push(request);
+    const cohort = transform(rows, {...request, requests});
+    const selected = direction === 'desc' ? cohort.toReversed() : include ? cohort.filter(row => include.includes(row.id)) : cohort;
     const pageRows = selected.slice((page - 1) * perPage, page * perPage);
     const body = fields ? pageRows.map(row => Object.fromEntries(fields.split(',').map(key => [key,row[key]]))) : pageRows;
     return new Response(JSON.stringify(body), {headers: {'X-WP-Total': String(selected.length), 'X-WP-TotalPages': String(Math.ceil(selected.length / perPage))}});
@@ -90,9 +93,11 @@ test('read-only order audit pins every source ID, exports fixed verdicts, and ex
   assert.equal(result.shop, shop);
   assert.match(result.sourceFingerprint, /^[0-9a-f]{64}$/);
   assert.equal(admin.requests.length, 2);
-  assert.deepEqual(woo.requests.map(({page,perPage,fields,include}) => [page, perPage, fields, include?.length]), [
-    [1,100,projectedFields,undefined], [2,100,projectedFields,undefined], [1,100,null,100],
-    [1,1,null,1], [1,100,projectedFields,100], [1,1,projectedFields,1], [1,100,null,100], [1,1,null,1],
+  assert.deepEqual(woo.requests.filter(row=>!row.include).map(({direction,page,perPage,fields}) => [direction,page,perPage,fields]), [
+    ['desc',1,1,'id'], ['asc',1,100,projectedFields], ['asc',2,100,projectedFields], ['asc',2,100,'id'],
+  ]);
+  assert.deepEqual(woo.requests.filter(row=>row.include).map(({page,perPage,fields,include}) => [page,perPage,fields,include.length]), [
+    [1,100,null,100], [1,1,null,1], [1,100,projectedFields,100], [1,1,projectedFields,1], [1,100,null,100], [1,1,null,1],
   ]);
   assert.deepEqual(woo.requests.filter(request => request.include&&request.fields).flatMap(request => request.include), orders.map(row => row.id));
   assert.ok(result.files.length > 1);
@@ -108,6 +113,40 @@ test('read-only order audit pins every source ID, exports fixed verdicts, and ex
   assert.equal(records[6].buyer_email_match, 'missing');
   assert.doesNotMatch(result.files.map(file => file.csv).join(''), /buyer@example\.com|Private buyer road|1712345678/);
   assert.deepEqual(progress.at(-1), {phase:'verify',done:101,total:101});
+});
+
+test('the starting order cohort survives appends across the census page boundary', async () => {
+  for (const sourceCount of [101,100]) {
+    const orders = Array.from({length:sourceCount},(_,i)=>order(2*(i+1)));
+    const grown = [...orders,...Array.from({length:100},(_,i)=>order(2*(sourceCount+i+1)))];
+    const woo = source(orders,(rows,{direction,page,fields,include})=>
+      direction === 'desc' || !include && page === 1 && fields === projectedFields ? rows : grown);
+    const loadIdentity=async()=>({hasCandidate:()=>false,verify:async()=>{}});
+    const result=await prepareOrderAuditCsv(conn,{fetcher:woo.fetcher,query:native().query,loadIdentity});
+    const startingIds = orders.map(row=>row.id);
+    assert.deepEqual(readCsv(result.files).map(row=>Number(row.source_order_id)),startingIds);
+    assert.deepEqual(woo.requests.flatMap(row=>row.include??[]),startingIds);
+    assert.equal(result.counts.source,sourceCount);
+    assert.equal(result.coverage.complete,true);
+    assert.equal(result.coverage.sourceVerified,sourceCount);
+    assert.deepEqual(woo.requests.filter(row=>!row.include&&row.direction==='asc').map(row=>row.page),sourceCount===100?[1,1]:[1,2,2]);
+  }
+});
+
+test('the starting order cohort rejects a deletion masked by an equal-count append', async () => {
+  const orders = Array.from({length:101},(_,i)=>order(2*(i+1)));
+  const replacement = [...orders.slice(1),order(204)];
+  const woo = source(orders,(rows,{direction})=>direction==='desc'?rows:replacement);
+  const loadIdentity=async()=>assert.fail('An unstable starting census must stop before Shopify identity checks.');
+  await assert.rejects(prepareOrderAuditCsv(conn,{fetcher:woo.fetcher,query:native().query,loadIdentity}),{code:'SOURCE_CHANGED'});
+});
+
+test('the starting order cohort rejects a lower-ID insert before the final boundary check', async () => {
+  const orders = Array.from({length:101},(_,i)=>order(2*(i+1)));
+  const grown = [order(1),...orders];
+  const woo = source(orders,(rows,{direction,fields})=>direction==='asc'&&fields==='id'?grown:rows);
+  const loadIdentity=async()=>({hasCandidate:()=>false,verify:async()=>{}});
+  await assert.rejects(prepareOrderAuditCsv(conn,{fetcher:woo.fetcher,query:native().query,loadIdentity}),{code:'SOURCE_CHANGED'});
 });
 
 test('catalog diagnostics export only allowed codes and positive Woo IDs', async () => {
@@ -196,7 +235,50 @@ test('changes to indexed Shopify identity evidence block CSV release', async () 
   await assert.rejects(prepareOrderAuditCsv(conn,{
     fetcher:woo.fetcher,query:native().query,loadIdentity,reviewPage:()=>assert.fail('An indexed absence needs no full source read.'),
   }),/Shopify.*changed/);
-  assert.deepEqual(woo.requests.map(row=>row.fields),[projectedFields,projectedFields]);
+  assert.deepEqual(woo.requests.map(row=>row.fields),['id',projectedFields,'id',projectedFields]);
+});
+
+test('a proven Shopify marker with conflicting order detail stays in review', async () => {
+  const rows = [4,8,12,16,20].map(order);
+  const indexedShop = {...shop,id:'gid://shopify/Shop/12'};
+  const stamp = '2020-01-01T01:00:00Z';
+  const gid = id => 'gid://shopify/Order/'+id;
+  const money = {amount:'1.00',currencyCode:'BDT'};
+  const price = {shopMoney:money,presentmentMoney:money};
+  const indexed = await Promise.all([[100,4],[101,8],[102,12],[103,12],[104,16]].map(async ([nativeId,wooId]) => ({
+    id:gid(nativeId),name:'#'+nativeId,updatedAt:stamp,processedAt:stamp,
+    sourceIdentifier:'scwoo-'+(await fingerprint([conn.url,'orders',wooId])).slice(0,48),tags:[],
+    totalPriceSet:price,currentTotalPriceSet:price,
+  })));
+  const admin = native(), calls = [], reviewed = [];
+  const query = (document,variables) => {
+    assert.match(document,/^query /);
+    if (document.startsWith('query HistoryPermissions')) return admin.query(document);
+    calls.push(document);
+    if (document.startsWith('query StoreCloneOrderIndexCount')) return {
+      shop:indexedShop,ordersCount:{count:indexed.length,precision:'EXACT'},
+      currentAppInstallation:{id:'gid://shopify/AppInstallation/3',accessScopes:permissions},
+    };
+    assert.match(document,/^query StoreCloneOrderIndexPage/);
+    assert.deepEqual(variables,{first:110,filter:null});
+    return {shop:indexedShop,orders:{nodes:indexed,pageInfo:{hasNextPage:false}}};
+  };
+  const reviewPage = ({rows}) => rows.map(({id}) => {
+    reviewed.push(id);
+    if (id===4) return {id,match:'missing'};
+    return {id,match:'matched',destinationId:gid(id===8?999:id===12?102:104),order_summary_match:'matched',buyer_email_match:'matched'};
+  });
+  const result = await prepareOrderAuditCsv(conn,{fetcher:source(rows).fetcher,query,reviewPage});
+  assert.equal(calls.filter(document=>document.startsWith('query StoreCloneOrderIndexPage')).length,2);
+  assert.ok(reviewed.includes(4)&&reviewed.includes(8)&&reviewed.includes(16)&&!reviewed.includes(20));
+  assert.deepEqual(result.counts,{source:5,audited:5,matched:1,review:3,missing:1,ambiguous:0});
+  assert.deepEqual(readCsv(result.files).map(row=>[row.source_order_id,row.match,row.review_reason,row.order_summary_match,row.buyer_email_match]),[
+    ['4','review','destination_reference_mismatch','',''],
+    ['8','review','destination_reference_mismatch','',''],
+    ['12','review','destination_reference_mismatch','',''],
+    ['16','matched','','matched','matched'],
+    ['20','missing','','',''],
+  ]);
 });
 
 async function importedReference(shopifyNumber, number, origin=conn.url){
@@ -230,7 +312,7 @@ test('imported audit uses exact proven Shopify references and reports every unre
   assert.deepEqual(report.counts,{source:8,audited:8,matched:1,review:7,missing:0,ambiguous:0});
   assert.deepEqual(reviewCalls,[41,45]);
   assert.deepEqual(woo.requests,[
-    {page:1,perPage:3,fields:null,include:[41,42,45]},{page:1,perPage:3,fields:null,include:[41,42,45]},
+    {page:1,perPage:3,fields:null,include:[41,42,45],direction:'asc'},{page:1,perPage:3,fields:null,include:[41,42,45],direction:'asc'},
   ]);
   const records=readCsv(report.files);
   assert.deepEqual(records.map(row=>row.destination_order_id),references.map(ref=>ref.shopifyId));
@@ -369,7 +451,7 @@ test('imported audit withholds the report when the selected Woo source or native
 test('the pinned recheck keeps stable verdicts and clears stale fields after source edits or deletion', async () => {
   const orders = [4,8,12,16,20].map(order);
   const woo = source(orders,(rows,state)=>{
-    if (!state.include || state.requests.length === 2) return rows;
+    if (!state.include || !state.fields && state.requests.filter(row=>row.include&&!row.fields).length===1) return rows;
     if (state.fields) return [rows[0],rows[1],{...rows[2],total:'6.00'},rows[4],order(24)];
     return [rows[0],{...rows[1],billing:{...rows[1].billing,address_1:'Changed buyer road'}},rows[4]];
   });
@@ -378,7 +460,7 @@ test('the pinned recheck keeps stable verdicts and clears stale fields after sou
   const result=await prepareOrderAuditCsv(conn,{fetcher:woo.fetcher,query:native().query,loadIdentity,reviewPage});
   assert.deepEqual(result.counts,{source:5,audited:5,matched:1,review:3,missing:1,ambiguous:0});
   assert.deepEqual(result.coverage,{details:1,indexedMissing:1,sourceVerified:2,sourceChanged:3,sourceUnrechecked:0,complete:false});
-  assert.deepEqual(woo.requests.map(({include})=>include),[undefined,[4,8],[4,8,12,16,20],[4,8]]);
+  assert.deepEqual(woo.requests.flatMap(({include})=>include?[include]:[]),[[4,8],[4,8,12,16,20],[4,8]]);
   assert.deepEqual(readCsv(result.files).map(row=>[row.source_order_id,row.match,row.review_reason,row.billing_address_match]),[
     ['4','matched','','matched'],
     ['8','review','source_changed',''],
@@ -391,7 +473,7 @@ test('the pinned recheck keeps stable verdicts and clears stale fields after sou
 
 test('a changed detail payload during comparison leaves its stable sibling auditable', async () => {
   const orders = [order(4), order(8)], changed = {...order(8), date_modified_gmt:'2020-02-02T03:04:06'};
-  const woo=source(orders,(rows,state)=>state.requests.length===2?[rows[0],changed]:rows);
+  const woo=source(orders,(rows,state)=>state.include&&!state.fields&&state.requests.filter(row=>row.include&&!row.fields).length===1?[rows[0],changed]:rows);
   const reviewPage=context=>{
     assert.deepEqual(context.rows.map(({id})=>id),[4]);
     return reviewMatched(context);
@@ -437,7 +519,7 @@ test('cancellation and a reviewer mutation stop the audit without a partial expo
   const pending = source(orders);
   const cancel = payload => {stopped = true; return reviewMatched(payload);};
   await assert.rejects(prepareOrderAuditCsv(conn, {loadIdentity:null, fetcher:pending.fetcher, query:native().query, reviewPage:cancel, stop:()=>stopped}), /stopped/i);
-  assert.equal(pending.requests.length, 2);
+  assert.deepEqual(pending.requests.filter(row=>row.include).map(row=>row.include),[[4,8]]);
 });
 
 test('the hosted reviewer exports missing billing and variant checks without writing the order', async () => {

@@ -74,34 +74,37 @@ function sameOrder(a, b) {
 }
 
 async function census(read, progress) {
+  const newest = await read('orders', {page:1, per_page:1, orderby:'id', order:'desc', _fields:'id'});
+  const {total} = pageCheck(newest, 1, 1);
+  const upper = newest.body[0]?.id ?? 0;
+  if (total > upper) throw sourceChanged();
+  if (!total) { progress(0, 0); return []; }
+  const pages = Math.ceil(total / PAGE);
   const rows = [];
   let previousId = 0;
-  const fetchPage = async page => {
-    const response = await read('orders', {page, per_page: PAGE, orderby: 'id', order: 'asc', _fields: PROJECTED_FIELDS});
-    const count = pageCheck(response, page, PAGE);
-    return {...count, body: response.body};
+  const fetchPage = async (page, fields = PROJECTED_FIELDS) => {
+    const response = await read('orders', {page, per_page:PAGE, orderby:'id', order:'asc', _fields:fields});
+    const current = pageCheck(response, page, PAGE);
+    const pinned = response.body.filter(row => row.id <= upper);
+    if (current.total < total || pinned.length !== Math.min(PAGE, total - (page - 1) * PAGE)) throw sourceChanged();
+    return pinned;
   };
-  const first = await fetchPage(1);
-  const {total, pages} = first;
-  const collect = page => {
-    if (page.total !== total || page.pages !== pages) throw sourceChanged();
-    for (const value of page.body) {
-      const row = project(value);
-      if (row.id <= previousId) throw sourceChanged();
-      rows.push(row);
-      previousId = row.id;
-    }
-    progress(rows.length, total);
-  };
-  collect(first);
-  for (let start = 2; start <= pages; start += CENSUS_CONCURRENCY) {
+  for (let start = 1; start <= pages; start += CENSUS_CONCURRENCY) {
     const batch = await Promise.allSettled(Array.from({length: Math.min(CENSUS_CONCURRENCY, pages - start + 1)}, (_, i) => fetchPage(start + i)));
     for (const result of batch) {
       if (result.status === 'rejected') throw result.reason;
-      collect(result.value);
+      for (const row of result.value) {
+        if (row.id <= previousId) throw sourceChanged();
+        rows.push(project(row));
+        previousId = row.id;
+      }
+      progress(rows.length, total);
     }
   }
-  if (rows.length !== total) throw sourceChanged();
+  if (rows.length !== total || previousId !== upper) throw sourceChanged();
+  // Confirm the starting upper ID still occupies its original position after the offset scan.
+  const tail = await fetchPage(pages, 'id');
+  if (tail.some((row,i) => row.id !== rows[(pages - 1) * PAGE + i].id)) throw sourceChanged();
   return rows;
 }
 
@@ -246,7 +249,9 @@ async function compareDetails(read, reviewer, selected, context) {
   context.checkStop();
   if (!Array.isArray(records) || records.length!==comparable.length || records.some((record,i)=>record?.id!==comparable[i].row.id)) throw sourceChanged();
   for (const [i, {evidence}] of comparable.entries()) {
-    evidence.record=records[i];
+    const record = records[i], owner = evidence.markerOwner;
+    evidence.record = owner !== undefined && (!owner || record.destinationId !== owner || record.match === 'missing')
+      ? {id:record.id, match:'review', reason:'destination_reference_mismatch'} : record;
     evidence.proof=proofs[i];
   }
 }
@@ -299,10 +304,10 @@ export async function prepareOrderAuditCsv(conn, {
     const created = revision(row.date_created_gmt);
     const eligible = identity && row.modified !== null && created !== null && created <= Date.now() && row.number?.trim() &&
       /^\d+(?:\.\d{1,2})?$/.test(row.total || '') && row.currency === shop.currencyCode && ORDER_STATUSES.has(row.status);
-    if (eligible && identity.classify) {
+    if (identity?.classify) {
       const result = await identity.classify(row);
       if (!/^[a-f0-9]{64}$/.test(result?.hash || '')) throw sourceChanged();
-      return {hash:result.hash, candidate:result.candidate !== false};
+      return {hash:result.hash, candidate:!eligible || result.candidate !== false, markerOwner:result.markerOwner};
     }
     const hash = await fingerprint([conn.url, 'orders', row.id]);
     return {hash, candidate:!eligible || await identity.hasCandidate?.(row, hash) !== false};
@@ -318,8 +323,8 @@ export async function prepareOrderAuditCsv(conn, {
       classified.push(...await Promise.all(pinned.slice(start, start + PAGE).map(classify)));
     }
     const candidates = [];
-    for (const [i,{hash,candidate}] of classified.entries()) {
-      const result={hash};
+    for (const [i,{hash,candidate,markerOwner}] of classified.entries()) {
+      const result={hash,...(markerOwner !== undefined ? {markerOwner} : {})};
       evidence.push(result);
       if (candidate) candidates.push({row:pinned[i], evidence:result});
     }

@@ -668,10 +668,17 @@ try{
        };
        if(!orderPage)return new Response(JSON.stringify([present]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
        const params=new URL(url).searchParams,fields=params.get('_fields'),include=params.get('include');
-       if(opts.method!=='GET'||params.get('page')!=='1'||params.get('orderby')!=='id'||params.get('order')!=='asc'||
+       if(opts.method!=='GET'||params.get('page')!=='1'||params.get('orderby')!=='id'||
           params.has('modified_after')||params.has('modified_before'))throw Error('Unexpected historical order source request');
        const absent={id:74,number:'74',status:'pending',currency:'USD',date_created_gmt:'2020-02-03T12:00:00',date_modified_gmt:'2020-02-03T12:00:00',total:'5.00'};
        orderSourceReads.push({fields,include});
+       if(fields==='id'&&!include){
+         const order=params.get('order'),size=params.get('per_page');
+         if(order==='desc'&&size==='1')return Response.json([{id:74}],{headers:{'X-WP-Total':'2','X-WP-TotalPages':'2'}});
+         if(order==='asc'&&size==='100')return Response.json([{id:73},{id:74}],{headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
+         throw Error('Unexpected order cohort boundary request');
+       }
+       if(params.get('order')!=='asc')throw Error('Unexpected historical order source sort');
        const fault=sessionStorage.getItem('mock-order-recheck');
        if(include==='73'&&!fields&&params.get('per_page')==='1'){
          if(++orderDetailReads===2&&fault==='unrechecked')return new Response(null,{status:403});
@@ -1451,7 +1458,8 @@ try{
  assert.doesNotMatch(ordersCsv,/Private fixture|fixture-buyer@example\.com|12025550197|gid:\/\/shopify\//);
  const orderEvidence=await page.evaluate(()=>({reads:window.__orderReads,woo:window.__orderSourceReads,writes:window.__writes}));
  const projected='id,date_modified_gmt,number,date_created_gmt,total,currency,status';
- const pinnedOrderReads=[{fields:projected,include:null},{fields:null,include:'73'},{fields:projected,include:'73,74'},{fields:null,include:'73'}];
+ const boundaryRead={fields:'id',include:null};
+ const pinnedOrderReads=[boundaryRead,{fields:projected,include:null},boundaryRead,{fields:null,include:'73'},{fields:projected,include:'73,74'},{fields:null,include:'73'}];
  assert.deepEqual(orderEvidence.woo,pinnedOrderReads);
  assert.deepEqual(orderEvidence.reads.filter(name=>name==='StoreCloneOrderIndexPage'||name==='ImportedOrderMoney'||name==='OrderLineAudit'),
   ['StoreCloneOrderIndexPage','ImportedOrderMoney','OrderLineAudit','StoreCloneOrderIndexPage']);
@@ -1469,7 +1477,7 @@ try{
    [changed?'74':'73','review','source_'+fault,'','']);
   assert.deepEqual([verified.match,verified.line_amounts_match,verified.billing_address_match],
    changed?['review','matched','missing']:['missing','','']);
-  assert.deepEqual(await page.evaluate(()=>window.__orderSourceReads.slice(-4)),pinnedOrderReads);
+  assert.deepEqual(await page.evaluate(size=>window.__orderSourceReads.slice(-size),pinnedOrderReads.length),pinnedOrderReads);
  }
  await page.evaluate(()=>sessionStorage.removeItem('mock-order-recheck'));
  const lastFullEvidence=await page.evaluate(()=>({reads:window.__orderReads.length,woo:window.__orderSourceReads.length}));
