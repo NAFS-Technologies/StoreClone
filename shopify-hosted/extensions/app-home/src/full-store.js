@@ -7,7 +7,7 @@ import {auditProduct,auditCollection} from './catalog-audit.js';
 import {catalogFields} from './catalog.js';
 import {developmentRepairs} from './order-lifecycle.js';
 import {prepareWooImport,wooRead} from './woo.js';
-import {adminQuery,readDestination,importCatalog,wooDuplicateMatch} from './admin.js';
+import {adminQuery,readDestination,readOrderCatalog,importCatalog,wooDuplicateMatch} from './admin.js';
 import {readState,beginSession,unfinished,releaseFullRunBatch} from './state.js';
 import {scanAdditional,executeAdditional,additionalCsv,exportOnly,modules,sourcePage,sourcePageFingerprint,sourceWindow,pageCheck,verifyAccess,readHistoryLock,resolveBlog} from './additional.js';
 
@@ -128,6 +128,7 @@ async function verifyCatalogMappings(plan,query,summary,progress,stop,mergeColle
  const rows=plan[summary.entity],mapping=products?dest.productMappings:dest.collectionMappings;
  const byHandle=new Map(plan.products.map(p=>[p.handle,dest.productMappings.get(sourceKey(plan.origin,p))?.id]));
  // Count each catalog row once from the final readback, including previously verified writes.
+ summary.mapped=0;
  summary.verified=0;
  summary.auditMissing=rows.length;
  for(const row of rows){
@@ -187,6 +188,10 @@ async function runCatalogRows(plan,entity,config,summary,query,stop,progress,sav
   progress({...summary});await save();
   // Review or retryable write results are never blindly followed by a new batch.
   if(unfinished(session.state.active)||results.some(r=>r.status==='review'||r.status==='retryable')||results.length!==batch.length)return false;
+ }
+ if(products&&!config.demo&&config.selected.includes('product_updates')){
+  summary.auditMissing=rows.length;
+  return true;
  }
  return verifyCatalogMappings(plan,query,summary,progress,stop,config.mergeCollections);
 }
@@ -249,6 +254,7 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
  if(unfinished(active)&&(!resume||!active.fullRunId||active.fullRunId!==(await readRunLedger(query)).value?.id||active.rows.some(r=>['started','archive_started'].includes(r.state)))||(await readHistoryLock(query)).pending)throw Error(translate('z92'));
  let report={origin:preview.origin,destination:preview.target.domain,startedAt:new Date().toISOString(),demo:config.demo,state:'running',modules:preview.counts.map(r=>newModule(r.entity,r.total))};
  const ledger=await openRunLedger(query,preview,report,{resume});report=ledger.report;
+ const productAudit=!config.demo&&config.selected.includes('product_updates')&&report.modules.find(m=>m.entity==='products');
  const publish=async(finish=false)=>{const snapshot=structuredClone(report);await ledger.checkpoint(snapshot,{finish});progress(snapshot);await checkpoint(snapshot);};
  try{
   if(unfinished(active))await releaseFullRunBatch(query,ledger.id);
@@ -256,10 +262,18 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
    const catalog=summary.entity==='products'||summary.entity==='collections';
    const settled=summary.state==='complete'||summary.state==='review';
    if(resume&&catalog&&settled&&!summary.review){
-    Object.assign(summary,{mapped:0,verified:0,exceptions:[],omittedExceptions:0,state:'review'});
-    if(!await verifyCatalogMappings(preview.catalog,query,summary,()=>{},stop,config.mergeCollections)){report.state='paused';break}
-    if(summary.auditMissing){report.state='interrupted';break}
-    summary.state='complete';
+    if(summary===productAudit){
+     const {productMappings}=await readOrderCatalog(query),plan=preview.catalog;
+     if(plan.missingSourceProducts?.length||plan.products.some(row=>{
+      const mapped=productMappings.get(sourceKey(plan.origin,row));
+      return !mapped?.id||mapped.handle!==(row.destinationHandle||row.handle)||row.existingId&&mapped.id!==row.existingId;
+     })){report.state='interrupted';break}
+    }else{
+     Object.assign(summary,{verified:0,exceptions:[],omittedExceptions:0,state:'review'});
+     if(!await verifyCatalogMappings(preview.catalog,query,summary,()=>{},stop,config.mergeCollections)){report.state='paused';break}
+     if(summary.auditMissing){report.state='interrupted';break}
+     summary.state='complete';
+    }
    }
    if(settled||summary.state==='demo_excluded')continue;
    if(stop()){report.state='paused';break;}
@@ -290,6 +304,13 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
     if(!ok){report.state=stop()?'paused':'interrupted';await publish();break;}
    }
    await publish();
+  }
+  if(report.state==='running'&&productAudit){
+   // Keep processing holds when resuming a report that already recorded catalog audit exceptions.
+   productAudit.exceptions=productAudit.exceptions.slice(0,productAudit.review);
+   productAudit.omittedExceptions=productAudit.review-productAudit.exceptions.length;
+   if(!await verifyCatalogMappings(preview.catalog,query,productAudit,()=>progress(structuredClone(report)),stop,config.mergeCollections))report.state='paused';
+   else productAudit.state=productAudit.review||productAudit.auditMissing?'review':'complete';
   }
   if(report.state==='running'){
    const finalWindow=sourceWindows(conn,config,fetcher,stop);
