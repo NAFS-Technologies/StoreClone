@@ -1,4 +1,4 @@
-import {descriptionHtml,publicHttps,storefrontRequests,toProduct} from '../../app-home/src/catalog.js';
+import {descriptionHtml,publicHttps,toProduct} from '../../app-home/src/catalog.js';
 import {list,sameJson,text} from '../../app-home/src/values.js';
 
 const UNKNOWN='unverified';
@@ -32,26 +32,21 @@ export async function readStorefrontCatalogAudit(source,{fetcher=fetch,sourceCur
   if(!pages)throw error;
   return result(false,{reason,...(status>=400?{terminalStatus:status}:{})});
  };
- const request=storefrontRequests(async(raw,options)=>{
-  checkStop(stop);
-  const delay=nextStart-Date.now();
-  if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
-  checkStop(stop);
-  nextStart=Date.now()+1000;
-  status=undefined;
-  const response=await fetcher(raw,{...options,redirect:'error'});
-  status=response.status;
-  return response;
- });
  for(let page=1;page<=MAX_PAGES;page++){
   checkStop(stop);
   const listing=new URL('/products.json',url.origin);
   listing.searchParams.set('limit',PAGE_SIZE);
   listing.searchParams.set('page',page);
-  let response;
-  try{response=await request(listing.href);}
-  catch(error){return partial(status===429?'source_http':'source_network',error);}
+  const delay=nextStart-Date.now();
+  if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
   checkStop(stop);
+  nextStart=Date.now()+1000;
+  status=undefined;
+  let response;
+  try{response=await fetcher(listing.href,{credentials:'omit',redirect:'error',signal:AbortSignal.timeout(30000)});}
+  catch(error){return partial('source_network',error);}
+  checkStop(stop);
+  status=response.status;
   if(!response.ok){
    void response.body?.cancel().catch(()=>{});
    return partial('source_http',Error(`Source ${listing.pathname} returned HTTP ${response.status}.`));

@@ -126,6 +126,9 @@ try{
    const includedCollection={id:'gid://shopify/Collection/3',handle:auditCategory.slug,title:auditCategory.name,descriptionHtml:'',image:null,
     updatedAt:catalogStamp,sortOrder:'MANUAL',ruleSet:null,sources:[],metafield:{value:JSON.stringify(['https://source.example.com','woo:category:3'])},
     productsCount:exactOne,products:closedPage([{id:spareShopifyProduct.id}])};
+   const storefrontCollection={...includedCollection,metafield:{value:JSON.stringify([storefrontOrigin,'8'])},
+    products:closedPage([{id:storefrontProduct.id}])};
+   const storefrontTerminalStatus=()=>Number(sessionStorage.getItem('mock-storefront-terminal-status'));
    const couponExpiry='2090-02-01T17:00:00';
    const coupons=discountCases.map(({id,code,amount})=>({
     id,code,discount_type:'percent',amount,date_expires_gmt:couponExpiry,usage_count:0,individual_use:true,product_ids:[],excluded_product_ids:[],
@@ -235,7 +238,7 @@ try{
          data={shop:auditShop,collectionsCount:exactOne,onlinePublished:exactOne,onlineUnpublished:exactCount(0)};
        }
        else if(catalogAction&&includesAuditCollections()&&query.startsWith('query StoreCloneCollectionCensus')){
-         data={shop:auditShop,collections:closedPage([includedCollection])};
+         data={shop:auditShop,collections:closedPage([storefrontRequested?storefrontCollection:includedCollection])};
        }
        else if(catalogAction&&includesAuditCollections()&&query.startsWith('query StoreCloneCollectionPublication')){
          const {id,updatedAt,productsCount}=includedCollection;
@@ -342,11 +345,25 @@ try{
      }
      if(catalogAction)catalogSourceReads.push(url);
      if(catalogAction&&url.startsWith(storefrontOrigin+'/')){
-       if(url!==storefrontOrigin+'/products.json?limit=250&page=1'||opts?.credentials!=='omit'||opts.redirect!=='error'||opts.headers?.Authorization){
+       if(opts?.credentials!=='omit'||opts.redirect!=='error'||opts.headers?.Authorization){
          throw Error('Unexpected anonymous Shopify storefront request');
        }
-       storefrontRequested=true;
-       return Response.json({products:[publicProduct]});
+       const {pathname,search}=new URL(url),terminalStatus=storefrontTerminalStatus();
+       if(pathname==='/products.json'&&search==='?limit=250&page=1'){
+         storefrontRequested=true;
+         const others=terminalStatus?Array.from({length:249},(_,i)=>({id:900+i,handle:'outside-'+i,title:'Outside '+i})):[];
+         return Response.json({products:[publicProduct,...others]});
+       }
+       if(pathname==='/products.json'&&search==='?limit=250&page=2'&&terminalStatus){
+         return new Response(null,{status:terminalStatus,headers:{'Retry-After':'0'}});
+       }
+       if(terminalStatus===400&&search==='?limit=250&page=1'){
+         if(pathname==='/collections.json')return Response.json({collections:[{
+           id:8,handle:storefrontCollection.handle,title:storefrontCollection.title,body_html:'',image:null,published_at:catalogStamp,
+         }]});
+         if(pathname==='/collections/'+storefrontCollection.handle+'/products.json')return Response.json({products:[publicProduct]});
+       }
+       throw Error('Unexpected anonymous Shopify storefront path');
      }
      if(url.includes('/wp-json/wc/v3/settings/general/woocommerce_currency'))return new Response(JSON.stringify({value:'USD'}),{status:200});
      if(discountAction&&url.includes('/wp-json/wc/v3/coupons')){
@@ -852,6 +869,38 @@ try{
   [['501','options_and_sku','matched','matched'],['502','options_and_sku','matched','matched']]);
  assert.ok(storefrontVariantRows.every(row=>row.source_stock_quantity_match==='unverified'));
  assert.deepEqual(await page.evaluate(()=>window.__catalogSourceReads),['https://catalog.example.com/products.json?limit=250&page=1']);
+ await page.evaluate(()=>{
+  sessionStorage.setItem('mock-storefront-terminal-status','400');
+  sessionStorage.setItem('mock-audit-collections','yes');
+ });
+ await field('Include collections and their members',true);
+ await action('Audit storefront and collections');
+ await page.getByText('Collections compared using observed product links · 1',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('Observed memberships · 1 in both · 0 source only · 0 Shopify only',{exact:true}).waitFor({state:'attached'});
+ const partialDownload=page.locator('s-button[download="storeclone-storefront-catalog-audit-1.csv"]');
+ const partialRows=(await csvRows(partialDownload)).filter(row=>row.record.startsWith('collection'));
+ assert.deepEqual(partialRows.map(row=>[row.record,row.membership_match,row.online_store_publication_match,row.observed_membership]),[
+  ['collection','unverified','unverified',''],['collection_member','','','present'],
+ ]);
+ assert.ok(partialRows.every(row=>row.membership_scope==='observed_product_links'));
+ assert.deepEqual(await page.evaluate(()=>window.__catalogSourceReads.slice(1)),[
+  'https://catalog.example.com/products.json?limit=250&page=1',
+  'https://catalog.example.com/products.json?limit=250&page=2',
+  'https://catalog.example.com/collections.json?limit=250&page=1',
+  'https://catalog.example.com/collections/audit-category/products.json?limit=250&page=1',
+ ]);
+ await page.evaluate(()=>sessionStorage.setItem('mock-storefront-terminal-status','429'));
+ await action('Audit storefront and collections');
+ await page.getByText('The public source catalog stopped. Collection membership remains unverified.',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__catalogSourceReads.slice(5)),[
+  'https://catalog.example.com/products.json?limit=250&page=1',
+  'https://catalog.example.com/products.json?limit=250&page=2',
+ ]);
+ assert.ok((await csvRows(partialDownload)).every(row=>!row.record.startsWith('collection')));
+ await page.evaluate(()=>{
+  sessionStorage.removeItem('mock-storefront-terminal-status');
+  sessionStorage.removeItem('mock-audit-collections');
+ });
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await action('Close');
  await page.goto(base+'/order-audit');

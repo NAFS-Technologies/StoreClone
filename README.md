@@ -31,7 +31,7 @@ For WooCommerce, **Include product redirects** verifies stored Shopify paths and
 
 Use **Audit data** in the same action to check public WordPress pages and posts or public images and videos independently. Enter the Shopify blog handle to verify article placement. The media report checks file association, metadata, and available video renditions. Private WordPress records and media byte identity are outside these reports.
 
-If a storefront feed or file lookup stops partway, the report retains completed checks and flags the outstanding records. Collection membership needs a complete public product feed.
+If a storefront feed or file lookup stops partway, the report retains completed checks and flags the outstanding records. A capped product feed limits collection membership comparisons to observed product links. Full membership and publication require complete source evidence.
 
 Open **Orders → More actions → StoreClone order audit** for the read-only historical comparison. The audit reconciles source orders against a verified Shopify order census. CSVs contain source identifiers and field verdicts. They omit names, contact details and addresses.
 

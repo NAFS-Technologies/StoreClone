@@ -140,8 +140,14 @@ function CatalogAudit() {
             {report.storefrontCounts.unobserved > 0 && <s-text>{report.storefrontCounts.unobserved} Shopify products require more source evidence</s-text>}
           </>}
           {report.storefrontCollectionCounts && <>
-            <s-text>{report.storefrontCollectionCounts.source} public source collections · {report.storefrontCollectionCounts.destination} Shopify collections · {report.storefrontCollectionCounts.matched} passed public field checks</s-text>
-            <s-text>{report.storefrontCollectionCounts.missingMembers} confirmed missing members · {report.storefrontCollectionCounts.extraMembers} confirmed extra members</s-text>
+            <s-text>{report.storefrontCollectionCounts.source} public source collections · {report.storefrontCollectionCounts.destination} Shopify collections</s-text>
+            {report.storefrontCollectionCoverage.productScope === 'observed_product_links' ? <>
+              <s-text>Collections compared using observed product links · {report.storefrontCollectionCounts.membershipChecked}</s-text>
+              <s-text>Observed memberships · {report.storefrontCollectionCounts.observedInScopePresent} in both · {report.storefrontCollectionCounts.observedInScopeAbsent} source only · {report.storefrontCollectionCounts.observedInScopeExtra} Shopify only</s-text>
+            </> : <>
+              <s-text>{report.storefrontCollectionCounts.matched} passed public field checks</s-text>
+              <s-text>{report.storefrontCollectionCounts.missingMembers} confirmed missing members · {report.storefrontCollectionCounts.extraMembers} confirmed extra members</s-text>
+            </>}
           </>}
           {report.collections && <>
             <s-text>{report.collections.source} WooCommerce categories and brands · {report.collections.shopify} Shopify collections</s-text>

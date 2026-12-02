@@ -1,4 +1,4 @@
-import {descriptionHtml,publicHttps,publicPages,storefrontRequests} from '../../app-home/src/catalog.js';
+import {descriptionHtml,publicHttps,publicPages} from '../../app-home/src/catalog.js';
 import {list} from '../../app-home/src/values.js';
 import {compareStorefrontCatalogAudit} from './storefront-catalog-audit.js';
 
@@ -6,6 +6,11 @@ const UNKNOWN='unverified';
 const field=(left,right)=>left===undefined||right===undefined?UNKNOWN:left===right?'matched':'different';
 const checkStop=stop=>{if(stop())throw Error('Storefront collection audit stopped.');};
 const PRODUCT=/^gid:\/\/shopify\/Product\/[1-9]\d*$/;
+
+export function canAuditStorefrontCollections(coverage){
+ return coverage?.complete!==false||coverage.reason==='page_limit'||
+  (coverage.reason==='source_http'&&coverage.terminalStatus===400);
+}
 
 function idOf(id){
  const value=typeof id==='number'&&Number.isSafeInteger(id)?String(id):id;
@@ -35,20 +40,30 @@ function index(rows,key){
 }
 
 function readSource(origin,fetcher,stop){
- let nextStart=0,lastStatus,blocked=false;
- const request=storefrontRequests(async(url,options)=>{
+ let nextStart=0,blocked;
+ const request=async url=>{
   checkStop(stop);
   const delay=nextStart-Date.now();
   if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
   checkStop(stop);
   nextStart=Date.now()+1000;
-  lastStatus=null;
-  const response=await fetcher(url,{...options,redirect:'error'});
-  lastStatus=response.status;
+  let response;
+  try{
+   response=await fetcher(url,{credentials:'omit',redirect:'error',signal:AbortSignal.timeout(30000)});
+  }catch(error){
+   if(error instanceof TypeError||['AbortError','TimeoutError'].includes(error?.name))blocked=error;
+   throw error;
+  }
   checkStop(stop);
+  if(response.status===403||response.status===429){
+   void response.body?.cancel().catch(()=>{});
+   blocked=Object.assign(Error(`Collection source returned HTTP ${response.status}.`),{status:response.status});
+   throw blocked;
+  }
   return response;
- });
+ };
  return {
+  get blocked(){return blocked;},
   collections:()=>publicPages(origin,'/collections.json','collections',request),
   async members(handle){
    checkStop(stop);
@@ -56,9 +71,8 @@ function readSource(origin,fetcher,stop){
    try {
     const rows=await publicPages(origin,'/collections/'+encodeURIComponent(handle)+'/products.json','products',request);
     return {rows,evidence:'observed'};
-   }catch(error){
+  }catch{
     checkStop(stop);
-    blocked=lastStatus===429||error instanceof TypeError;
     return {rows:null,evidence:blocked?'source_blocked':'source_unavailable'};
    }
   }
@@ -84,7 +98,7 @@ function publicImage(value,origin){
  }catch{return undefined;}
 }
 
-function collectionFields(source,target,origin){
+function collectionFields(source,target,origin,scoped){
  const left=publicImage(source.image,origin);
  const right=target.image===null?null:target.image?.url;
  const sourceAlt=source.image?.alt??source.image?.altText??'';
@@ -96,7 +110,7 @@ function collectionFields(source,target,origin){
   title_match:field(source.title,target.title),
   raw_description_match:field(body,target.descriptionHtml),
   import_description_match:field(body===undefined?undefined:descriptionHtml(body),target.descriptionHtml),
-  online_store_publication_match:isPublic?field(true,target.publishedOnlineStore):UNKNOWN,
+  online_store_publication_match:!scoped&&isPublic?field(true,target.publishedOnlineStore):UNKNOWN,
   public_destination_access_match:UNKNOWN,
   image_presence_match:left===undefined||right===undefined?UNKNOWN:field(left!==null,right!==null),
   image_url_match:left&&right&&left===right?'matched':left===null&&right===null?'not_applicable':UNKNOWN,
@@ -138,11 +152,12 @@ function productLinks(source,native,report){
   byHandle.set(product.handle,link);
   byId.set(target.id,link);
  }
- return {sourceByHandle,references,byHandle,byId};
+ return {sourceByHandle,sourceById,references,byHandle,byId};
 }
 
-function memberCounts(){
- return {source_member_count:0,shopify_member_count:0,in_footprint_count:0,outside_footprint_count:0,
+function memberCounts(sourceMembers,actual,scoped){
+ return {...(!scoped?{source_member_count:sourceMembers.length,shopify_member_count:actual.size,outside_footprint_count:0}:{}),
+  in_footprint_count:0,observed_in_scope_present:0,observed_in_scope_absent:0,observed_in_scope_extra:0,
   matched_member_count:0,missing_member_count:0,extra_member_count:0,
   legacy_observed_diff_count:0,unverified_member_count:0};
 }
@@ -150,26 +165,29 @@ function memberCounts(){
 function memberRow(base,source,target,ownership,match,observed){
  return {record:'collection_member',source_collection_id:base.source_collection_id,shopify_collection_id:base.shopify_collection_id,
   source_product_id:idOf(source?.id)||'',source_handle:source?.handle||'',shopify_product_id:target?.id||'',
-  product_ownership:ownership,match,observed_membership:observed};
+  product_ownership:ownership,match,membership_scope:base.membership_scope,observed_membership:observed};
 }
 
-function compareMembers(base,sourceMembers,actual,links,stop){
- const counts=memberCounts(),rows=[],seen=new Set(),assigned=new Set();
- counts.source_member_count=sourceMembers.length;
- counts.shopify_member_count=actual.size;
+function compareMembers(base,sourceMembers,actual,links,stop,scoped){
+ const counts=memberCounts(sourceMembers,actual,scoped),rows=[],seen=new Set(),assigned=new Set();
  let inconsistent=false,legacy=false;
  for(const member of sourceMembers){
   checkStop(stop);
   const known=links.sourceByHandle.get(member.handle);
+  const link=links.byHandle.get(member.handle);
+  if(scoped&&!link){
+   const aliases=links.sourceById.get(sourceId(member))||[];
+   if(aliases.some(row=>links.byHandle.has(row.handle)))inconsistent=true;
+   continue;
+  }
   const consistent=known&&(known.id==null?member.id==null:idOf(known.id)!==null&&idOf(known.id)===idOf(member.id))&&!seen.has(member.handle);
   if(!consistent){
    inconsistent=true;
    counts.unverified_member_count++;
-   rows.push(memberRow(base,member,null,'unverified',UNKNOWN,UNKNOWN));
+   rows.push(memberRow(base,scoped?known:member,scoped?link.target:null,'unverified',UNKNOWN,UNKNOWN));
    continue;
   }
   seen.add(member.handle);
-  const link=links.byHandle.get(member.handle);
   if(!link){
    if(links.references.has(member.handle)){
     counts.unverified_member_count++;
@@ -180,7 +198,8 @@ function compareMembers(base,sourceMembers,actual,links,stop){
   counts.in_footprint_count++;
   assigned.add(link.target.id);
   const observed=actual.has(link.target.id)?'present':'absent';
-  const exact=base.ownership==='source_marker'&&link.ownership==='source_marker';
+  counts[observed==='present'?'observed_in_scope_present':'observed_in_scope_absent']++;
+  const exact=!scoped&&base.ownership==='source_marker'&&link.ownership==='source_marker';
   if(exact)counts[observed==='present'?'matched_member_count':'missing_member_count']++;
   else{
    legacy=true;
@@ -192,7 +211,9 @@ function compareMembers(base,sourceMembers,actual,links,stop){
   checkStop(stop);
   if(assigned.has(id))continue;
   const link=links.byId.get(id);
-  const exact=!inconsistent&&base.ownership==='source_marker'&&link?.ownership==='source_marker';
+  if(scoped&&!link)continue;
+  if(link&&!inconsistent)counts.observed_in_scope_extra++;
+  const exact=!scoped&&!inconsistent&&base.ownership==='source_marker'&&link?.ownership==='source_marker';
   if(exact)counts.extra_member_count++;
   else {
    if(link&&!inconsistent)counts.legacy_observed_diff_count++;
@@ -201,7 +222,7 @@ function compareMembers(base,sourceMembers,actual,links,stop){
   rows.push(memberRow(base,link?.product,link?.target||{id},link?.ownership||'unverified',exact?'extra':UNKNOWN,
    link&&!inconsistent?'extra':UNKNOWN));
  }
- const verdict=counts.missing_member_count||counts.extra_member_count?'different':
+ const verdict=scoped?UNKNOWN:counts.missing_member_count||counts.extra_member_count?'different':
   counts.unverified_member_count||legacy||base.ownership!=='source_marker'?UNKNOWN:'matched';
  return {counts,rows,verdict};
 }
@@ -211,6 +232,10 @@ export async function readStorefrontCollectionAudit(source,native,destination,{p
  if(origin.href!==source.origin+'/'||!native.shop?.id||native.shop.id!==destination.shop?.id||
    native.shop.myshopifyDomain!==destination.shop.myshopifyDomain||native.shop.currencyCode!==destination.shop.currencyCode||
    origin.origin==='https://'+native.shop.myshopifyDomain)throw Error('The collection audit snapshots use different stores.');
+ const scoped=source.coverage?.complete===false;
+ if(!canAuditStorefrontCollections(source.coverage))
+  throw Error('Collection reads require an accessible source product listing.');
+ const productScope=scoped?'observed_product_links':'catalog';
  const links=productLinks(source,native,productRows??compareStorefrontCatalogAudit(source,native,{stop}).rows);
  const read=readSource(origin.origin,fetcher,stop);
  checkStop(stop);
@@ -223,7 +248,8 @@ export async function readStorefrontCollectionAudit(source,native,destination,{p
  });
  const rows=[],referenced=new Set(),linked=new Set();
  const counts={source:collections.length,destination:destination.collections.length,owned:0,legacy:0,ambiguous:0,
-  destinationOnly:0,sourceOutsideFootprint:0,sourceUnresolved:0,matched:0,missingMembers:0,extraMembers:0,outsideFootprintMembers:0};
+  destinationOnly:0,sourceOutsideFootprint:0,sourceUnresolved:0,matched:0,missingMembers:0,extraMembers:0,
+  ...(!scoped?{outsideFootprintMembers:0}:{}),membershipChecked:0,observedInScopePresent:0,observedInScopeAbsent:0,observedInScopeExtra:0};
  let done=0;
  for(const target of destination.collections){
   checkStop(stop);
@@ -242,23 +268,29 @@ export async function readStorefrontCollectionAudit(source,native,destination,{p
   }
   const base={record:'collection',ownership,source_collection_id:idOf(candidate?.id)||'',source_handle:candidate?.handle||'',
    shopify_collection_id:target.id,shopify_handle:target.handle,shopify_collection_type:target.membershipType||'',
-   shopify_online_store_published:target.publishedOnlineStore??''};
+   membership_scope:productScope,shopify_online_store_published:scoped?'':target.publishedOnlineStore??''};
   if(!candidate){
    rows.push({...base,match:ownership==='ambiguous'?'ambiguous':'destination_only',membership_match:UNKNOWN});
   }else{
    linked.add(candidate);
-   const fields=collectionFields(candidate,target,origin.origin);
+   const fields=collectionFields(candidate,target,origin.origin,scoped);
    const current=nativeMembers(target);
-   const {rows:members,evidence}=current?await read.members(candidate.handle):{rows:null,evidence:UNKNOWN};
-   const report=members&&current?compareMembers(base,members,current,links,stop):null;
+   const {rows:members,evidence}=current&&(!scoped||links.byId.size)?await read.members(candidate.handle):{rows:null,evidence:UNKNOWN};
+   const report=members&&current?compareMembers(base,members,current,links,stop,scoped):null;
    const comparableFields=['handle_match','title_match','import_description_match','online_store_publication_match','image_presence_match','image_alt_match','import_type_match'];
    const results=comparableFields.map(key=>fields[key]).concat(report?.verdict??UNKNOWN);
    const match=results.includes('different')?'different':
     ownership==='source_marker'&&results.every(value=>value==='matched'||value==='not_applicable')?'matched':UNKNOWN;
    if(match==='matched')counts.matched++;
-   counts.missingMembers+=report?.counts.missing_member_count??0;
-   counts.extraMembers+=report?.counts.extra_member_count??0;
-   counts.outsideFootprintMembers+=report?.counts.outside_footprint_count??0;
+   if(report){
+    counts.membershipChecked++;
+    counts.missingMembers+=report.counts.missing_member_count;
+    counts.extraMembers+=report.counts.extra_member_count;
+    if(!scoped)counts.outsideFootprintMembers+=report.counts.outside_footprint_count;
+    counts.observedInScopePresent+=report.counts.observed_in_scope_present;
+    counts.observedInScopeAbsent+=report.counts.observed_in_scope_absent;
+    counts.observedInScopeExtra+=report.counts.observed_in_scope_extra;
+   }
    rows.push({...base,match,membership_evidence:evidence,native_membership_evidence:current?'exact_count':UNKNOWN,
     membership_match:report?.verdict??UNKNOWN,...fields,...report?.counts});
    for(const row of report?.rows||[])rows.push(row);
@@ -268,5 +300,6 @@ export async function readStorefrontCollectionAudit(source,native,destination,{p
  checkStop(stop);
  counts.sourceOutsideFootprint=collections.length-referenced.size;
  counts.sourceUnresolved=referenced.size-linked.size;
- return {rows,counts};
+ return {rows,counts,coverage:{productScope,
+  sourceAccessStopped:!!read.blocked,...(read.blocked?.status?{terminalStatus:read.blocked.status}:{})}};
 }

@@ -50,7 +50,7 @@ test('public storefront census uses only the anonymous product listing and honor
  let limited=0;
  await assert.rejects(readStorefrontCatalogAudit(origin,{fetcher:async()=>{
   limited++;
-  return new Response(null,{status:429,headers:{'Retry-After':'120'}});
+  return new Response(null,{status:429,headers:{'Retry-After':'0'}});
  }}),Error);
  assert.equal(limited,1);
  await assert.rejects(readStorefrontCatalogAudit(origin+'/products/one',{fetcher:()=>assert.fail('Root validation must stop the read')}),/root URL/);
@@ -91,14 +91,14 @@ test('a repeated record excludes the entire rejected page from the retained sour
  assert.ok(!census.products.some(row=>row.handle==='new-record'));
 });
 
-test('a browser network failure preserves source evidence after bounded retries',async()=>{
+test('a browser network failure preserves source evidence and stops further requests',async()=>{
  let attempts=0;
  const census=await readStorefrontCatalogAudit(origin,{fetcher:async raw=>{
   if(new URL(raw).searchParams.get('page')==='1')return Response.json({products:firstPage});
   attempts++;
   throw TypeError('Failed to fetch');
  }});
- assert.equal(attempts,4);
+ assert.equal(attempts,1);
  assert.deepEqual(census.counts,{products:250,publicPages:1});
  assert.deepEqual(census.coverage,{complete:false,mode:'offset',reason:'source_network'});
 });

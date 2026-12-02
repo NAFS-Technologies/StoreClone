@@ -55,7 +55,8 @@ test('storefront collection audit checks only covered collections and separates 
  });
  assert.deepEqual(requested,['/collections.json','/collections/owned/products.json','/collections/legacy/products.json']);
  assert.deepEqual(result.counts,{source:3,destination:3,owned:1,legacy:1,ambiguous:0,destinationOnly:1,
-  sourceOutsideFootprint:1,sourceUnresolved:0,matched:0,missingMembers:1,extraMembers:1,outsideFootprintMembers:1});
+  sourceOutsideFootprint:1,sourceUnresolved:0,matched:0,missingMembers:1,extraMembers:1,outsideFootprintMembers:1,
+  membershipChecked:2,observedInScopePresent:1,observedInScopeAbsent:3,observedInScopeExtra:1});
  const [owned,legacy,extra]=result.rows.filter(row=>row.record==='collection');
  assert.equal(owned.membership_match,'different');
  assert.equal(owned.matched_member_count,1);
@@ -102,13 +103,58 @@ test('exact linked membership matches even when additional public source product
  assert.equal(result.rows[0].membership_match,'matched');
 });
 
-test('a storefront retry-after stops later source membership requests and keeps their status unverified',async()=>{
+test('a capped product source compares only observed links and leaves whole membership and publication unverified',async()=>{
+ const present=sourceProduct(1,'present'),absent=sourceProduct(2,'absent'),extra=sourceProduct(3,'extra');
+ const source={origin,products:[present,absent,extra,sourceProduct(4,'source-only')],coverage:{complete:false,reason:'source_http',terminalStatus:400}};
+ const native={shop,products:[
+  targetProduct(101,'present',null),targetProduct(102,'absent',null),targetProduct(103,'extra',null),targetProduct(105,'unseen',null)
+ ]};
+ const target={shop,collections:[{...targetCollection(110,'legacy',null,[101,103,105]),publishedOnlineStore:false}]};
+ const requested=[];
+ const result=await readStorefrontCollectionAudit(source,native,target,{
+  productRows:compareStorefrontCatalogAudit(source,native).rows,
+  fetcher:fetchFixture([sourceCollection(10,'legacy')],{
+   '/collections/legacy/products.json':[present,absent,source.products[3],sourceProduct(5,'unseen')]
+  },requested),
+ });
+ assert.deepEqual(result.coverage,{productScope:'observed_product_links',sourceAccessStopped:false});
+ assert.deepEqual(requested,['/collections.json','/collections/legacy/products.json']);
+ assert.equal(result.counts.membershipChecked,1);
+ assert.equal(result.counts.observedInScopePresent,1);
+ assert.equal(result.counts.observedInScopeAbsent,1);
+ assert.equal(result.counts.observedInScopeExtra,1);
+ assert.equal(result.counts.missingMembers,0);
+ assert.equal(result.counts.extraMembers,0);
+ assert.equal(result.counts.outsideFootprintMembers,undefined);
+ const [collection,...members]=result.rows;
+ assert.equal(collection.membership_match,'unverified');
+ assert.equal(collection.online_store_publication_match,'unverified');
+ assert.equal(collection.shopify_online_store_published,'');
+ assert.equal(collection.source_member_count,undefined);
+ assert.equal(collection.shopify_member_count,undefined);
+ assert.deepEqual(members.map(row=>[row.source_handle,row.match,row.observed_membership]),[
+  ['present','unverified','present'],['absent','unverified','absent'],['extra','unverified','extra']
+ ]);
+});
+
+test('a scoped source ID observed under a changed handle cannot establish an extra native member',async()=>{
+ const mapped=sourceProduct(1,'observed');
+ const source={origin,products:[mapped],coverage:{complete:false,reason:'page_limit'}};
+ const result=await readStorefrontCollectionAudit(source,{shop,products:[targetProduct(101,'observed',1)]},
+  {shop,collections:[targetCollection(110,'owned',10,[101])]},
+  {fetcher:fetchFixture([sourceCollection(10,'owned')],{'/collections/owned/products.json':[sourceProduct(1,'renamed')]},[])});
+ assert.equal(result.counts.observedInScopeExtra,0);
+ assert.equal(result.rows[1].observed_membership,'unverified');
+ assert(!result.rows.some(row=>row.source_handle==='renamed'));
+});
+
+for(const status of [403,429])test('HTTP '+status+' stops collection source requests immediately',async()=>{
  const source={origin,products:[]},native={shop,products:[]};
  const target={shop,collections:[targetCollection(110,'first',10),targetCollection(111,'second',11)]};
  const requested=[];
  const result=await readStorefrontCollectionAudit(source,native,target,{
   fetcher:fetchFixture([sourceCollection(10,'first'),sourceCollection(11,'second')],{},requested,{
-   '/collections/first/products.json':new Response(null,{status:429,headers:{'Retry-After':'120'}})
+   '/collections/first/products.json':new Response(null,{status,headers:{'Retry-After':'0'}})
   })
  });
  assert.deepEqual(requested,['/collections.json','/collections/first/products.json']);
@@ -116,4 +162,19 @@ test('a storefront retry-after stops later source membership requests and keeps 
   ['source_blocked','unverified'],['source_blocked','unverified']
  ]);
  assert.equal(result.counts.missingMembers,0);
+ assert.equal(result.counts.membershipChecked,0);
+ assert.deepEqual(result.coverage,{productScope:'catalog',sourceAccessStopped:true,terminalStatus:status});
+});
+
+test('a prior source access failure prevents starting collection reads',async()=>{
+ const native={shop,products:[]},target={shop,collections:[]};
+ for(const coverage of [
+  {complete:false,reason:'source_http',terminalStatus:403},
+  {complete:false,reason:'source_http',terminalStatus:429},
+  {complete:false,reason:'source_network'},
+ ]){
+  await assert.rejects(readStorefrontCollectionAudit({origin,products:[],coverage},native,target,{
+   fetcher:async()=>assert.fail('Collection reads must not start'),
+  }),/accessible source/);
+ }
 });

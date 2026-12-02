@@ -8,7 +8,7 @@ import {readRedirectAudit} from './redirect-audit.js';
 import {readShopifyCatalog} from './shopify-catalog-audit.js';
 import {readShopifyCollections} from './shopify-collection-audit.js';
 import {compareStorefrontCatalogAudit, readStorefrontCatalogAudit} from './storefront-catalog-audit.js';
-import {readStorefrontCollectionAudit} from './storefront-collection-audit.js';
+import {canAuditStorefrontCollections, readStorefrontCollectionAudit} from './storefront-collection-audit.js';
 import {readWooCatalogAudit} from './woo-catalog-audit.js';
 import {readWooCollectionAudit} from './woo-collection-audit.js';
 import {readWordPressMediaAudit} from './wordpress-media-audit.js';
@@ -115,27 +115,38 @@ export async function prepareStorefrontCatalogAudit(url, {query = adminQuery, fe
   const warnings = [
     'This audit uses publicly observable source data. Exact inventory, private records, native videos, and image bytes need separate evidence.',
   ];
+  const collectionSourceAvailable = canAuditStorefrontCollections(source.coverage);
   if (!source.coverage.complete) {
     const response = source.coverage.terminalStatus ? ` The source returned HTTP ${source.coverage.terminalStatus}.` : '';
     warnings.unshift(`Partial storefront audit. The report uses the ${source.counts.products} observed source products. Unobserved source products remain unverified.${response}`);
-    if (includeCollections) warnings.push('Collection membership remains unverified because the public source catalog was incomplete.');
+    if (includeCollections && !collectionSourceAvailable) warnings.push('The public source catalog stopped. Collection membership remains unverified.');
   }
   if (sourceCurrency !== destination.shop.currencyCode) warnings.push('Price verdicts require the source price currency to match Shopify’s store currency.');
-  let storefrontCollectionCounts = null, collectionRows = [];
-  if (includeCollections && source.coverage.complete) {
+  let storefrontCollectionCounts = null, storefrontCollectionCoverage = null, collectionRows = [];
+  if (includeCollections && collectionSourceAvailable) {
     onProgress({phase: 'collections'});
     try {
       const nativeCollections = await readShopifyCollections(shop.myshopifyDomain, {query, stop});
       const result = await readStorefrontCollectionAudit(source, destination, nativeCollections, {productRows: rows, fetcher, stop, onProgress});
       storefrontCollectionCounts = result.counts;
+      storefrontCollectionCoverage = result.coverage;
       collectionRows = result.rows;
-      warnings.push('Unlinked or inaccessible storefront collection memberships remain unverified. Products outside the observed import footprint are excluded from missing-member counts.');
+      if (result.coverage.productScope === 'observed_product_links') {
+        warnings.push('Collection membership observations cover the product links in the available catalog. Legacy handle links are provisional. Full membership and publication remain unverified.');
+      } else {
+        warnings.push('Unlinked or inaccessible storefront collection memberships remain unverified. Products outside the observed import footprint are excluded from missing-member counts.');
+      }
+      if (result.coverage.sourceAccessStopped) {
+        const response = result.coverage.terminalStatus ? ` The source returned HTTP ${result.coverage.terminalStatus}.` : '';
+        warnings.push(`Access to public collection memberships stopped. The report retains completed observations.${response}`);
+      }
     } catch (cause) {
       if (stop()) throw cause;
       warnings.push('The collection comparison could not finish. Collection membership is unverified in this report.');
     }
   }
-  return {storefrontCounts: counts, storefrontCollectionCounts, files: catalogAuditFiles(rows.concat(collectionRows), FILE_BYTES, 'storeclone-storefront-catalog-audit'), warnings};
+  return {storefrontCounts: counts, storefrontCollectionCounts, storefrontCollectionCoverage,
+    files: catalogAuditFiles(rows.concat(collectionRows), FILE_BYTES, 'storeclone-storefront-catalog-audit'), warnings};
 }
 
 export async function prepareWordPressAudit(conn, {scope, query = adminQuery, fetcher = fetch, blogHandle = '', stop = () => false, onProgress = () => {}} = {}) {
