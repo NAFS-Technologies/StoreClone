@@ -19,6 +19,10 @@ const ORDERS = `query StoreCloneOrderIndexPage($first:Int!,$filter:String) {
     pageInfo{hasNextPage}
   }
 }`;
+const REFERENCES = `query StoreCloneOrderReferenceCensus($first:Int!,$filter:String) {
+  shop{id myshopifyDomain currencyCode}
+  orders(first:$first,sortKey:ID,query:$filter){nodes{id updatedAt} pageInfo{hasNextPage}}
+}`;
 const OWN_TAG = /^scwoo-[a-f0-9]{48}$/;
 const CURRENCY = /^(?:[A-Z]{3}|USDC)$/;
 const STAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})?$/;
@@ -82,7 +86,7 @@ function evidenceFingerprint(row) {
     ...values(totalPriceSet), ...values(currentTotalPriceSet)];
 }
 
-async function census({query, shop, stop, progress}, index) {
+export async function scanShopifyOrderCensus({query, shop, stop, progress, observePage}, index) {
   const domain = shop?.myshopifyDomain, currency = shop?.currencyCode;
   if (typeof domain !== 'string' || !/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(domain) ||
       typeof currency !== 'string' || !CURRENCY.test(currency)) throw Error('Verify the Shopify store before auditing historical orders.');
@@ -109,7 +113,8 @@ async function census({query, shop, stop, progress}, index) {
       throw Error('Shopify must grant access to all historical orders for a complete audit.');
     }
     installationId = id;
-    if (ordersCount?.precision !== 'EXACT' || !Number.isSafeInteger(ordersCount.count) || ordersCount.count < 0) {
+    if (ordersCount?.precision !== 'EXACT' || !Number.isSafeInteger(ordersCount.count) || ordersCount.count < 0 ||
+        observePage && ordersCount.count >= 25001) {
       throw Error('Shopify did not return an exact historical order count.');
     }
     return ordersCount.count;
@@ -118,7 +123,7 @@ async function census({query, shop, stop, progress}, index) {
   const total = await count(), pages = [];
   let scanned = 0, last = '0';
   do {
-    const {orders} = await request(ORDERS, {first: PAGE, filter: last === '0' ? null : `id:>${last}`});
+    const {orders} = await request(observePage ? REFERENCES : ORDERS, {first: PAGE, filter: last === '0' ? null : `id:>${last}`});
     const size = Math.min(PAGE, total - scanned);
     if (!Array.isArray(orders?.nodes) || orders.nodes.length !== size || orders.pageInfo?.hasNextPage !== (scanned + size < total)) {
       throw Error('Shopify returned an incomplete historical order page.');
@@ -131,7 +136,10 @@ async function census({query, shop, stop, progress}, index) {
       last = next;
       if (index && !readEvidence(row, index)) index.complete = false;
     }
-    pages.push(await fingerprint(orders.nodes.map(evidenceFingerprint)));
+    const evidence = observePage
+      ? [orders.nodes.map(({id,updatedAt}) => [id,updatedAt]), await observePage(orders.nodes)]
+      : orders.nodes.map(evidenceFingerprint);
+    pages.push(await fingerprint(evidence));
     scanned += size;
     progress(scanned, total);
   } while (scanned < total);
@@ -146,7 +154,7 @@ export async function loadShopifyOrderIndex({query = adminQuery, shop, origin, s
   }
   const index = {tags: new Set(), numbers: new Set(), money: new Set(), complete: true};
   const options = {query, shop, stop, progress};
-  const snapshot = await census(options, index);
+  const snapshot = await scanShopifyOrderCensus(options, index);
   async function classify(row, expectedHash) {
     if (stop()) throw Error('Order audit stopped.');
     if (!positiveId(row?.id)) return {hash: null, candidate: true};
@@ -161,7 +169,7 @@ export async function loadShopifyOrderIndex({query = adminQuery, shop, origin, s
     return {hash, candidate};
   }
   async function verify() {
-    const current = await census(options);
+    const current = await scanShopifyOrderCensus(options);
     if (current.fingerprint !== snapshot.fingerprint) throw Error('The Shopify historical order evidence changed during the audit.');
     return current.fingerprint;
   }

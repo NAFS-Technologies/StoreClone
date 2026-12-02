@@ -3,6 +3,7 @@ import {useEffect, useMemo, useRef, useState} from 'preact/hooks';
 import {WooConnect} from '../../app-home/src/WooConnect.jsx';
 import {csvDownloadUrl} from '../../app-home/src/workspace.js';
 import {prepareImportedOrderAuditCsv, prepareOrderAuditCsv, prepareOrderContactAuditCsv} from './order-audit.js';
+import {parseShopifyOrderReferenceIds, prepareShopifyOrderReferenceCsv} from './shopify-order-references.js';
 
 export default async () => render(<OrderAudit />, document.body);
 
@@ -11,6 +12,8 @@ function OrderAudit() {
   const [session, setSession] = useState(null);
   const [connection, setConnection] = useState(null);
   const [scope, setScope] = useState('all');
+  const [referenceIds, setReferenceIds] = useState('');
+  const [inputError, setInputError] = useState('');
   const [report, setReport] = useState(null);
   const [part, setPart] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -18,6 +21,8 @@ function OrderAudit() {
   const [error, setError] = useState('');
   const active = useRef(true), stop = useRef(false), running = useRef(false);
   const contactPreview = scope === 'contacts';
+  const references = scope === 'references';
+  const canAudit = references || !!connection;
   const contacts = report?.contacts;
   const file = report?.files[part];
   const href = useMemo(() => file ? csvDownloadUrl(file.csv) : '', [file]);
@@ -27,19 +32,32 @@ function OrderAudit() {
     return () => { active.current = false; stop.current = true; };
   }, []);
 
+  function clearReport() {
+    setError('');
+    setInputError('');
+    setReport(null);
+    setPart(0);
+  }
+
   async function audit() {
-    if (!connection || running.current) return;
+    if (!canAudit || running.current) return;
+    clearReport();
+    let ids;
+    if (references) {
+      try { ids = parseShopifyOrderReferenceIds(referenceIds); }
+      catch (cause) {
+        setInputError(cause.message || 'Enter Shopify product or variant IDs.');
+        return;
+      }
+    }
     running.current = true;
     stop.current = false;
     setBusy(true);
-    setError('');
-    setReport(null);
-    setPart(0);
-    setStatus('Checking historical order access');
+    setStatus(references ? 'Checking Shopify order access' : 'Checking historical order access');
     try {
-      const prepare = contactPreview ? prepareOrderContactAuditCsv :
+      const prepare = references ? prepareShopifyOrderReferenceCsv : contactPreview ? prepareOrderContactAuditCsv :
         scope === 'imported' ? prepareImportedOrderAuditCsv : prepareOrderAuditCsv;
-      const result = await prepare(connection, {
+      const result = await prepare(references ? ids : connection, {
         stop: () => stop.current,
         progress: ({phase, done, total}) => {
           if (!active.current || stop.current) return;
@@ -47,14 +65,16 @@ function OrderAudit() {
             destination: 'Shopify order identities read',
             source: 'WooCommerce orders read',
             audit: 'Order comparisons completed',
-            verify: 'WooCommerce orders rechecked',
+            scan: 'Shopify orders checked',
+            verify: references ? 'Shopify orders rechecked' : 'WooCommerce orders rechecked',
           }[phase];
           if (label) setStatus(`${label} ${done} of ${total}`);
         },
       });
       if (active.current && !stop.current) setReport(result);
     } catch (cause) {
-      if (active.current && !stop.current) setError(cause.code === 'SOURCE_CHANGED'
+      if (active.current && !stop.current) setError(references ? 'The Shopify order reference audit could not finish. Try again.' :
+        cause.code === 'SOURCE_CHANGED'
         ? 'WooCommerce orders changed during verification. The full report could not be verified.'
         : contactPreview ? 'The order contact recovery preview could not finish. Try again.'
           : cause.message || 'The order audit could not finish.');
@@ -66,18 +86,28 @@ function OrderAudit() {
 
   return <s-admin-action heading="StoreClone order audit">
     <s-stack gap="base">
-      <s-paragraph>{contactPreview ? 'Preview phone and shipping recovery for previously imported orders. This is a read-only check.' :
+      <s-paragraph>{references ? 'Check Shopify order lines for selected product or variant references and matching SKUs.' :
+        contactPreview ? 'Preview phone and shipping recovery for previously imported orders. This is a read-only check.' :
         'Compare historical WooCommerce orders with this Shopify store. Keep this dialog open until the field audit is ready.'}</s-paragraph>
+      <s-select label="Orders to audit" value={scope} disabled={busy} onChange={event => { setScope(event.currentTarget.value); clearReport(); }}>
+        <s-option value="all">All historical WooCommerce orders</s-option>
+        <s-option value="imported">Previously imported StoreClone orders</s-option>
+        <s-option value="contacts">Order contact recovery preview</s-option>
+        <s-option value="references">Shopify order product references</s-option>
+      </s-select>
       {error && <s-banner tone="critical">{error}</s-banner>}
-      {!connection ? <WooConnect disabled={busy} source={source} setSource={setSource} session={session} setSession={setSession} onConnect={setConnection} /> : <>
-        <s-text>Source {connection.url}</s-text>
-        <s-select label="Orders to audit" value={scope} disabled={busy} onChange={event => { setScope(event.currentTarget.value); setReport(null); setError(''); }}>
-          <s-option value="all">All historical WooCommerce orders</s-option>
-          <s-option value="imported">Previously imported StoreClone orders</s-option>
-          <s-option value="contacts">Order contact recovery preview</s-option>
-        </s-select>
-        {busy && <s-text>{status}</s-text>}
-        {report && <>
+      {references ?
+        <s-text-area label="Shopify product or variant IDs" value={referenceIds} rows={3} disabled={busy} error={inputError}
+          details="Enter up to 100 numeric product IDs or full Shopify Product or ProductVariant GIDs, separated by commas or spaces."
+          onInput={event => { setReferenceIds(event.currentTarget.value); clearReport(); }} /> :
+        connection ? <s-text>Source {connection.url}</s-text> :
+          <WooConnect disabled={busy} source={source} setSource={setSource} session={session} setSession={setSession} onConnect={setConnection} />}
+      {busy && <s-text>{status}</s-text>}
+      {report && <>
+        {references ? <>
+          <s-text>{report.orderCount} Shopify orders checked · {report.lineCount} order lines checked · {report.matchingOrderCount} orders with matching references</s-text>
+          <s-text>{report.unlinkedSkuLineCount} unlinked lines with matching SKUs · {report.otherVariantSkuLineCount} lines with matching SKUs on other variants</s-text>
+        </> : <>
           {report.imported
             ? <s-text>{report.imported.tagged} tagged Shopify orders · {report.imported.linked} verified source links · {report.imported.unresolved} source links need review</s-text>
             : <s-text>{report.counts.audited} of {report.counts.source} starting WooCommerce orders reported</s-text>}
@@ -92,17 +122,17 @@ function OrderAudit() {
               {contacts.shippingTaxReview} shipping addresses held for tax review.
             </s-banner> : <s-text>0 shipping addresses held for tax review</s-text>}
           </> : <s-text>{report.counts.matched} matched · {report.counts.missing} missing · {report.counts.ambiguous} ambiguous · {report.counts.review} review</s-text>}
-          {file && <>
-            {report.files.length > 1 && <s-select label="Order audit CSV file" value={String(part)} onChange={event => setPart(Number(event.currentTarget.value))}>
-              {report.files.map((row, index) => <s-option key={row.name} value={String(index)}>File {index + 1} · {row.rows} orders</s-option>)}
-            </s-select>}
-            <s-button href={href} download={file.name}>Download order audit CSV</s-button>
-          </>}
+        </>}
+        {file && <>
+          {report.files.length > 1 && <s-select label={references ? 'Order reference CSV file' : 'Order audit CSV file'} value={String(part)} onChange={event => setPart(Number(event.currentTarget.value))}>
+            {report.files.map((row, index) => <s-option key={row.name} value={String(index)}>File {index + 1} · {row.rows} {references ? 'order lines' : 'orders'}</s-option>)}
+          </s-select>}
+          <s-button href={href} download={file.name}>{references ? 'Download order reference CSV' : 'Download order audit CSV'}</s-button>
         </>}
       </>}
     </s-stack>
-    {connection && <s-button slot="primary-action" variant="primary" disabled={busy} loading={busy} onClick={audit}>
-      {contactPreview ? 'Preview order contact recovery' : scope === 'imported' ? 'Audit previously imported orders' : 'Audit all historical orders'}
+    {canAudit && <s-button slot="primary-action" variant="primary" disabled={busy || references && !referenceIds.trim()} loading={busy} onClick={audit}>
+      {references ? 'Audit Shopify order references' : contactPreview ? 'Preview order contact recovery' : scope === 'imported' ? 'Audit previously imported orders' : 'Audit all historical orders'}
     </s-button>}
     <s-button slot="secondary-actions" onClick={() => { stop.current = true; globalThis.shopify.close(); }}>Close</s-button>
   </s-admin-action>;

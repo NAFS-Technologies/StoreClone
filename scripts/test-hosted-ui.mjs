@@ -27,6 +27,10 @@ assert.ok(Object.keys(operationNames).length>70);
 const translations=JSON.parse(readFileSync('shopify-hosted/extensions/app-home/locales/en.default.json','utf8'));
 const auditHash=createHash('sha256').update(JSON.stringify(['https://source.example.com','orders',73])).digest('hex');
 const auditTag='scwoo-'+auditHash.slice(0,48);
+const orderReferenceTarget={
+ __typename:'ProductVariant',id:'gid://shopify/ProductVariant/87',sku:'ORDER-REFERENCE-87',
+ product:{id:'gid://shopify/Product/87'},
+};
 const customerAuditTag='scwoo-'+createHash('sha256').update(JSON.stringify(['https://source.example.com','customers',1])).digest('hex').slice(0,48);
 const secondCustomerAuditTag='scwoo-'+createHash('sha256').update(JSON.stringify(['https://source.example.com','customers',2])).digest('hex').slice(0,48);
 const districtAddressKey=JSON.stringify(['','','','district fixture road','','dhaka','','bd','1207','']);
@@ -54,7 +58,7 @@ try{
  browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})});
  const page=await browser.newPage();
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
- await page.addInitScript(({messages,auditTag,customerAuditTag,secondCustomerAuditTag,districtValue,discountCases,operationNames,customerOperationNames,districtOperationNames,catalogOperationNames,targetedLinkOperationNames,additionalOperationNames,orderOperationNames,recoveryOperationNames,discountOperationNames,inlineFilename,videoFilename})=>{
+ await page.addInitScript(({messages,auditTag,orderReferenceTarget,customerAuditTag,secondCustomerAuditTag,districtValue,discountCases,operationNames,customerOperationNames,districtOperationNames,catalogOperationNames,targetedLinkOperationNames,additionalOperationNames,orderOperationNames,recoveryOperationNames,discountOperationNames,inlineFilename,videoFilename})=>{
    // This tests the compiled Preact flow with mocked Shopify host services, not
    // the visual appearance of the real extension-native Admin renderer.
    const writes=[];let saved=null,digest=null,rev=0,history=null,historyDigest=null,historyRev=0,fullRun=null,fullDigest=null,fullRev=0,customer=null;
@@ -75,10 +79,11 @@ try{
    window.__catalogReads=catalogReads;
    window.__catalogSourceReads=catalogSourceReads;
    window.__wooStamps=wooStamps;
-   const orderReads=[],orderSourceReads=[],orderContactIds=[];
+   const orderReads=[],orderSourceReads=[],orderExternalReads=[],orderContactIds=[];
    let orderDetailReads=0;
    window.__orderReads=orderReads;
    window.__orderSourceReads=orderSourceReads;
+   window.__orderExternalReads=orderExternalReads;
    window.__orderContactIds=orderContactIds;
    const discountReads=[];
    window.__discountReads=discountReads;
@@ -188,6 +193,15 @@ try{
    const indexedTotal={...money('10.00'),presentmentMoney:{amount:'10.00',currencyCode:'USD'}};
    const indexedOrder={...auditIdentity,name:'#73',updatedAt:orderUpdated,processedAt:'2020-01-01T12:00:00Z',
     totalPriceSet:indexedTotal,currentTotalPriceSet:indexedTotal};
+   const referenceOrder={id:indexedOrder.id,updatedAt:orderUpdated};
+   const referenceLine=(id,quantity,currentQuantity,unfulfilledQuantity,product,variant)=>({
+    id:'gid://shopify/LineItem/'+id,sku:orderReferenceTarget.sku,quantity,currentQuantity,unfulfilledQuantity,product,variant,
+   });
+   const referenceLines=[
+    referenceLine(730,3,2,1,orderReferenceTarget.product,{id:orderReferenceTarget.id,product:orderReferenceTarget.product}),
+    referenceLine(731,7,7,7,null,null),
+    referenceLine(732,5,5,5,orderReferenceTarget.product,{id:'gid://shopify/ProductVariant/88',product:orderReferenceTarget.product}),
+   ];
    const importedOrderReference={...indexedOrder,tags:['storeclone-woocommerce',auditTag],customAttributes:[{key:'WooCommerce order number',value:'73'}]};
    const contactPreview=()=>recoveryAction||orderAction&&sessionStorage.getItem('mock-order-contact-preview')==='yes';
    const historicalScopes=['read_orders','read_all_orders','read_products','read_customers'].map(handle=>({handle}));
@@ -207,6 +221,7 @@ try{
     originalSource:{mimeType:'video/mp4'},sources:[{mimeType:'video/mp4',url:'https://cdn.shopify.com/videos/c/vp/fixture.mp4'}]};
    window.fetch=async(input,opts)=>{
      const url=String(input);
+     if(orderAction&&url.startsWith('https://'))orderExternalReads.push(url);
      if(url===inlineOriginal||url===inlineSource.source_url){
        if(opts?.credentials!=='omit'||opts.redirect!=='error'||opts.mode!=='cors')throw Error('Unexpected image verification request');
        return new Response('original');
@@ -303,6 +318,17 @@ try{
        }
        else if(orderAction&&query.startsWith('query StoreCloneOrderIndexCount')){
          data={shop:auditShop,ordersCount:exactOne,currentAppInstallation:{id:'gid://shopify/AppInstallation/1',accessScopes:historicalScopes}};
+       }
+       else if(orderAction&&query.startsWith('query StoreCloneOrderReferenceTargets')){
+         if(JSON.stringify(variables.ids)!==JSON.stringify([orderReferenceTarget.id]))throw Error('Unexpected Shopify variant lookup');
+         data={shop:auditShop,nodes:[orderReferenceTarget]};
+       }
+       else if(orderAction&&query.startsWith('query StoreCloneOrderReferenceCensus')){
+         data={shop:auditShop,orders:{nodes:[referenceOrder],pageInfo:{hasNextPage:false,endCursor:null}}};
+       }
+       else if(orderAction&&query.startsWith('query StoreCloneOrderReferenceLines')){
+         if(JSON.stringify(variables.ids)!==JSON.stringify([referenceOrder.id]))throw Error('Unexpected Shopify order line lookup');
+         data={shop:auditShop,nodes:[{__typename:'Order',...referenceOrder,lineItems:{nodes:referenceLines,pageInfo:{hasNextPage:false,endCursor:null}}}]};
        }
        else if(orderAction&&query.startsWith('query StoreCloneOrderIndexPage')){
          if(variables.first!==110||variables.filter!==null)throw Error('Unexpected Shopify historical order page');
@@ -614,7 +640,7 @@ try{
      if(url.startsWith('https://source.example.com/'))return new Response(JSON.stringify(new URL(url).pathname==='/collections.json'?{collections:[]}:{products}),{status:200,headers:{'Content-Type':'application/json'}});
      return original(input,opts);
    };
- },{messages:translations,auditTag,customerAuditTag,secondCustomerAuditTag,districtValue,discountCases,operationNames,customerOperationNames,districtOperationNames,catalogOperationNames,targetedLinkOperationNames,additionalOperationNames,orderOperationNames,recoveryOperationNames,discountOperationNames,inlineFilename,videoFilename});
+ },{messages:translations,auditTag,orderReferenceTarget,customerAuditTag,secondCustomerAuditTag,districtValue,discountCases,operationNames,customerOperationNames,districtOperationNames,catalogOperationNames,targetedLinkOperationNames,additionalOperationNames,orderOperationNames,recoveryOperationNames,discountOperationNames,inlineFilename,videoFilename});
  await page.goto(base);
  const heading=async text=>page.waitForFunction(t=>document.querySelector('s-page,s-admin-action')?.getAttribute('heading')===t,text,{timeout:15000});
  const action=async text=>{const target=page.locator('s-page s-button,s-admin-action s-button').filter({hasText:text}).first();assert.equal(await target.evaluate(el=>el.disabled),false,text+' must be enabled');return target.evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})))};
@@ -1175,6 +1201,29 @@ try{
  await action('Close');
  await page.goto(base+'/order-audit');
  await page.locator('s-admin-action[heading="StoreClone order audit"]').waitFor({state:'attached'});
+ assert.equal(await page.locator('s-option[value="references"]').innerText(),'Shopify order product references');
+ await field('Orders to audit','references');
+ const referencesAction=page.getByText('Audit Shopify order references',{exact:true});
+ assert.equal(await referencesAction.evaluate(el=>el.disabled),true);
+ assert.equal(await page.getByText('Unlock saved connection',{exact:true}).count(),0);
+ await field('Shopify product or variant IDs',orderReferenceTarget.id);
+ await action('Audit Shopify order references');
+ await page.getByText('1 Shopify orders checked · 3 order lines checked · 1 orders with matching references',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('1 unlinked lines with matching SKUs · 1 lines with matching SKUs on other variants',{exact:true}).waitFor({state:'attached'});
+ const referencesDownload=page.locator('s-button[download]').filter({hasText:'Download order reference CSV'});
+ assert.deepEqual(await csvRows(referencesDownload),[{
+  shopify_product_id:orderReferenceTarget.product.id,shopify_variant_id:orderReferenceTarget.id,sku:orderReferenceTarget.sku,
+  orders_with_reference:'1',linked_line_count:'1',original_units:'3',current_units:'2',unfulfilled_units:'1',
+  unlinked_sku_line_count:'1',other_variant_sku_line_count:'1',
+ }]);
+ const referencesEvidence=await page.evaluate(()=>({reads:window.__orderReads,external:window.__orderExternalReads,writes:window.__writes}));
+ for(const name of ['StoreCloneOrderIndexCount','StoreCloneOrderReferenceTargets','StoreCloneOrderReferenceCensus','StoreCloneOrderReferenceLines']){
+  assert.ok(referencesEvidence.reads.includes(name),name);
+ }
+ assert.deepEqual(referencesEvidence.external,[]);
+ assert.deepEqual(referencesEvidence.writes,[]);
+ await field('Orders to audit','all');
+ await referencesDownload.waitFor({state:'detached'});
  await field('Passphrase (16–256 characters)',phrase);await action('Unlock saved connection');
  await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
  const orderContinue=page.locator('s-admin-action s-button').filter({hasText:'Continue to data selection'});
