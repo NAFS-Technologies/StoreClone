@@ -10,7 +10,7 @@ export {fingerprint} from './values.js';
 import {cutoverWindow,fullOrderAudit} from './fidelity.js';
 const KEY='full_run_v2',MAX_BYTES=95000,LEASE=30*60*1000;
 const statuses=new Set(['running','paused','interrupted','complete','review','pending','demo_excluded']);
-export const orderedModules=['products','collections','product_updates','customers','customer_merge','orders','coupons','media','pages','posts','category_menu','redirects','reviews','refund_archive','configuration','orders_audit'];
+export const orderedModules=['products','collections','product_updates','customer_merge','customers','orders','coupons','media','pages','posts','category_menu','redirects','reviews','refund_archive','configuration','orders_audit'];
 const allowedEntities=new Set([...orderedModules,'collection_merge']);
 const safeId=v=>typeof v==='string'&&/^[a-f0-9-]{16,80}$/.test(v);
 const hash=v=>/^[a-f0-9]{64}$/.test(v||'');

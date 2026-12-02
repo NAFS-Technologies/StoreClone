@@ -229,6 +229,120 @@ test('resumed customer merges recheck settled rows before writing the remaining 
   }
  });
 });
+
+function pairedCustomerFixture(existing=1){
+ const m=target(),writes=[],profiles=[];
+ const rows=[1,2].map(id=>({id,email:`paired${id}@example.test`,first_name:'Test',last_name:'Fixture',billing:{},shipping:{}}));
+ const addOwner=(sourceId,id=`gid://shopify/Customer/${sourceId}`)=>{
+  const row=rows.find(r=>r.id===sourceId);
+  const profile={...shopifyCustomerFixture(id,{email:row.email,firstName:row.first_name,tags:['merchant']}),updatedAt:'2026-09-29T10:00:00Z'};
+  profiles.push(profile);
+  return profile;
+ };
+ const original=addOwner(existing);
+ const query=(document,v)=>{
+  if(document.startsWith('query HistoryCustomer'))return {customers:{nodes:profiles.filter(profile=>
+   v.q.includes('email:'+JSON.stringify(profile.defaultEmailAddress.emailAddress))||
+   profile.tags.some(tag=>v.q.includes('tag:'+JSON.stringify(tag)))),pageInfo:{hasNextPage:false}}};
+  if(document.startsWith('query MergeCustomer'))return {customer:structuredClone(profiles.find(profile=>profile.id===v.id))};
+  if(document.startsWith('mutation MergeCustomerUpdate')){
+   const profile=profiles.find(row=>row.id===v.input.id);
+   writes.push({operation:'merge',id:profile.id});Object.assign(profile,v.input);
+   return {customerUpdate:{customer:structuredClone(profile),userErrors:[]}};
+  }
+  if(document.startsWith('mutation MergeCustomerIdentity')){
+   const profile=profiles.find(row=>row.id===v.id);
+   writes.push({operation:'tag',id:profile.id});profile.tags.push(...v.tags);
+   return {tagsAdd:{node:{id:profile.id},userErrors:[]}};
+  }
+  if(document.startsWith('mutation HistoryCustomerCreate')){
+   const row=rows.find(row=>row.email===v.input.email),id=`gid://shopify/Customer/${row.id}`;
+   assert.ok(!profiles.some(profile=>profile.defaultEmailAddress.emailAddress===row.email));
+   writes.push({operation:'create',id});
+   profiles.push({...shopifyCustomerFixture(id,v.input),updatedAt:'2026-09-29T10:00:00Z'});
+   return {customerCreate:{customer:{id},userErrors:[]}};
+  }
+  return m.query(document,v);
+ };
+ const options={query,fetcher:datedSource('customers',rows),authorized:true};
+ const preview=()=>previewFullStore(conn,{selected:['customers','customer_merge']},options);
+ const run=(plan,extra)=>executeFullStore(plan,conn,{...options,confirmed:true,...extra});
+ return {addOwner,original,profiles,rows,writes,preview,run};
+}
+
+test('paired customer migration merges the exact existing profile before creating one missing customer and replays without writes',async()=>{
+ const m=pairedCustomerFixture(),preview=await m.preview();
+ assert.deepEqual(m.writes,[]);
+ const result=await m.run(preview);
+ const ids=m.profiles.map(profile=>profile.id);
+ const expected=[{operation:'merge',id:m.original.id},{operation:'tag',id:m.original.id},{operation:'create',id:'gid://shopify/Customer/2'}];
+ assert.deepEqual(m.writes,expected);
+ assert.deepEqual(result.modules.map(row=>[row.entity,row.created,row.skipped,row.review]),[
+  ['customer_merge',1,1,0],['customers',1,1,0],
+ ]);
+ assert.equal(result.state,'complete');
+ assert.equal(m.original.lastName,'Fixture');
+ assert.deepEqual(m.original.tags,['merchant',await customerSourceTag(conn.url,1)]);
+ assert.equal(m.profiles.length,2);
+ assert.ok(m.profiles[1].tags.includes(await customerSourceTag(conn.url,2)));
+ const replay=await m.run(await m.preview());
+ assert.equal(replay.state,'complete');
+ assert.deepEqual(replay.modules.map(row=>[row.entity,row.created,row.skipped,row.review]),[
+  ['customer_merge',0,2,0],['customers',0,2,0],
+ ]);
+ assert.deepEqual(m.writes,expected);
+ assert.deepEqual(m.profiles.map(profile=>profile.id),ids);
+});
+
+test('paired customer migration holds a conflicting existing identity',async()=>{
+ const m=pairedCustomerFixture(),collision=m.addOwner(1,'gid://shopify/Customer/10');
+ const result=await m.run(await m.preview());
+ assert.equal(result.state,'review');
+ assert.ok(result.modules.every(row=>row.review===1));
+ assert.deepEqual(m.writes,[{operation:'create',id:'gid://shopify/Customer/2'}]);
+ for(const profile of [m.original,collision]){
+  assert.equal(profile.lastName,undefined);
+  assert.deepEqual(profile.tags,['merchant']);
+ }
+});
+
+test('paired customer confirmation holds a changed WooCommerce page before any entity write',async()=>{
+ const m=pairedCustomerFixture();
+ let changed=false;
+ const result=await m.run(await m.preview(),{checkpoint:report=>{
+  if(changed||!report.modules[0].pageFingerprint)return;
+  m.rows[0].last_name='Changed after planning';
+  changed=true;
+ }});
+ assert.equal(changed,true);
+ assert.equal(result.state,'interrupted');
+ assert.equal(result.modules[1].state,'pending');
+ assert.deepEqual(m.writes,[]);
+});
+
+test('paired customer resume rechecks a settled missing-owner row before proceeding',async t=>{
+ for(const changed of [false,true])await t.test(changed?'owner appears':'still missing',async()=>{
+  const m=pairedCustomerFixture(2);
+  let paused=false;
+  const first=await m.run(await m.preview(),{
+   stop:()=>paused,
+   progress:r=>{if(r.current?.entity==='customer_merge'&&r.current.pageProcessed===1)paused=true;},
+  });
+  assert.equal(first.state,'paused');
+  assert.deepEqual(m.writes,[]);
+  if(changed)m.addOwner(1);
+  const resumed=await m.run(await m.preview(),{resume:true});
+  if(changed){
+   assert.equal(resumed.state,'interrupted');
+   assert.deepEqual(m.writes,[]);
+   assert.equal(m.original.lastName,undefined);
+  }else{
+   assert.equal(resumed.state,'complete');
+   assert.deepEqual(m.writes,[{operation:'merge',id:m.original.id},{operation:'tag',id:m.original.id},{operation:'create',id:'gid://shopify/Customer/1'}]);
+  }
+ });
+});
+
 test('unified migration stops before writes if source count changes after preview',async()=>{
  const m=target(),p=await previewFullStore(conn,{selected:['customers']},{query:m.query,fetcher:source(),authorized:true});
  const result=await executeFullStore(p,conn,{confirmed:true,query:m.query,fetcher:source({count:2})});

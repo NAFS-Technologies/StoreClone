@@ -219,7 +219,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  if(params.modified_after&&!deltaEntities.includes(entity))throw Error(translate('zh'));
  // Keep dependency digests in the targeted preview, including variants and refunds.
  const orderRecords=entity==='orders'||entity==='orders_audit';
- const request=readDependencies(conn,fetcher),sourceChecks=crossCheck||orderRecords||['coupons','pages','posts','media'].includes(entity)||entity.startsWith('product_')?[]:undefined;
+ const request=readDependencies(conn,fetcher),sourceChecks=crossCheck||orderRecords||options.pairedCustomers||['coupons','pages','posts','media'].includes(entity)||entity.startsWith('product_')?[]:undefined;
  const read=sourceChecks?async(...args)=>{
   const response=await request(...args);
   sourceChecks.push([args,await fingerprint(response)]);
@@ -282,10 +282,13 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
    }
    else if(entity==='refund_archive'){if(!list(r.refunds).length){record.skip=true}else record.payload=refundExport(r)}
    else if(entity==='customer_merge'){
-    const p=normalizeCustomerForImport(r,await customerSourceTag(conn.url,r.id)),id=await exactCustomer(query,p.input.email,p.input.tags[0],p.input.phone);
-    if(!id)record.issue=translate('zp');
-    else if(!p.input.email)record.issue=translate('zq');
-    else record.payload=await previewCustomerMerge(p,id,query);
+    const p=normalizeCustomerForImport(r,await customerSourceTag(conn.url,r.id));
+    const {email:mail,phone,tags:[sourceTag]}=p.input,id=await exactCustomer(query,mail,sourceTag,phone);
+    if(id&&mail)record.payload=await previewCustomerMerge(p,id,query);
+    else if(options.pairedCustomers){
+     record.payload={id,mail,phone,sourceTag};
+     record.skip=true;
+    }else record.issue=translate(id?'zq':'zp');
    }
    else if(entity==='product_updates')record.payload=await previewMappedProduct(r,conn.url,mappedProduct(mapping,conn.url,r.id),read,query,{location:options.location||'',fields:options.updateFields});
    else if(productLinkScope&&entity==='product_links'){
@@ -694,7 +697,7 @@ async function action(plan,row,query,fetcher,preview){
  if(entity==='customer_merge'){
   const id=await exactCustomer(query,p.mail,p.sourceTag,p.phone).catch(e=>{throw review(e.message)});
   if(id!==p.id)throw review(translate('zz'));
-  return customerMergeAction(p,query);
+  return id&&p.mail?customerMergeAction(p,query):null;
  }
  if(entity==='category_menu'){
   const {menus}=await query('query WooCategoryMenu{menus(first:250){nodes{id handle} pageInfo{hasNextPage}}}');
@@ -718,7 +721,7 @@ async function action(plan,row,query,fetcher,preview){
   const districtReview=p.districts&&translate('bd2');
   const id=await exactCustomer(query,p.input.email,p.input.tags?.[0],p.input.phone);
   if(id){
-   if(await customerProfileMatches(p,id,query).catch(()=>false)){
+   if(await customerProfileMatches(p,id,query,false,plan.options?.pairedCustomers).catch(()=>false)){
     if(districtReview)throw review(districtReview);
     return null;
    }

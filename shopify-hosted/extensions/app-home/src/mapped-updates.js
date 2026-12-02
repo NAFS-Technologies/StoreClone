@@ -324,10 +324,10 @@ export function customerFieldChecks({input={},addresses=[]}={},c={},billing,ship
  };
 }
 export const auditFieldsMatch=checks=>Object.values(checks).every(value=>!value||value==='matched');
-export async function customerProfileMatches(p,id,query,created=false){
+export async function customerProfileMatches(p,id,query,created=false,requireTag=created){
  const c=await readCustomerProfile(id,query);
  const {firstName,lastName,email,phone,tags}=p.input,tag=tags?.[0];
- if(c?.id!==id||customerSourceConflict(c.tags,tag)||(created||!email||p.districts)&&!customerSourceTags(c.tags).includes(tag))return false;
+ if(c?.id!==id||customerSourceConflict(c.tags,tag)||(requireTag||!email||p.districts)&&!customerSourceTags(c.tags).includes(tag))return false;
  const known=p.addresses?.length?customerAddressIndex(c):null;
  return (!firstName||firstName===text(c.firstName))&&(!lastName||lastName===text(c.lastName))&&
   (!email||email===text(c.defaultEmailAddress?.emailAddress).toLowerCase())&&(!phone||phone===text(c.defaultPhoneNumber?.phoneNumber))&&

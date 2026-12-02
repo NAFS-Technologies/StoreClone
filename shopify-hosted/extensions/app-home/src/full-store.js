@@ -29,6 +29,7 @@ export function additionalOptions(entity,c,auditExisting=false){
  if(entity==='reviews')Object.assign(options,{reviewerIdentity:c.reviewerIdentity,reviewBaseline:c.reviewBaseline});
  if(entity==='coupons'&&c.updateCoupons)options.updateCoupons=true;
  if(entity==='customers'&&c.preserveCustomerDistricts)options.preserveCustomerDistricts=true;
+ if(auditExisting&&(entity==='customers'||entity==='customer_merge')&&c.selected?.includes(entity==='customers'?'customer_merge':'customers'))options.pairedCustomers=true;
  if(entity==='orders')options.terminalOrders=c.terminalOrders;
  if(developmentRepairs&&entity==='orders')for(const k of ['recordManualPayments','recordLifecycle'])if(c[k])options[k]=true;
  if(entity==='orders'&&auditExisting)options.auditExisting=true;
