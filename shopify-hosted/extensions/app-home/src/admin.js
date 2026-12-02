@@ -1,5 +1,5 @@
+import {batches,reviewError,sleep,sourceIdentity,sourceMetafield,text as variantIdentifier} from './values.js';
 import {translate} from './i18n.js';
-import {reviewError,sleep,sourceIdentity,sourceMetafield,text as variantIdentifier} from './values.js';
 import {normalizedCatalogTitle} from './catalog.js';
 import {bulkCatalog} from './bulk-read.js';
 import {sharedImages} from './media.js';
@@ -183,20 +183,20 @@ export async function linkSourceIdentity(query,ownerId,value){
 
 function collectionSources(ids,title,numbered=false){
  const sources=[];
- for(let i=0;i<ids.length;i+=250)sources.push({source:{
-  title:numbered&&ids.length>250?title+' '+(i/250+1):title,
-  targetType:'PRODUCTS',inclusion:{matchType:'ANY',selections:ids.slice(i,i+250).map(productId=>({productId}))}
+ for(const batch of batches(ids,250))sources.push({source:{
+  title:numbered&&ids.length>250?title+' '+(sources.length+1):title,
+  targetType:'PRODUCTS',inclusion:{matchType:'ANY',selections:batch.map(productId=>({productId}))}
  }});
  return sources;
 }
 
 export async function checkMappingTargets(ids,query,check){
- for(let i=0;i<ids.length;i+=100){
-  const chunk=ids.slice(i,i+100);
+ let offset=0;
+ for(const chunk of batches(ids,100)){
   const {nodes}=await query('query StoreCloneCollectionMembers($ids:[ID!]!){nodes(ids:$ids){id ... on Product{handle} ... on HasMetafields{metafield(namespace:"$app",key:"storeclone_source_identity"){value}}}}',{ids:chunk});
   const records=new Map(nodes.filter(Boolean).map(record=>[record.id,record]));
-  for(const [j,id] of chunk.entries()){
-   const issue=check(records.get(id),i+j);
+  for(const id of chunk){
+   const issue=check(records.get(id),offset++);
    if(issue)return issue;
   }
  }

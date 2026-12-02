@@ -1,6 +1,6 @@
+import {batches,fingerprint,utf8} from './values.js';
 import {translate} from './i18n.js';
-import {fingerprint,utf8} from './values.js';
-import {readAppField,writeAppField} from './app-storage.js';
+import {appSnapshot,readAppField,writeAppField} from './app-storage.js';
 import {WOO_WINDOW_VERSION} from './woo-window.js';
 import {catalogFields} from './catalog.js';
 export {defaultFields} from './catalog.js';
@@ -17,7 +17,7 @@ const hash=v=>/^[a-f0-9]{64}$/.test(v||'');
 const clip=(v,n)=>String(v??'').slice(0,n);
 const n=v=>Number.isSafeInteger(v)&&v>=0?v:0;
 export const deltaEntities=['orders','orders_audit'];
-const reconciliationVersion='4';
+const reconciliationVersion='5';
 const counters=['processed','created','skipped','review','exported','verified'];
 export const pageCounters=['processed','created','skipped','review','verified','exported','omittedExceptions'];
 const resumable=state=>['running','paused','interrupted'].includes(state);
@@ -65,8 +65,8 @@ function resumeSettings(c){
 export async function customerSourceTag(origin,id){return 'scwoo-'+(await fingerprint([origin,'customers',id])).slice(0,48)}
 async function catalogPageDigests(rows,includeFields){
  const pages=[];
- for(let i=0;i<rows.length;i+=100){
-  pages.push(await fingerprint(rows.slice(i,i+100).map(row=>{
+ for(const batch of batches(rows,100)){
+  pages.push(await fingerprint(batch.map(row=>{
    // DRAFT is a creation policy, so an existing product's audit omits it.
    const {status,...fields}=includeFields?(row.input||row.expectedInput||{}):{};
    return [row.handle,row.sourceId,[...(row.handles||[])].sort(),fields];
@@ -81,7 +81,8 @@ export async function previewFingerprint(p){
  const config=selected.includes('product_updates')?[p.config,'all-products']:p.config;
  const signature=[p.origin,p.target.domain,p.target.currency,p.sourceCurrency,config,p.counts.map(r=>r.windowFingerprint===undefined?[r.entity,r.total]:[r.entity,r.total,r.windowFingerprint]),catalog];
  const content=['media','pages','posts'].some(k=>selected.includes(k));
- if(content||deltaEntities.some(k=>selected.includes(k)))signature.push(reconciliationVersion);
+ if(deltaEntities.some(k=>selected.includes(k)))signature.push(reconciliationVersion);
+ else if(content)signature.push('4');
  if(content)signature.push('original-file-bytes');
  return fingerprint(signature);
 }
@@ -92,7 +93,7 @@ export function compactReport(r){
   row.exceptions=(m.exceptions||[]).slice(0,25).map(x=>({...(x.handle?{handle:clip(x.handle,255)}:{}),...(x.page?{page:n(x.page)}:{}),...(x.position?{position:n(x.position)}:{}),reason:[translate('z0'),translate('z1e'),translate('z43'),translate('y34'),translate('y3a'),translate('z73'),translate('bd2')].includes(x.reason)?x.reason:translate('ts')}));
   row.omittedExceptions+=Math.max(0,(m.exceptions||[]).length-row.exceptions.length);
   if(m.pageBase)row.pageBase=Object.fromEntries(pageCounters.map(k=>[k,n(m.pageBase[k])]));
-  for(const k of ['pageFingerprint','previousPageFingerprint','pageDependencyFingerprint'])if(m[k]!==undefined){if(!hash(m[k]))throw Error(translate('z4r'));row[k]=m[k]}
+  for(const k of ['pageFingerprint','previousPageFingerprint','pageDependencyFingerprint','orderAuditFingerprint'])if(m[k]!==undefined){if(!hash(m[k]))throw Error(translate('z4r'));row[k]=m[k]}
   return row;
  })};
  if(keyPattern.test(JSON.stringify(out)))throw Error(translate('z8f'));
@@ -108,12 +109,12 @@ function validate(value){
 }
 export async function readRunLedger(query){
  const a=await readAppField(query,KEY,'z12');
- return {ownerId:a.id,digest:a.metafield?.compareDigest??null,value:a.metafield?validate(JSON.parse(a.metafield.value)):null};
+ return appSnapshot(a.id,a.metafield?.compareDigest??null,a.metafield?validate(JSON.parse(a.metafield.value)):null);
 }
 async function save(query,snapshot,value){
  const raw=JSON.stringify(validate(value));
  const digest=await writeAppField(query,KEY,snapshot.ownerId,snapshot.digest,raw,'z4y');
- return {ownerId:snapshot.ownerId,digest,value};
+ return appSnapshot(snapshot.ownerId,digest,value);
 }
 export function previousRunSummaries(previous){
  if(!previous)return [];

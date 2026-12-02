@@ -6,6 +6,7 @@ import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 import {fingerprint} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
 import {historicalLineProperties,orderAmountsMatch,orderRefundsMatch,orderTransactionsMatch} from '../shopify-hosted/extensions/app-home/src/order-amounts.js';
 import {shopifyCustomerFixture} from './helpers/shopify-customer-fixture.mjs';
+import {shopifyOrderIndexFixture} from './helpers/shopify-order-index-fixture.mjs';
 
 const shop={myshopifyDomain:'target.myshopify.com',currencyCode:'BDT'};
 const conn=connection('https://source.example.com','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
@@ -25,6 +26,8 @@ function destination({exists=true,patch={}}={}){
  Object.defineProperty(actual,'transactionsCount',{enumerable:true,get:()=>({count:actual.transactions.length,precision:'EXACT'})});
  const amounts={title:'Product',quantity:1,currentQuantity:1,sku:null,customAttributes:lineSource(),originalTotalSet:money('100.00'),discountAllocations:[],taxLines:[{priceSet:money('5.00')}]};
  const query=async(q,v)=>{
+  const index=shopifyOrderIndexFixture(q,v,shop,exists?[actual]:[]);
+  if(index)return index;
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:['write_customers','write_orders','read_all_orders'].map(handle=>({handle}))}};
   if((q.startsWith('query ReadAppField')&&v.key==='history_pending_v1'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:stored?{value:JSON.stringify(stored),compareDigest:String(revision)}:null}};
   if((q.startsWith('mutation WriteAppField')&&v.fields[0].key==='history_pending_v1')){assert.equal(v.fields[0].compareDigest,stored?String(revision):null);stored=JSON.parse(v.fields[0].value);return {metafieldsSet:{metafields:[{compareDigest:String(++revision)}],userErrors:[]}}}
@@ -455,6 +458,8 @@ test('the order audit requires exact provenance, variant links and customer iden
    return new Response(JSON.stringify(rows),{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':'1'}});
   };
   const query=async(q,v)=>{
+   const index=shopifyOrderIndexFixture(q,v,shop,[{...actual,sourceIdentifier:sourceTag}]);
+   if(index)return index;
    if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'read_orders'},{handle:'read_all_orders'}]}};
    if(q.startsWith('query Destination'))return {shop};
    if(q.startsWith('query ProductHandles'))return {products:connectionPage([catalogProduct])};
@@ -624,13 +629,17 @@ test('development order writes retain rate-limit spacing across batches',async t
    return {...permissions,shop:{...shop,plan:{partnerDevelopment:true,displayName:'Development'}}};
   }
   if(q.startsWith('query OrderDuplicateIdentity'))return {orders:{nodes:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('mutation HistoryOrderCreate')&&d.writes){
+   Object.assign(d.actual,{id:'gid://shopify/Order/2',tags:v.order.tags,sourceIdentifier:v.order.sourceIdentifier,customAttributes:v.order.customAttributes});
+  }
   return d.query(q,v);
  };
  const first=await executeAdditional(plan(),{query,confirmed:true});
  assert.equal(first[0].status,'created');
  assert.equal(d.stored.orderAt,Date.now());
- d.actual.id='gid://shopify/Order/2';
  const next=plan();next.records[0].token='d'.repeat(64);
+ next.records[0].sourceId=6;
+ next.records[0].payload=normalizeOrder({...sourceOrder,id:6},'scwoo-'+'b'.repeat(48),'BDT');
  const second=executeAdditional(next,{query,confirmed:true});
  await new Promise(resolve=>setImmediate(resolve));
  t.mock.timers.tick(12_499);

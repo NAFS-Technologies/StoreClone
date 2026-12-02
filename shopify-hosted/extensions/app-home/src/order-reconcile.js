@@ -4,17 +4,17 @@ import {cents,normalizedPhone} from './history-normalize.js';
 const EXACT = `query OrderDuplicateIdentity($q:String!){orders(first:2,query:$q){nodes{id tags sourceIdentifier} pageInfo{hasNextPage}}}`;
 const LEGACY = `query OrderDuplicateLegacy($q:String!){orders(first:100,sortKey:PROCESSED_AT,query:$q){nodes{id name sourceIdentifier processedAt totalPriceSet{shopMoney{amount currencyCode}} email phone customer{id}} pageInfo{hasNextPage}}}`;
 const DAY=24*60*60*1000;
-const ownTag=/^scwoo-[a-f0-9]{48}$/;
+export const orderSourceTagPattern=/^scwoo-[a-f0-9]{48}$/;
 const orderId=/^gid:\/\/shopify\/Order\/\d+$/;
 const customerGid=/^gid:\/\/shopify\/Customer\/\d+$/;
 const quote=value=>'"'+value.replace(/[\\":()]/g,'\\$&')+'"';
 const emailKey=value=>typeof value==='string'?value.trim().toLowerCase():'';
-const numberKey=value=>typeof value==='string'?value.trim().replace(/^#/,'').toLowerCase():'';
+export const orderNumberKey=value=>typeof value==='string'?value.trim().replace(/^#/,'').toLowerCase():'';
 const review=()=>({status:'review'});
 
 export function orderSourceMatch({tags,sourceIdentifier},tag){
   if(!Array.isArray(tags)||!tags.includes(tag)&&sourceIdentifier!==tag)return null;
-  return ![...tags,sourceIdentifier].some(value=>typeof value==='string'&&ownTag.test(value)&&value!==tag);
+  return ![...tags,sourceIdentifier].some(value=>typeof value==='string'&&orderSourceTagPattern.test(value)&&value!==tag);
 }
 
 async function orderSearch(query,document,q){
@@ -25,13 +25,16 @@ async function orderSearch(query,document,q){
 }
 
 // Exact StoreClone provenance can be reconciled by ID. Legacy hints only hold a write.
-export async function reconcileHistoricalOrder(query,{tag,orderNumber,sourceId,processedAt,expectedTotal,currency,email,phone,customerId}={}){
+export async function reconcileHistoricalOrder(query,{tag,orderNumber,sourceId,processedAt,expectedTotal,currency,email,phone,customerId}={},lookupOrderMarker){
   try{
-    if(typeof tag!=='string'||!ownTag.test(tag))throw Error();
+    if(typeof tag!=='string'||!orderSourceTagPattern.test(tag))throw Error();
     const exact=await orderSearch(query,EXACT,'tag:'+quote(tag)+' OR source_identifier:'+quote(tag));
     const proofs=exact.nodes.map(row=>orderSourceMatch(row,tag));
     if(proofs.includes(null))throw Error();
     if(exact.pageInfo.hasNextPage||exact.nodes.length>1)return review();
+    const evidence=await lookupOrderMarker?.(tag,String(orderNumber??sourceId??''),sourceId);
+    const owner=evidence?.owner;
+    if(owner!==undefined&&(owner===null||exact.nodes[0]?.id!==owner))return review();
     if(exact.nodes.length){
       return proofs[0]?{status:'matched',id:exact.nodes[0].id}:review();
     }
@@ -48,14 +51,14 @@ export async function reconcileHistoricalOrder(query,{tag,orderNumber,sourceId,p
     const expectedEmail=emailKey(email),expectedPhone=normalizedPhone(phone),expectedCustomer=customerGid.test(customerId||'')?customerId:null;
     let possible=false;
     for(const row of legacy.nodes){
-      if(numberKey(row.name)===numberKey(number)||sourceNumbers.some(value=>numberKey(row.sourceIdentifier)===numberKey(value))){possible=true;continue;}
+      if(orderNumberKey(row.name)===orderNumberKey(number)||sourceNumbers.some(value=>orderNumberKey(row.sourceIdentifier)===orderNumberKey(value))){possible=true;continue;}
       const actualTime=Date.parse(row.processedAt),money=row.totalPriceSet?.shopMoney;
       if(!Number.isFinite(actualTime)||actualTime<start||actualTime>=end||!/^[A-Z]{3}$/.test(money?.currencyCode||''))throw Error();
       if(money.currencyCode!==currency||cents(money.amount)!==expectedTotal)continue;
       const actualEmail=emailKey(row.email),actualPhone=normalizedPhone(row.phone),actualCustomer=row.customer?.id;
       if(expectedEmail&&expectedEmail===actualEmail||expectedPhone&&expectedPhone===actualPhone||expectedCustomer&&expectedCustomer===actualCustomer||actualTime===timestamp||(!expectedEmail&&!expectedPhone&&!expectedCustomer)||(!actualEmail&&!actualPhone&&!actualCustomer))possible=true;
     }
-    return possible?review():{status:'new'};
+    return possible||evidence?.numberCandidate?review():{status:'new'};
   }catch{
     throw Error(translate('zx'));
   }

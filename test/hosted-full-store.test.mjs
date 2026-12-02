@@ -6,6 +6,7 @@ import {auditProduct,auditCollection} from '../shopify-hosted/extensions/app-hom
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 import {customerSourceTag,openRunLedger,previewFingerprint,readRunLedger} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
 import {shopifyCustomerFixture} from './helpers/shopify-customer-fixture.mjs';
+import {shopifyOrderIndexFixture} from './helpers/shopify-order-index-fixture.mjs';
 const conn=connection('https://source.example.com','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
 const shop={name:'Target',myshopifyDomain:'target.myshopify.com',currencyCode:'BDT'};
 const c={id:1,email:'person@example.com',first_name:'Test',last_name:'Customer',billing:{address_1:'Example',country:'BD',city:'Dhaka'},shipping:{}};
@@ -43,6 +44,8 @@ const windowItem=(id,stamp='2026-09-28T01:00:00')=>({id,date_modified_gmt:stamp}
 function target(){
  let journal=null,digest=null,writes=0,run=null,runDigest=null,customer;
  const query=async(q,v)=>{
+  const index=shopifyOrderIndexFixture(q,v,shop);
+  if(index)return index;
   if(q.startsWith('query Destination')||q.startsWith('query FullStoreIdentity'))return {shop};
   if(q.startsWith('query ProductHandles'))return {products:{nodes:[],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('query CollectionHandles'))return {collections:{nodes:[],pageInfo:{hasNextPage:false}}};
@@ -377,6 +380,8 @@ test('historical order writes recheck Woo variant dependencies before writing an
    ]),{headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
   };
   const query=(q,v)=>{
+   const index=shopifyOrderIndexFixture(q,v,shop,[...created.values()].map(({order})=>order));
+   if(index)return index;
    if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:['write_customers','write_orders','read_all_orders'].map(handle=>({handle}))}};
    if(q.startsWith('query ProductHandles'))return {products:page([product])};
    if(q.startsWith('query HistoryVariants'))return {product};
@@ -559,6 +564,49 @@ test('final cutover audits older orders even when a change window is set and the
  assert.equal(finished.modules[0].review,101);
  assert.equal((await readRunLedger(query)).value.watermarks.orders_audit,undefined);
  assert.equal(m.writes,0);
+});
+test('Full Store order audit holds changed source or Shopify evidence before completing an export page',async t=>{
+ for(const mode of ['Shopify during export','WooCommerce during export','Shopify between resumed pages'])await t.test(mode,async()=>{
+  const m=target(),resume=mode==='Shopify between resumed pages';
+  const rows=Array.from({length:resume?101:1},(_,i)=>({
+   ...windowItem(i+1),number:String(i+1),status:'pending',currency:'BDT',customer_id:0,date_created_gmt:'2026-09-28T01:00:00',
+   total:'1.00',total_tax:'0.00',shipping_total:'0.00',discount_total:'0.00',
+   line_items:[{name:'Synthetic item',quantity:1,total:'1.00',subtotal:'1.00',total_tax:'0.00'}],
+  }));
+  const money={shopMoney:{amount:'2.00',currencyCode:'BDT'}};
+  const native={id:'gid://shopify/Order/1',updatedAt:modifiedAfter,processedAt:modifiedAfter,totalPriceSet:money,currentTotalPriceSet:money};
+  const query=(q,v)=>{
+   const index=shopifyOrderIndexFixture(q,v,shop,[native]);
+   if(index)return index;
+   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:['read_orders','read_all_orders'].map(handle=>({handle}))}};
+   if(q.startsWith('query OrderDuplicateIdentity')||q.startsWith('query OrderDuplicateLegacy'))return {orders:{nodes:[],pageInfo:{hasNextPage:false}}};
+   return m.query(q,v);
+  };
+  const fetcher=datedSource('orders',rows),input={selected:['orders_audit']};
+  const preview=()=>previewFullStore(conn,input,{query,fetcher,authorized:true});
+  let pause=false;
+  const exports=[];
+  const options={query,fetcher,confirmed:true,onExport:async part=>{
+   exports.push(part.page);
+   if(mode==='Shopify during export')native.updatedAt=modifiedBefore;
+   if(mode==='WooCommerce during export')rows[0].total='9.00';
+   return true;
+  }};
+  let result=await executeFullStore(await preview(),conn,{...options,stop:()=>pause,checkpoint:r=>{if(resume&&r.modules[0].nextPage===2)pause=true}});
+  if(resume){
+   assert.equal(result.state,'paused');
+   const saved=(await readRunLedger(query)).value.report.modules[0];
+   assert.match(saved.orderAuditFingerprint,/^[0-9a-f]{64}$/);
+   native.updatedAt=modifiedBefore;
+   result=await executeFullStore(await preview(),conn,{...options,resume:true});
+  }
+  assert.equal(result.state,'interrupted');
+  assert.deepEqual(exports,[1]);
+  assert.equal(result.modules[0].processed,resume?100:0);
+  assert.equal(result.modules[0].nextPage,resume?2:1);
+  assert.equal((await readRunLedger(query)).value.watermarks.orders_audit,undefined);
+  assert.equal(m.writes,0);
+ });
 });
 test('catalog verification distinguishes identity-only from actual price and media verification',async()=>{
  const id='gid://shopify/Product/1',row={input:{title:'Item',status:'DRAFT',tags:['a'],variants:[{price:'10.00',optionValues:[{optionName:'Title',name:'Default Title'}],inventoryItem:{sku:'S1',tracked:false}}],files:[{originalSource:'https://source.example.com/image.jpg'}]}};

@@ -1,5 +1,5 @@
+import {batches,sourceIdentity} from './values.js';
 import {translate} from './i18n.js';
-import {sourceIdentity} from './values.js';
 import {reviewManifest} from './review-delta.js';
 import {openRunLedger,readRunLedger,fingerprint,selectedProductFields,orderedModules,defaultFields,deltaEntities,pageCounters} from './run-ledger.js';
 import {cutoverWindow,fullOrderAudit} from './fidelity.js';
@@ -9,13 +9,13 @@ import {developmentRepairs} from './order-lifecycle.js';
 import {prepareWooImport,wooRead} from './woo.js';
 import {adminQuery,readDestination,readOrderCatalog,importCatalog,wooDuplicateMatch} from './admin.js';
 import {readState,beginSession,unfinished,releaseFullRunBatch} from './state.js';
-import {scanAdditional,executeAdditional,additionalCsv,exportOnly,modules,sourcePage,sourcePageFingerprint,sourceWindow,pageCheck,verifyAccess,readHistoryLock,resolveBlog} from './additional.js';
+import {scanAdditional,executeAdditional,additionalCsv,exportOnly,modules,sourcePage,sourcePageFingerprint,sourceWindow,pageCheck,verifyAccess,verifyAdditionalSource,readHistoryLock,resolveBlog} from './additional.js';
+import {createShopifyOrderMarkerGuard} from './shopify-order-markers.js';
 
 export const storeModules={products:translate('z3t'),collections:translate('tp'),...modules};
 export {orderedModules,defaultFields};
 export const initialModules=orderedModules.filter(entity=>entity!=='product_updates'&&entity!=='customer_merge');
 const special=new Set(['category_menu','configuration']);
-const chunks=(rows,n)=>Array.from({length:Math.ceil(rows.length/n)},(_,i)=>rows.slice(i*n,(i+1)*n));
 const sourceKey=(origin,row)=>sourceIdentity(origin,row.sourceId??row.handle);
 const windowed=(entity,c)=>deltaEntities.includes(entity)&&!fullOrderAudit(entity,c);
 export function additionalOptions(entity,c,auditExisting=false){
@@ -25,7 +25,7 @@ export function additionalOptions(entity,c,auditExisting=false){
   if(modifiedAfter||modifiedBefore)Object.assign(options,{modifiedAfter,modifiedBefore});
  }
  if(entity==='product_updates')Object.assign(options,{location:c.stock,updateFields:{...c.updateFields,addVariants:c.addVariants,fillImages:c.fillImages}});
- if(entity==='collection_merge')options.categorySlug=c.categorySlug;
+ if((typeof STORECLONE_APP_HOME==='undefined'||!STORECLONE_APP_HOME)&&entity==='collection_merge')options.categorySlug=c.categorySlug;
  if(entity==='reviews')Object.assign(options,{reviewerIdentity:c.reviewerIdentity,reviewBaseline:c.reviewBaseline});
  if(entity==='coupons'&&c.updateCoupons)options.updateCoupons=true;
  if(entity==='customers'&&c.preserveCustomerDistricts)options.preserveCustomerDistricts=true;
@@ -180,7 +180,7 @@ async function runCatalogRows(plan,entity,config,summary,query,stop,progress,sav
   if(!row.input||!products&&row.handles.some(h=>!deps.has(h))){review(row,translate('z4h'));continue}
   eligible.push(row);
  }
- for(const batch of chunks(eligible,100)){
+ for(const batch of batches(eligible,100)){
   if(stop())return false;
   const sub={...plan,products:products?batch:[],collections:products?[]:batch,dependencies:products?[]:[...deps.values()]};
   const session=await beginSession(query,sub,{platform:'woocommerce',source:plan.origin,percentage:100,fx:config.fx,stock:config.stock,demo:config.demo,fields:config.fields,collectionOnly:!products},{fullRunId:runId});
@@ -205,13 +205,18 @@ async function previousPage(conn,entity,page,summary,fetcher,config,windowProof)
  if(!summary.previousPageFingerprint||!Array.isArray(r.body)||await sourcePageFingerprint(entity,r.body)!==summary.previousPageFingerprint)throw Error(translate('z4k'));
  return r.body.at(-1)?.id;
 }
-async function runDurablePages(first,conn,summary,config,{query,fetcher,stop,progress,onExport,save,runId,windowProof}){
+async function runDurablePages(first,conn,summary,config,{query,fetcher,stop,progress,onExport,save,runId,windowProof,orderGuard}){
  let plan=first;
  const start=first.page;
  for(let page=start;page<=Math.max(1,first.pages);page++){
   if(stop())return false;
-  if(page!==start)plan=await scanAdditional(conn,{entity:first.entity,page,blogHandle:config.blogHandle,authorized:true,expectedTotal:first.total,previousLastId:await previousPage(conn,first.entity,page,summary,fetcher,config,windowProof),mappedProducts:first.mapping,windowProof,options:first.options},query,fetcher);
+  if(page!==start)plan=await scanAdditional(conn,{entity:first.entity,page,blogHandle:config.blogHandle,authorized:true,expectedTotal:first.total,previousLastId:await previousPage(conn,first.entity,page,summary,fetcher,config,windowProof),mappedProducts:first.mapping,windowProof,orderGuard,options:first.options},query,fetcher);
   if(plan.shop.myshopifyDomain!==first.shop.myshopifyDomain||plan.shop.currencyCode!==first.shop.currencyCode)throw Error(translate('z6h'));
+  if(first.entity==='orders_audit'){
+   const observed=await orderGuard.fingerprint();
+   if(summary.orderAuditFingerprint&&observed!==summary.orderAuditFingerprint)throw Error(translate('z4k'));
+   if(observed)summary.orderAuditFingerprint=observed;
+  }
   const dependencyFingerprint=plan.sourceChecks&&await fingerprint(plan.sourceChecks);
   if(summary.pageFingerprint&&(summary.pageFingerprint!==plan.sourceFingerprint||summary.pageDependencyFingerprint!==dependencyFingerprint))throw Error(translate('z4k'));
   summary.pageFingerprint=plan.sourceFingerprint;
@@ -222,12 +227,20 @@ async function runDurablePages(first,conn,summary,config,{query,fetcher,stop,pro
   if(exportOnly(first.entity)){
    // Revisit the current export page if an acknowledgment was interrupted.
    // No export is retained in app storage.
+   const orderAudit=first.entity==='orders_audit';
+   const finalAuditPage=orderAudit&&(page>=first.pages||config.demo);
+   if(finalAuditPage)await orderGuard.verify();
    const records=plan.records,valid=records.filter(r=>r.payload&&!r.issue&&!r.skip);
-   const parts=chunks(valid,100);for(let i=0;i<parts.length;i++){if(stop())return false;const csv=additionalCsv({...plan,records:parts[i]},true);if(!await onExport({entity:first.entity,page,pages:first.pages,part:i+1,parts:parts.length,records:parts[i].length,csv,...(first.entity==='reviews'?{manifest:reviewManifest(parts[i])}:{})}))return false;}
+   const parts=[...batches(valid,100)];for(let i=0;i<parts.length;i++){if(stop())return false;const csv=additionalCsv({...plan,records:parts[i]},true);if(!await onExport({entity:first.entity,page,pages:first.pages,part:i+1,parts:parts.length,records:parts[i].length,csv,...(first.entity==='reviews'?{manifest:reviewManifest(parts[i])}:{})}))return false;}
+   if(orderAudit){
+    if(stop())return false;
+    await verifyAdditionalSource(plan,conn,fetcher,windowProof,stop);
+    if(finalAuditPage)await orderGuard.verify();
+   }
    for(const r of records){if(r.issue)summaryRecord(summary,{page,position:r.position,reason:r.issue===translate('y34')?r.issue:translate('tr')},'review');else if(r.skip)summaryRecord(summary,{page,position:r.position},'skipped');else {summary.processed++;summary.exported++;if(first.entity==='orders_audit'){if(r.payload.match==='matched')summary.verified++;else {summary.review++;addException(summary,{page,position:r.position,reason:translate('q2h')})}}}}
   }else{
    const resumeKey=await fingerprint([runId,summary.entity,page]);
-   const results=await executeAdditional(plan,{query,fetcher,sourceConnection:conn,windowProof,confirmed:true,stop,resumeKey,progress:r=>progress({...summary,current:{page,pageProcessed:r.length,pageTotal:plan.records.length}})});
+   const results=await executeAdditional(plan,{query,fetcher,sourceConnection:conn,windowProof,orderGuard,confirmed:true,stop,resumeKey,progress:r=>progress({...summary,current:{page,pageProcessed:r.length,pageTotal:plan.records.length}})});
    const lock=await readHistoryLock(query);
    if(lock.pending||results.length!==plan.records.length)return false;
    for(const r of results)summaryRecord(summary,{page,position:r.position,reason:r.reason||translate('ts')},r.status);
@@ -256,6 +269,9 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
  let report={origin:preview.origin,destination:preview.target.domain,startedAt:new Date().toISOString(),demo:config.demo,state:'running',modules:preview.counts.map(r=>newModule(r.entity,r.total))};
  const ledger=await openRunLedger(query,preview,report,{resume});report=ledger.report;
  const productAudit=!config.demo&&config.selected.includes('product_updates')&&report.modules.find(m=>m.entity==='products');
+ const audit=report.modules.find(m=>m.entity==='orders_audit');
+ const orderGuardFor=entity=>createShopifyOrderMarkerGuard({query,shop,stop,verifyAtStart:entity==='orders'});
+ let checkedOrderAudit=false;
  const publish=async(finish=false)=>{const snapshot=structuredClone(report);await ledger.checkpoint(snapshot,{finish});progress(snapshot);await checkpoint(snapshot);};
  try{
   if(unfinished(active))await releaseFullRunBatch(query,ledger.id);
@@ -296,11 +312,13 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
     if(page>1&&special.has(summary.entity)){summary.state=summary.review?'review':'complete';await publish();continue;}
     if(summary.total!=null&&!special.has(summary.entity)&&page>Math.max(1,Math.ceil(summary.total/100))){summary.state=summary.review?'review':'complete';await publish();continue;}
     const windowProof=await readWindow(summary.entity);
-    const first=await scanAdditional(conn,{entity:summary.entity,page,blogHandle:config.blogHandle,authorized:true,demo:config.demo,options,windowProof,previousLastId:await previousPage(conn,summary.entity,page,summary,fetcher,config,windowProof),...(!special.has(summary.entity)&&summary.total!=null?{expectedTotal:summary.total}:{})},query,fetcher);
+    const orderGuard=deltaEntities.includes(summary.entity)?orderGuardFor(summary.entity):undefined;
+    const first=await scanAdditional(conn,{entity:summary.entity,page,blogHandle:config.blogHandle,authorized:true,demo:config.demo,options,windowProof,orderGuard,previousLastId:await previousPage(conn,summary.entity,page,summary,fetcher,config,windowProof),...(!special.has(summary.entity)&&summary.total!=null?{expectedTotal:summary.total}:{})},query,fetcher);
     if(first.shop.myshopifyDomain!==preview.target.domain||first.shop.currencyCode!==preview.target.currency)throw Error(translate('z6h'));
     const firstSourceFingerprint=preview.counts.find(row=>row.entity===summary.entity)?.firstSourceFingerprint;
     if(page===1&&firstSourceFingerprint&&first.sourceFingerprint!==firstSourceFingerprint)throw Error(translate('z4k'));
-    const ok=await runDurablePages(first,conn,summary,config,{query,fetcher,stop,progress:moduleProgress,onExport,save:()=>publish(),runId:ledger.id,windowProof});
+    const ok=await runDurablePages(first,conn,summary,config,{query,fetcher,stop,progress:moduleProgress,onExport,save:()=>publish(),runId:ledger.id,windowProof,orderGuard});
+    if(summary===audit&&ok)checkedOrderAudit=true;
     summary.state=ok?(summary.review?'review':'complete'):'interrupted';
     if(!ok){report.state=stop()?'paused':'interrupted';await publish();break;}
    }
@@ -316,6 +334,7 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
   if(report.state==='running'){
    const finalWindow=sourceWindows(conn,config,fetcher,stop);
    for(const row of windows)if((await finalWindow(row.entity)).fingerprint!==row.windowFingerprint)throw Error(translate('z4k'));
+   if(audit?.orderAuditFingerprint&&(!checkedOrderAudit||productAudit))await orderGuardFor('orders_audit').verify(audit.orderAuditFingerprint);
    report.state=report.modules.some(x=>x.review||x.auditMissing||x.state==='review')?'review':'complete';
   }
  }catch{report.state='interrupted';const active=report.modules.find(x=>x.state==='running');if(active){active.state='interrupted';addException(active,{reason:translate('z4p')})}}

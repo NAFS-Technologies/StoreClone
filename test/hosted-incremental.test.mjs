@@ -8,7 +8,7 @@ import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 const start='2026-01-01T00:00:00.000Z',end='2026-01-02T00:00:00.000Z',later='2026-01-03T00:00:00.000Z',origin='https://source.example.com';
 const module={entity:'orders',state:'complete',processed:10,total:10,review:0,auditMissing:0};
 const report={origin,startedAt:start,state:'complete',modules:[module]};
-const orderMark=at=>({at,scope:'3',reconciliation:'4'});
+const orderMark=at=>({at,scope:'3',reconciliation:'5'});
 test('incremental checkpoints advance only fully reconciled contiguous source windows',()=>{
  assert.deepEqual(advanceWatermarks({},report),{orders:orderMark(start)});
  assert.deepEqual(advanceWatermarks({},report,{modified_after:start,modified_before:end}),{});
@@ -47,6 +47,10 @@ test('readable legacy marks require a fresh baseline before advancing a Woo chan
  const refreshed=advanceWatermarks(legacy,auditReport,{});
  assert.deepEqual((await read(refreshed)).value.watermarks,refreshed);
  assert.equal(savedChangeWindow({report,watermarks:refreshed},origin,['orders','orders_audit'],now).modifiedBefore,later);
+ const olderProof={orders:{...orderMark(start),reconciliation:'4'},orders_audit:{...orderMark(start),reconciliation:'4'}};
+ const oldProofLedger=(await read(olderProof)).value;
+ assert.deepEqual(oldProofLedger.watermarks,olderProof);
+ assert.equal(savedChangeWindow(oldProofLedger,origin,['orders','orders_audit'],now),null);
  assert.deepEqual(advanceWatermarks(legacy,productReport,{modified_after:start,modified_before:end}),legacy);
  const scoped={...refreshed,product_updates:{at:start,scope:'3:111111100:'}};
  assert.deepEqual((await read(scoped)).value.watermarks,scoped);

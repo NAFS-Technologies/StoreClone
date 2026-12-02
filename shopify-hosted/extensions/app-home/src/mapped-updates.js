@@ -1,3 +1,4 @@
+import {batches,list,text,sameJson as same} from './values.js';
 import {translate} from './i18n.js';
 import {publicHttps,descriptionHtml,normalizedCatalogTitle} from './catalog.js';
 import {sourceSeo,metadata} from './fidelity.js';
@@ -5,7 +6,6 @@ import {wooInventoryPolicy,wooPages,wooProductKey} from './woo.js';
 import {linkSourceIdentity} from './admin.js';
 import {customerSourceTags,customerSourceConflict,unsupportedCustomerAddress} from './history-normalize.js';
 import {addressKey,customerAddressIndex,customerDistrictsMatch} from './customer-districts.js';
-import {list,text,sameJson as same} from './values.js';
 export {addressKey};
 const money=x=>typeof x==='string'&&/^\d+(\.\d{1,4})?$/.test(x)&&Number.isFinite(Number(x))&&Number(x)<=999999999?Number(x).toFixed(2):null;
 const sameMoney=(a,b)=>a==null||b==null?a===b:Number(a)===Number(b);
@@ -41,8 +41,8 @@ function verifyIdentity(p,origin,sourceId){
 }
 async function inventoryQuantities(query,rows){
  const quantities=[];
- for(let i=0;i<rows.length;i+=50){
-  const batch=rows.slice(i,i+50),ids=batch.map(row=>row.inventoryItemId);
+ for(const batch of batches(rows,50)){
+  const ids=batch.map(row=>row.inventoryItemId);
   const {nodes}=await query(LEVEL,{ids,location:batch[0].locationId});
   for(const [index,id] of ids.entries()){
    const item=nodes?.[index],q=item?.inventoryLevel?.quantities?.find(x=>x.name==='available')?.quantity;
@@ -165,8 +165,8 @@ export async function verifyUniqueVariantSkus(variants,query,preview=false){
  const skus=new Map(variants.map(v=>[v.sku.toLowerCase(),v]));
  if(!skus.size||skus.size!==variants.length)throw productLinkError('shopify_sku_ownership_unverified');
  const keys=[...skus.keys()];
- for(let i=0;i<keys.length;i+=25){
-  const batch=keys.slice(i,i+25),seen=new Set();
+ for(const batch of batches(keys,25)){
+  const seen=new Set();
   const q=batch.map(sku=>'sku:'+JSON.stringify(skus.get(sku).sku)).join(' OR ');
   const {productVariants}=await query(showOwners?LINK_SKU_OWNERS:LINK_SKUS,{q});
   if(productVariants?.pageInfo?.hasNextPage!==false||!Array.isArray(productVariants.nodes))throw productLinkError('shopify_sku_ownership_unverified');
@@ -195,8 +195,7 @@ export async function verifyVariantIdentifierOwners(rows,query){
   owners.set(identifier,{field,value,id:row.id});
  }
  const claims=[...owners.values()];
- for(let i=0;i<claims.length;i+=25){
-  const batch=claims.slice(i,i+25);
+ for(const batch of batches(claims,25)){
   const q=batch.map(({field,value})=>field+':'+JSON.stringify(value)).join(' OR ');
   const {productVariants}=await query('query StoreCloneVariantIdentifiers($q:String!){productVariants(first:100,query:$q){nodes{id sku barcode} pageInfo{hasNextPage}}}',{q});
   if(productVariants?.pageInfo?.hasNextPage!==false||!Array.isArray(productVariants.nodes))throw productLinkError('shopify_barcode_ownership_unverified');

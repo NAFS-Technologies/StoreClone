@@ -6,6 +6,7 @@ import {scanAdditional,executeAdditional,executeAdditionalSeries,additionalCsv,c
 import {normalizeCustomer,normalizeOrder,reviewExport,refundExport,exportCsv} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
 import {addressKey} from '../shopify-hosted/extensions/app-home/src/mapped-updates.js';
 import {shopifyCustomerFixture} from './helpers/shopify-customer-fixture.mjs';
+import {shopifyOrderIndexFixture} from './helpers/shopify-order-index-fixture.mjs';
 import {customerSourceTag,fingerprint} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
 
 const conn=connection('https://source.example.com','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
@@ -23,6 +24,8 @@ function mock({failWrite=false,allow=true}={}){
  const bag=amount=>({shopMoney:{amount,currencyCode:'BDT'}});
  const orderRecord=()=>({id:'gid://shopify/Order/1',tags:variables.order.tags,email:variables.order.email,customAttributes:variables.order.customAttributes,updatedAt:'2026-11-29T12:00:00Z',processedAt:variables.order.processedAt,closedAt:variables.order.closedAt,cancelledAt:null,currencyCode:variables.order.currency,presentmentCurrencyCode:variables.order.presentmentCurrency,totalPriceSet:bag('105.00'),totalTaxSet:bag('5.00'),currentTotalPriceSet:bag('105.00'),currentTotalTaxSet:bag('5.00'),totalReceivedSet:bag('105.00'),totalRefundedSet:bag('0.00'),netPaymentSet:bag('105.00'),displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED',transactions:variables.order.transactions,transactionsCount:{count:variables.order.transactions.length,precision:'EXACT'},customer:null,lineItems:{nodes:[{quantity:1,requiresShipping:true,variant:{id:'gid://shopify/ProductVariant/1'}}],pageInfo:{hasNextPage:false}}});
  const query=async(q,v)=>{
+  const index=shopifyOrderIndexFixture(q,v,shop,variables?.order?[orderRecord()]:[]);
+  if(index)return index;
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{id:'gid://shopify/AppInstallation/1',accessScopes:allow?['write_customers','write_orders','read_all_orders','write_discounts'].map(handle=>({handle})):[]}};
   if((q.startsWith('query ReadAppField')&&v.key==='history_pending_v1'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:stored?{value:JSON.stringify(stored),compareDigest:'r'+revision}:null}};
   if((q.startsWith('mutation WriteAppField')&&v.fields[0].key==='history_pending_v1')){

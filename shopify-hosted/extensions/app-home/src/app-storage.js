@@ -14,3 +14,5 @@ export async function writeAppField(query,key,ownerId,compareDigest,value,issue)
  if(result?.userErrors?.length||typeof digest!=='string')throw Error(translate(issue));
  return digest;
 }
+
+export const appSnapshot=(ownerId,digest,value)=>({ownerId,digest,value});

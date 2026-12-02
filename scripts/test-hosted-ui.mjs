@@ -346,7 +346,7 @@ try{
          if(!['published_status:published','published_status:unpublished'].includes(variables.filter))throw Error('Missing collection publication filter');
          data={shop:auditShop,collections:closedPage(variables.filter==='published_status:published'?[{id,updatedAt,productsCount}]:[])};
        }
-       else if(orderAction&&query.startsWith('query StoreCloneOrderIndexCount')){
+       else if((orderAction||isOrderAuditFixture())&&query.startsWith('query StoreCloneOrderIndexCount')){
          data={shop:auditShop,ordersCount:exactOne,currentAppInstallation:{id:'gid://shopify/AppInstallation/1',accessScopes:historicalScopes}};
        }
        else if(orderAction&&query.startsWith('query StoreCloneOrderReferenceShop')){
@@ -363,9 +363,14 @@ try{
          if(JSON.stringify(variables.ids)!==JSON.stringify([referenceOrder.id]))throw Error('Unexpected Shopify order line lookup');
          data={shop:auditShop,nodes:[{__typename:'Order',...referenceOrder,lineItems:{nodes:referenceLines,pageInfo:{hasNextPage:false,endCursor:null}}}]};
        }
-       else if(orderAction&&query.startsWith('query StoreCloneOrderIndexPage')){
+       else if((orderAction||isOrderAuditFixture())&&query.startsWith('query StoreCloneOrderIndexPage')){
          if(variables.first!==110||variables.filter!==null)throw Error('Unexpected Shopify historical order page');
          data={shop:auditShop,orders:{nodes:[indexedOrder],pageInfo:{hasNextPage:false}}};
+       }
+       else if(isOrderAuditFixture()&&query.startsWith('query StoreCloneOrderMarkerPage')){
+         if(variables.first!==110||variables.filter!==null)throw Error('Unexpected Shopify marker page');
+         const {id,updatedAt,name,sourceIdentifier,tags}=indexedOrder;
+         data={shop:auditShop,orders:closedPage([{id,updatedAt,name,sourceIdentifier,tags}])};
        }
        else if(recoveryAction&&query.startsWith('query StoreCloneContactRecoveryPermissions')){
          data={shop,currentAppInstallation:{accessScopes:[...historicalScopes,{handle:'write_orders'}]}};

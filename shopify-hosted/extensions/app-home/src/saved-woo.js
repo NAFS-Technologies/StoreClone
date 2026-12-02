@@ -1,5 +1,5 @@
 import {translate} from './i18n.js';
-import {readAppField,writeAppField} from './app-storage.js';
+import {appSnapshot,readAppField,writeAppField} from './app-storage.js';
 import {connection} from './woo.js';
 import {utf8 as encode} from './values.js';
 
@@ -95,7 +95,7 @@ export async function forgetWooBrowser(browser) {
 export async function readWooConnection(query) {
   const app=await readAppField(query,'woo_connection_v1','zA6');
   const met = app.metafield;
-  return {ownerId:app.id, digest:met?.compareDigest??null, value:met?JSON.parse(met.value)?.encrypted??null:null};
+  return appSnapshot(app.id,met?.compareDigest??null,met?JSON.parse(met.value)?.encrypted??null:null);
 }
 
 export async function writeWooConnection(query, snapshot, encrypted) {

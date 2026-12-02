@@ -1,6 +1,6 @@
+import {countOutcomes,prependRecord,fingerprint,utf8} from './values.js';
 import {translate} from './i18n.js';
-import {fingerprint,utf8} from './values.js';
-import {readAppField,writeAppField} from './app-storage.js';
+import {appSnapshot,readAppField,writeAppField} from './app-storage.js';
 import {catalogFields} from './catalog.js';
 // App-installation-owned data. Never persist REST credentials, customer records,
 // source bodies, descriptions, price payloads or authorization/consent flags.
@@ -32,14 +32,14 @@ export async function readState(query){
  const app=await readAppField(query,KEY,'z8c','z8d');
  const meta=app.metafield;
  let value=empty();if(meta){try{value=JSON.parse(meta.value)}catch{throw Error(translate('z8e'))}}
- return {ownerId:app.id,digest:meta?.compareDigest??null,value:checkedState(value)};
+ return appSnapshot(app.id,meta?.compareDigest??null,checkedState(value));
 }
 export async function writeState(query,snapshot,value){
  checkedState(value);
  const encoded=JSON.stringify(value);
  if(secretPattern.test(encoded))throw Error(translate('z8f'));
  const digest=await writeAppField(query,KEY,snapshot.ownerId,snapshot.digest,encoded,'z16');
- return {ownerId:snapshot.ownerId,digest,value};
+ return appSnapshot(snapshot.ownerId,digest,value);
 }
 export async function savePreset(query,name,settings){
  const label=clip(name,60);if(!label||secretPattern.test(label))throw Error(translate('z8h'));
@@ -101,15 +101,14 @@ function resultRow(r){
  return out;
 }
 function report(a){
- const outcomes={created:0,verified:0,skipped:0,review:0,retryable:0,archived:0};
- for(const r of a.rows)if(Object.hasOwn(outcomes,r.state))outcomes[r.state]++;
+ const outcomes=countOutcomes(a.rows,'state');
  return {id:a.id,platform:a.settings.platform,source:a.origin,destination:a.destination,currency:a.currency,counts:{products:a.rows.filter(r=>r.kind==='product').length,collections:a.rows.filter(r=>r.kind==='collection').length},outcomes,processed:Object.values(outcomes).reduce((a,b)=>a+b,0),total:a.rows.length,completed:!unfinished(a),updated:a.updated,demo:a.settings.demo};
 }
 function changed(s,active){
  const blocked=new Map((s.blocked||[]).map(r=>[JSON.stringify(r),r]));
  for(const r of active.rows)if(r.state==='review'&&r.noWrite!==true){const item=[active.origin,r.kind,r.sourceId];blocked.set(JSON.stringify(item),item)}
  if(blocked.size>500)throw Error(translate('z8r'));
- return {...s,active,blocked:[...blocked.values()],history:[report(active),...s.history.filter(h=>h.id!==active.id)].slice(0,20)};
+ return {...s,active,blocked:[...blocked.values()],history:prependRecord(s.history,report(active),20)};
 }
 export async function beginSession(query,plan,settings,{resume=false,now=Date.now(),id,fullRunId}={}){
  let snapshot=await readState(query);

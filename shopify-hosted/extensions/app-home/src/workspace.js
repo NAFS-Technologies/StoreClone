@@ -1,4 +1,4 @@
-import {utf8} from './values.js';
+import {countOutcomes,prependRecord,utf8} from './values.js';
 // Local extension storage contains summary-only migration history, never source credentials,
 // customer data, raw orders, or source response bodies.
 export const historyKey=shop=>'storeclone:history:v1:'+shop;
@@ -7,8 +7,7 @@ export function catalogCounts(plan){
 }
 export function summarize(plan,results=[]){
  const counts=catalogCounts(plan);
- const outcomes={created:0,verified:0,skipped:0,review:0,retryable:0,archived:0};
- for(const r of results)if(Object.hasOwn(outcomes,r.status))outcomes[r.status]++;
+ const outcomes=countOutcomes(results,'status');
  return {platform:plan.platform||'shopify',source:plan.origin,destination:plan.target.domain,currency:plan.target.currency,demo:!!plan.demo,counts,outcomes,processed:results.length,total:counts.products+counts.collections,sourceProductCount:plan.sourceProductCount,completed:results.length===counts.products+counts.collections,updated:Date.now()};
 }
 export async function saveHistory(storage,summary){
@@ -37,13 +36,8 @@ export function readRoute(path){
   if(clean==='/'||clean==='/migrations')return {page:'index'};
   if(clean==='/migrations/new')return {page:'new'};
   if(clean==='/migrations/new/options')return {page:'options'};
-  if(clean==='/catalogs')return {page:'catalogs'};
-  if(clean==='/settings')return {page:'settings'};
-  if(clean==='/additional')return {page:'additional'};
-  if(clean==='/full-migration')return {page:'full-migration'};
-  if(clean==='/incremental')return {page:'incremental'};
-  if(clean==='/cutover')return {page:'cutover'};
-  if(clean==='/migration-history')return {page:'migration-history'};
+  const direct=/^\/(catalogs|settings|additional|full-migration|incremental|cutover|migration-history)$/.exec(clean);
+  if(direct)return {page:direct[1]};
   const match=/^\/migrations\/([a-z0-9-]+)(?:\/(products|collections|images|review|activity)(?:\/([^/]+))?)?$/.exec(clean);
   if(!match)return {page:'notfound'};
   let handle;try{handle=match[3]?decodeURIComponent(match[3]):undefined}catch{return {page:'notfound'}}
@@ -55,7 +49,7 @@ export function migrationSummary(plan,id,state,results=[],time=Date.now()){
   return {...summary,id,state,updated:time};
 }
 export function upsertMigration(rows,record){
-  return [record,...rows.filter(r=>r.id!==record.id)].slice(0,30);
+  return prependRecord(rows,record,30);
 }
 export async function persistMigration(storage,record){
   if(!record.id||!record.destination||!storage?.get||!storage?.set)return false;

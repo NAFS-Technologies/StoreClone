@@ -8,8 +8,9 @@ const shop = {id:'gid://shopify/Shop/1',name:'Destination',myshopifyDomain:'dest
 const location = {id:'gid://shopify/Location/2',name:'Fulfillment',isActive:true};
 const states = ['available','on_hand','committed','incoming','reserved','damaged','safety_stock','quality_control'];
 
-function fixture({drift = false, tracking = false, extraOwner = false, incoming = 0, changes = false, active = true} = {}) {
-  const requests = [], operations = [];
+function fixture({drift = false, tracking = false, extraOwner = false, incoming = 0, changes = false, active = true,
+  wooOwners = 'unique', afterWooProof = ''} = {}) {
+  const requests = [], operations = [], skuReads = [];
   const product = {id:87,type:'simple',status:'publish',slug:'legacy-cream',name:'Cream',sku:'SKU-87',
     price:'80',regular_price:'80',virtual:false,manage_stock:true,stock_quantity:0,stock_status:'outofstock',backorders:'no'};
   function owner(id,tracked,inventoryLevel,requiresShipping = true) {
@@ -33,7 +34,8 @@ function fixture({drift = false, tracking = false, extraOwner = false, incoming 
       assert.match(document,/includeInactive\s*:\s*true/);
       observations++;
       const level = (id,locationId,isActive,stock) => ({id:`gid://shopify/InventoryLevel/${id}?inventory_item_id=3`,isActive,
-        location:{id:locationId,isActive},quantities:states.map(name=>({name,quantity:name==='incoming' ? stock : 0}))});
+        location:{id:locationId,isActive},quantities:states.map(name=>({name,quantity:name==='incoming' ? stock :
+          Number(name==='available' && locationId===location.id && afterWooProof==='quantity' && skuReads.length>0)}))});
       return {shop,nodes:[{...untracked,availableForSale:true,selectedOptions:[{name:'Title',value:'Default Title'}],
         product:{...untracked.product,metafield:{value:JSON.stringify([conn.url,'woo:87'])}},inventoryItem:{...untracked.inventoryItem,
           sku:untracked.sku,trackedEditable:{locked:false},inventoryLevels:{nodes:[
@@ -42,7 +44,8 @@ function fixture({drift = false, tracking = false, extraOwner = false, incoming 
     }
     assert.equal(name,'StoreCloneTargetedStockOwners');
     assert.deepEqual(variables,{location:location.id,q:'sku:"SKU-87"',first:100});
-    return {shop,location,productVariants:{nodes,pageInfo:{hasNextPage:false}}};
+    const owners = afterWooProof==='owner' && skuReads.length ? [...nodes,owner(1,true,null)] : nodes;
+    return {shop,location,productVariants:{nodes:owners,pageInfo:{hasNextPage:false}}};
   };
   let reads = 0;
   const fetcher = async (request, options) => {
@@ -51,12 +54,20 @@ function fixture({drift = false, tracking = false, extraOwner = false, incoming 
     requests.push(path);
     if (path === 'settings/general/woocommerce_currency') return Response.json({value:'BDT'});
     assert.equal(path,'products');
+    if (url.searchParams.has('sku')) {
+      skuReads.push(Object.fromEntries(url.searchParams));
+      if (wooOwners === 'denied') return Response.json({code:'forbidden'},{status:403});
+      const body = [{id:product.id,parent_id:wooOwners === 'wrong_parent' ? 42 : 0,sku:product.sku}];
+      if (wooOwners === 'outside_batch') body.push({id:88,parent_id:0,sku:product.sku});
+      const headers = wooOwners === 'incomplete' ? {} : {'x-wp-total':String(body.length),'x-wp-totalpages':'1'};
+      return Response.json(body,{headers});
+    }
     assert.equal(url.searchParams.get('include'),'87');
     reads++;
     const updated = {...product,related_ids:[reads],stock_quantity:drift && reads>1 ? 2 : 0};
     return Response.json([updated],{headers:{'x-wp-total':'1','x-wp-totalpages':'1'}});
   };
-  return {query,fetcher,requests,operations};
+  return {query,fetcher,requests,operations,skuReads};
 }
 
 test('requires explicit, distinct parent IDs for the stock audit', () => {
@@ -93,7 +104,7 @@ test('previews only the linked zero-stock item and reports inactive inventory, m
     [{extraOwner:true},'source_identity_review',0,1,0],
     [{active:false},'no_active_level_at_selected_location',0,0,1],
   ]) {
-    const {operations,...transport} = fixture({tracking:true,...options});
+    const {operations,skuReads,...transport} = fixture({tracking:true,...options});
     const report = await prepareStockAudit(conn,{...transport,location:location.id,productIds:[87],trackingPreview:true});
     assert.deepEqual(report.trackingCounts,{candidates,identityReview,inventoryReview,unavailable:0});
     assert.equal(report.files[0].name,'storeclone-stock-tracking-preview-1.csv');
@@ -101,6 +112,32 @@ test('previews only the linked zero-stock item and reports inactive inventory, m
     assert.match(report.files[0].csv,/shopify_all_inventory_levels/);
     assert.match(report.files[0].csv,/gid:\/\/shopify\/Location\/4/);
     assert.equal(operations.filter(name=>name==='StoreCloneStockTrackingEvidence').length,2);
+    assert.equal(operations.filter(name=>name==='StoreCloneTargetedStockOwners').length,candidates===1 ? 4 : 2);
+    assert.deepEqual(skuReads,candidates===1 ? [{
+      sku:'SKU-87',status:'any',context:'edit',_fields:'id,parent_id,sku',per_page:'100',page:'1',orderby:'id',order:'asc',
+    }] : []);
+  }
+});
+
+test('requires global WooCommerce SKU ownership even when the selected product is otherwise eligible', async () => {
+  for (const wooOwners of ['outside_batch','wrong_parent','incomplete','denied']) {
+    const {skuReads,...options} = fixture({tracking:true,wooOwners});
+    const report = await prepareStockAudit(conn,{...options,location:location.id,productIds:[87],trackingPreview:true});
+    assert.deepEqual(report.trackingCounts,{candidates:0,identityReview:1,inventoryReview:0,unavailable:0},wooOwners);
+    assert.match(report.files[0].csv,/"source_sku_review"/);
+    assert.equal(skuReads.length,1);
+    assert.equal(skuReads[0].status,'any');
+  }
+});
+
+test('withholds the preview when Shopify ownership or selected stock changes during the WooCommerce SKU check', async () => {
+  for (const [change, reason] of [
+    ['owner', /Shopify SKU ownership or selected inventory changed/],
+    ['quantity', /Shopify stock or source links changed/],
+  ]) {
+    const {skuReads,...options} = fixture({tracking:true,afterWooProof:change});
+    await assert.rejects(prepareStockAudit(conn,{...options,location:location.id,productIds:[87],trackingPreview:true}),reason);
+    assert.equal(skuReads.length,1);
   }
 });
 

@@ -51,8 +51,8 @@ for(const name of ['shopify.app.toml','shopify.app.gear-and-go.toml']){
  assert.equal((app.match(/access\.admin\s*=\s*"merchant_read"/g)||[]).length,5);
 }
 // Use small alphabets for local names and private properties to improve Brotli compression.
-const identifierAlphabet='eairontslcudpmhgbfy';
-const propertyAlphabet='eaiourtnslcdpmhgbfy';
+const identifierAlphabet='eairontslcudpmhgbfyv';
+const propertyAlphabet='eaiourtnslcdpmhgbfyv';
 function bundleIdentifier(index,alphabet=identifierAlphabet){
  let name='';
  do{
@@ -76,7 +76,8 @@ const privateProperties=[
  'changeCount variantIds patches scalar defaultId identityOnly extraMembers multipleAddresses',
  'warnings inlineFiles pageProcessed pageTotal maxBytes districts roles windowFingerprint',
  'identity amounts savedWindowAfter clearBlock hasPrevious authorized collectTitles onFallback sourceBarcode',
- 'issues dependencies scopeKeys'
+ 'issues dependencies scopeKeys orderGuard markerOwner markersComplete lookup verifyAtStart numberCandidate orderVariantIds',
+ 'imageHash lineNetTotals cancellation linkSkuOwners linkReviewReason sourceHandle sourceSkuOwners'
 ].join(' ').split(' ');
 // Each request sends one operation without an operationName. Keep original
 // names in the debug map while using anonymous operations in the bundle.
@@ -129,6 +130,7 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
  const result=await build({
   stdin:{contents:'import init from "./'+entry+'";shopify.extend("'+target+'",(...args)=>init(...args));',resolveDir:fileURLToPath(sourceRoot),sourcefile:handle+'-entry.js'},
   define:{STORECLONE_PRODUCTION:'true',STORECLONE_AUDIT_ONLY:String(Boolean(auditOnly||allowedMutations)),
+   STORECLONE_APP_HOME:String(handle==='app-home'),
    STORECLONE_TARGETED_PRODUCT_LINKS:String(handle==='targeted-product-links'),
    STORECLONE_SINGLE_PAGE:String(handle==='additional-data-action')},
   outfile,bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',jsxImportSource:'preact',target:'es2022',minify:true,metafile:true,sourcemap:'external',logLevel:'warning'
@@ -141,7 +143,7 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
   jsc:{target:'es2022',minify:{compress,mangle:false}}
  });
  const {code,map}=await minify({[filename]:optimized.code},{
-  ecma:2022,toplevel:true,compress,format:{quote_style:2},
+  ecma:2022,toplevel:true,compress:{...compress,reduce_funcs:true},format:{quote_style:2},
   mangle:{
    nth_identifier:{get:bundleIdentifier},
    properties:{nth_identifier:{get:index=>bundleIdentifier(index,propertyAlphabet)},regex:new RegExp('^(?:'+privateProperties.join('|')+')$')}

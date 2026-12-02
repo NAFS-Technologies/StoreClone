@@ -1,4 +1,5 @@
 import {publicHttps} from './catalog.js';
+import {sha256} from './values.js';
 
 const MAX_BYTES = 20_000_000;
 
@@ -50,8 +51,7 @@ async function readImage(url,fetcher,expectedSize) {
   try {
     const blob = url && await imageBlob(url,fetcher,expectedSize);
     if (!blob) return null;
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer()));
-    return {blob,hash:Array.from(digest,value=>value.toString(16).padStart(2,'0')).join('')};
+    return {blob,hash:await sha256(await blob.arrayBuffer())};
   } catch { return null; }
 }
 

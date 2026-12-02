@@ -1,7 +1,7 @@
+import {batches,sleep} from './values.js';
 import {translate} from './i18n.js';
 import {publicHttps} from './catalog.js';
 import {originalImageMatches,readImageProof} from './image-proof.js';
-import {sleep} from './values.js';
 
 const sameVideo=(file,input)=>/^gid:\/\/shopify\/Video\/\d+$/.test(file.id)&&file.filename===input.filename;
 export const imageFilename=url=>new URL(url).pathname.split('/').at(-1);
@@ -16,8 +16,8 @@ export function readyMedia(file,input,filename=input.filename){
 
 export async function mediaFiles(query,names){
  const unique=[...new Set(names)],groups=new Map(),ids=new Set();
- for(let i=0;i<unique.length;i+=50){
-  const batch=unique.slice(i,i+50),first=Math.max(5,batch.length+1);
+ for(const batch of batches(unique,50)){
+  const first=Math.max(5,batch.length+1);
   const {files}=await query('query WooMediaLookup($q:String!,$first:Int!){files(first:$first,query:$q){nodes{id fileStatus alt updatedAt ... on MediaImage{image{url} imageOriginalSource:originalSource{url fileSize}} ... on GenericFile{url} ... on Model3d{filename} ... on Video{filename status originalSource{mimeType} sources{mimeType}}} pageInfo{hasNextPage}}}',{
    q:batch.map(name=>'filename:'+JSON.stringify(name)).join(' OR '),first
   });
