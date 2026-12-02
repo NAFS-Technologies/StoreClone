@@ -13,7 +13,7 @@ const extensions=[
  {handle:'app-home',title:'Hosted App Home',entry:'AppHome.jsx',target:'admin.app.home.render',minimumKeys:101},
  {handle:'customer-audit',title:'Customer audit action',entry:'CustomerAudit.jsx',target:'admin.customer-index.action.render',minimumKeys:0,auditOnly:true},
  {handle:'customer-district-backfill',title:'Customer district backfill action',entry:'CustomerDistrictBackfill.jsx',target:'admin.customer-index.action.render',minimumKeys:0,allowedMutations:['StoreCloneDistrictBackfill']},
- {handle:'targeted-product-links',title:'Targeted product links action',entry:'TargetedProductLinks.jsx',target:'admin.product-index.action.render',minimumKeys:0,allowedMutations:['StoreCloneLinkSource','WriteAppField']},
+ {handle:'targeted-product-links',title:'Targeted product links action',entry:'TargetedProductLinks.jsx',target:'admin.product-index.action.render',minimumKeys:0,allowedMutations:['StoreCloneLinkSource','WriteAppField','StoreCloneEnableDuplicateTracking']},
  {handle:'additional-data-action',title:'Additional data action',entry:'AdditionalDataAction.jsx',target:'admin.product-index.action.render',minimumKeys:0},
  {handle:'catalog-audit',title:'Catalog audit action',entry:'CatalogAudit.jsx',target:'admin.product-index.action.render',minimumKeys:0,auditOnly:true},
  {handle:'order-audit',title:'Order audit action',entry:'OrderAudit.jsx',target:'admin.order-index.action.render',minimumKeys:0,auditOnly:true},

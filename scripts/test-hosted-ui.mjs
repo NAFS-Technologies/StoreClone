@@ -121,6 +121,16 @@ try{
    const legacy={id:'gid://shopify/Product/87',handle:targetedLinkAction?'shopify-legacy-cream':linkSource.slug,title:linkSource.name,descriptionHtml:'',vendor:'',productType:'',updatedAt:'before',metafield:shippingFixture?{value:JSON.stringify(['https://source.example.com','woo:87'])}:null,variants:{nodes:[linkVariant],pageInfo:{hasNextPage:false}}};
    const auditShop={...shop,id:'gid://shopify/Shop/1'},catalogStamp='2026-11-29T08:00:00Z';
    const warehouse='gid://shopify/Location/44',inventoryItem='gid://shopify/InventoryItem/87';
+   const correctionSku='CORRECT-90',correctionInstall='gid://shopify/AppInstallation/90';
+   const correctionProduct={id:90,parent_id:0,type:'simple',status:'publish',name:'Stock correction fixture',slug:'stock-correction-primary',sku:correctionSku,
+    price:'9.00',regular_price:'10.00',virtual:false,manage_stock:true,stock_quantity:0,stock_status:'outofstock',backorders:'no'};
+   const correctionVariants=[90,91].map((id,index)=>({id:'gid://shopify/ProductVariant/'+id,sku:correctionSku,
+    availableForSale:!!index,inventoryQuantity:0,inventoryPolicy:'DENY',selectedOptions:[{name:'Title',value:'Default Title'}],
+    product:{id:'gid://shopify/Product/'+id,handle:index?'stock-correction-duplicate':correctionProduct.slug,status:'ACTIVE',metafield:null},
+    inventoryItem:{id:'gid://shopify/InventoryItem/'+id,sku:correctionSku,tracked:!index,requiresShipping:true,trackedEditable:{locked:false},
+     inventoryLevels:{nodes:[{id:'gid://shopify/InventoryLevel/44?inventory_item_id='+id,isActive:true,location:{id:warehouse,isActive:true},
+      quantities:['available','committed','damaged','incoming','on_hand','quality_control','reserved','safety_stock'].map(name=>({name,quantity:0}))}],
+      pageInfo:{hasNextPage:false,endCursor:null}}}}));
    const exactCount=count=>({count,precision:'EXACT'}),exactOne=exactCount(1);
    const closedPage=nodes=>({nodes,pageInfo:{hasNextPage:false}}),emptyPage=closedPage([]);
    const auditCategory={id:3,name:'Audit category',slug:'audit-category',description:'',image:null,count:1};
@@ -242,6 +252,7 @@ try{
        if(targetedLinkAction&&!/^query\b/.test(query)){
          targetedLinks.mutations.push({name:/^mutation (\w+)/.exec(query)?.[1],fields:variables.fields});
          if(!/^mutation StoreCloneLinkSource\b/.test(query)&&
+            !/^mutation StoreCloneEnableDuplicateTracking\b/.test(query)&&
             !(/^mutation WriteAppField\b/.test(query)&&variables.fields?.[0]?.key==='history_pending_v1'))throw Error('Targeted links admitted an unrelated write');
        }
        if(catalogAction&&/^query StoreClone(?:Catalog|Collection|Redirect|StockAudit|TargetedStock|StockTracking)/.test(query))catalogReads.push({name:/^query (\w+)/.exec(query)[1],variables});
@@ -497,6 +508,28 @@ try{
           product:{id:'gid://shopify/Product/991',handle:'archived-cream',status:'ARCHIVED'}});
          data={productVariants:closedPage(owners)};
        }
+       else if(targetedLinkAction&&query.startsWith('query StoreCloneDuplicateTrackingScope')){
+         data={shop:{id:auditShop.id,myshopifyDomain:auditShop.myshopifyDomain},
+          currentAppInstallation:{id:correctionInstall,accessScopes:[{handle:'write_inventory'}]}};
+       }
+       else if(targetedLinkAction&&query.startsWith('query StoreCloneDuplicateTrackingOwners')){
+         if(variables.q!=='sku:"'+correctionSku+'"')throw Error('Unexpected duplicate SKU search');
+         data={shop:{id:auditShop.id,myshopifyDomain:auditShop.myshopifyDomain},currentAppInstallation:{id:correctionInstall},
+          productVariants:closedPage(correctionVariants.map(({id,sku,product})=>({id,sku,product:{id:product.id}})))};
+       }
+       else if(targetedLinkAction&&query.startsWith('query StoreCloneStockTrackingEvidence')){
+         if(JSON.stringify(variables.ids)!==JSON.stringify(correctionVariants.map(row=>row.id)))throw Error('Unexpected duplicate evidence target');
+         data={shop:{id:auditShop.id,myshopifyDomain:auditShop.myshopifyDomain},nodes:correctionVariants};
+       }
+       else if(targetedLinkAction&&query.startsWith('mutation StoreCloneEnableDuplicateTracking')){
+         const duplicate=correctionVariants[1];
+         if(duplicate.inventoryItem.tracked||variables.id!==duplicate.inventoryItem.id||JSON.stringify(variables.input)!=='{"tracked":true}')
+           throw Error('Unexpected duplicate tracking write');
+         duplicate.inventoryItem.tracked=true;
+         duplicate.availableForSale=false;
+         writes.push({tracking:variables.id});
+         data={inventoryItemUpdate:{inventoryItem:{id:variables.id,tracked:true},userErrors:[]}};
+       }
        else if(query.startsWith('mutation StoreCloneLinkSource')){
          const f=variables.fields[0];
          if(f.ownerId!==legacy.id||f.compareDigest!==null||legacy.metafield||!history?.pending)throw Error('Unexpected product link');
@@ -661,6 +694,12 @@ try{
        const fixture=sessionStorage.getItem('mock-source-changed')==='yes'?{...linkSource,virtual:true}:linkSource;
        if(targetedLinkAction){
          const {pathname,searchParams,origin}=new URL(url),include=searchParams.get('include');
+         if((include==='90'||searchParams.get('sku')===correctionSku)&&origin==='https://source.example.com'&&
+            pathname==='/wp-json/wc/v3/products'&&opts.method==='GET'&&opts.credentials==='omit'&&opts.redirect==='error'){
+           if(include==='90')return Response.json([correctionProduct],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+           if(searchParams.get('context')!=='edit'||searchParams.get('status')!=='any')throw Error('Incomplete source SKU lookup');
+           return Response.json([{id:90,parent_id:0,sku:correctionSku}],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+         }
          if(origin!=='https://source.example.com'||pathname!=='/wp-json/wc/v3/products'||opts.method!=='GET'||opts.credentials!=='omit'||opts.redirect!=='error'||
             (include!==null&&include!=='87,89')||searchParams.get('page')!=='1'||searchParams.get('per_page')!=='100'||searchParams.get('orderby')!=='id'||searchParams.get('order')!=='asc')
            throw Error('Unexpected targeted WooCommerce product read');
@@ -1053,6 +1092,34 @@ try{
  await productLinks.getByText('0 ready · 1 already linked · 0 need review',{exact:true}).waitFor({state:'attached'});
  assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.includes),['87,89','87,89','87,89','87,89','87,89',null]);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{linked:expectedProductId}]);
+ await field('Task','correct');
+ await field('WooCommerce product ID','90');
+ await field('Retained Shopify variant ID','90');
+ await field('Duplicate Shopify variant ID','91');
+ await action('Preview correction');
+ const confirmCorrection='I confirm enabling inventory tracking on this duplicate variant';
+ const correctionPanel=page.locator('s-admin-action[heading="Correct duplicate stock tracking"]');
+ const correctionConfirmBox=correctionPanel.locator('s-checkbox[label="'+confirmCorrection+'"]');
+ const enableCorrection=correctionPanel.getByText('Enable duplicate tracking',{exact:true});
+ await correctionConfirmBox.waitFor({state:'attached'});
+ assert.equal(await enableCorrection.evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[{linked:expectedProductId}]);
+ await field(confirmCorrection,true);
+ await field('Duplicate Shopify variant ID','92');
+ assert.equal(await correctionConfirmBox.count(),0);
+ await field('Duplicate Shopify variant ID','91');
+ await action('Preview correction');
+ await correctionConfirmBox.waitFor({state:'attached'});
+ assert.equal(await correctionConfirmBox.evaluate(el=>el.checked),false);
+ await field(confirmCorrection,true);
+ await action('Enable duplicate tracking');
+ await correctionPanel.getByText('Inventory tracking enabled on the duplicate variant.',{exact:true}).waitFor({state:'attached'});
+ const correctionWrites=[{linked:expectedProductId},{tracking:'gid://shopify/InventoryItem/91'}];
+ assert.deepEqual(await page.evaluate(()=>window.__writes),correctionWrites);
+ await action('Preview correction');
+ await correctionPanel.getByText('Inventory tracking is already enabled on the duplicate variant.',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await correctionConfirmBox.count(),0);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),correctionWrites);
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);
  await page.goto(base+'/catalog-audit');

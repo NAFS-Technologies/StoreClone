@@ -6,12 +6,14 @@ import {productLinkError,skuOwnerConflict} from './mapped-updates.js';
 
 // The products endpoint can return either products or variations when filtering
 // by SKU. Require an exact, complete response for every requested owner.
-async function verifyWooSkuOwners(read, owners, stop){
+export async function verifyWooSkuOwners(read, owners, stop, {allStatuses = false} = {}){
  for(let i=0;i<owners.length;i+=20){
   if(stop())throw Error(translate('y1t'));
   const batch=owners.slice(i,i+20),expected=new Map(batch.map(row=>[row.id,row]));
   const {body,total,pages}=await read('products',{sku:batch.map(row=>row.sku).join(','),
+   ...(allStatuses ? {status:'any',context:'edit'} : {}),
    _fields:'id,parent_id,sku',per_page:100,page:1,orderby:'id',order:'asc'});
+  if(allStatuses&&(total!==String(batch.length)||pages!=='1'))throw productLinkError('woo_sku_ownership_unverified');
   if(!Array.isArray(body)||Number(total)!==batch.length||Number(pages)!==1||body.length!==batch.length)throw productLinkError('woo_sku_ownership_unverified');
   for(const row of body){
    const owner=expected.get(row?.id);

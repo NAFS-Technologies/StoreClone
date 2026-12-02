@@ -45,7 +45,7 @@ const CREATE_COLLECTION = `mutation CreateCollection($collection: CollectionCrea
   }
 }`;
 
-export async function adminQuery(query, variables) {
+export async function adminQuery(query, variables, {retryThrottles = true} = {}) {
   for (let attempt = 0; attempt < 5; attempt++) {
     const response = await fetch('shopify:admin/api/2026-10/graphql.json', {
       method: 'POST',
@@ -54,6 +54,7 @@ export async function adminQuery(query, variables) {
     if (!response.ok && response.status !== 429) throw new Error(`Shopify returned HTTP ${response.status}.`);
     const {data, errors,extensions} = response.status === 429 ? {} : await response.json();
     if (response.status === 429 || (errors?.length && errors.every(error => error.extensions?.code === 'THROTTLED'))) {
+      if (!retryThrottles) break;
       const throttle=extensions?.cost?.throttleStatus,requested=extensions?.cost?.requestedQueryCost;
       const calculated=Number.isFinite(requested)&&Number.isFinite(throttle?.currentlyAvailable)&&throttle?.restoreRate>0?1000*Math.max(0,requested-throttle.currentlyAvailable)/throttle.restoreRate:0;
       const retry=Number(response.headers?.get('retry-after'))*1000;

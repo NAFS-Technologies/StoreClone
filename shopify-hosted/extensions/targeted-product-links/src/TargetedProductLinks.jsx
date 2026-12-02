@@ -1,6 +1,7 @@
 import {render} from 'preact';
 import {useEffect,useRef,useState} from 'preact/hooks';
 import {WooConnect} from '../../app-home/src/WooConnect.jsx';
+import {DuplicateStockCorrection} from './DuplicateStockCorrection.jsx';
 import {applyProductLinks,parseProductLinkIds,parseProductLinkPage,previewProductLinks,productLinkReviewText} from './targeted-product-links.js';
 
 export default async()=>render(<TargetedProductLinks/>,document.body);
@@ -9,6 +10,8 @@ function TargetedProductLinks(){
  const [source,setSource]=useState('');
  const [session,setSession]=useState(null);
  const [connection,setConnection]=useState(null);
+ const [task,setTask]=useState('link');
+ const [correctionBusy,setCorrectionBusy]=useState(false);
  const [scope,setScope]=useState('ids');
  const [input,setInput]=useState('');
  const [page,setPage]=useState('1');
@@ -99,13 +102,21 @@ function TargetedProductLinks(){
   setConfirmed(false);
  }
 
- return <s-admin-action heading="Link WooCommerce products by ID">
+ return <s-admin-action heading={task==='link'?'Link WooCommerce products by ID':'Correct duplicate stock tracking'}>
   <s-stack gap="base">
-   <s-paragraph>Preview matches, then save the WooCommerce source identity on selected Shopify products.</s-paragraph>
+   {task==='link'&&<s-paragraph>Preview matches, then save the WooCommerce source identity on selected Shopify products.</s-paragraph>}
    {error&&<s-banner tone="critical">{error}</s-banner>}
    {!connection?<WooConnect disabled={!!busy} source={source} setSource={setSource}
     session={session} setSession={setSession} onConnect={setConnection}/>:<>
     <s-text>Source {plan?.origin??connection.url}</s-text>
+    <s-select label="Task" value={task} disabled={!!busy||correctionBusy} onChange={event=>{
+     if(running.current||correctionBusy)return;
+     setTask(event.currentTarget.value);reset();
+    }}>
+     <s-option value="link">Link products</s-option>
+     <s-option value="correct">Correct duplicate stock tracking</s-option>
+    </s-select>
+    {task==='link'&&<>
     <s-select label="Products to preview" value={scope} disabled={!!busy} onChange={event=>{setScope(event.currentTarget.value);reset()}}>
      <s-option value="ids">Exact product IDs</s-option>
      <s-option value="page">Source page</s-option>
@@ -168,9 +179,11 @@ function TargetedProductLinks(){
       WooCommerce product {row.sourceId} · {productLinkReviewText(row.reason)}
      </s-text>)}
     </>}
+    </>}
    </>}
   </s-stack>
-  {connection&&(plan&&ready.length?<s-button slot="primary-action" variant="primary" onClick={apply}
+  {connection&&task==='correct'&&<DuplicateStockCorrection connection={connection} running={running} stop={stop} onBusyChange={setCorrectionBusy}/>}
+  {connection&&task==='link'&&(plan&&ready.length?<s-button slot="primary-action" variant="primary" onClick={apply}
    disabled={!confirmed||!selected.size}>Save product links</s-button>:
    <s-button slot="primary-action" variant="primary" disabled={!!busy} loading={!!busy} onClick={preview}>
     {busy==='apply'?'Saving product links':'Preview product links'}
