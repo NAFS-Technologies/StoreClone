@@ -56,9 +56,9 @@ test('legacy product linking records a verified source identity once and leaves 
  };
  const scan=()=>scanAdditional(conn,{entity:'product_links',authorized:true,crossCheck:true},query,fetcher);
  const execute=plan=>executeAdditional(plan,{query,fetcher,sourceConnection:conn,confirmed:true});
- duplicate=true;assert.match((await scan()).records[0].issue,/ambiguous/);
+ duplicate=true;assert.equal((await scan()).records[0].issue,'shopify_sku_owner_conflict');
  duplicate=false;barcodeOwner=otherVariant;
- assert.match((await scan()).records[0].issue,/ambiguous/);assert.equal(links,0);
+ assert.equal((await scan()).records[0].issue,'shopify_barcode_owner_conflict');assert.equal(links,0);
  barcodeOwner=variantId;dest.metafield={value:JSON.stringify([origin,'woo:22'])};
  assert.match((await scan()).records[0].issue,/not explicitly mapped/);
  dest.metafield=null;const plan=await scan();

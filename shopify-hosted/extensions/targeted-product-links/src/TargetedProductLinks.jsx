@@ -1,24 +1,7 @@
 import {render} from 'preact';
 import {useEffect,useRef,useState} from 'preact/hooks';
 import {WooConnect} from '../../app-home/src/WooConnect.jsx';
-import {applyProductLinks,parseProductLinkIds,parseProductLinkPage,previewProductLinks} from './targeted-product-links.js';
-
-const reviewReasons=new Map([
- ['source_unavailable','This ID was unavailable in WooCommerce.'],
- ['source_unsupported','This WooCommerce product has unsupported or incomplete details.'],
- ['source_identity_conflict','This Shopify product has a conflicting source identity.'],
- ['shopify_product_missing','StoreClone could not find a Shopify product for this WooCommerce product.'],
- ['shopify_variant_limit','This Shopify product has more than 250 variants.'],
- ['variant_structure_mismatch','The complete WooCommerce and Shopify variant sets could not be matched.'],
- ['source_sku_duplicate','More than one variant on this WooCommerce product uses the same SKU.'],
- ['variant_options_mismatch','The WooCommerce and Shopify variant options differ.'],
- ['variant_sku_unverified','Each WooCommerce variant needs one exact SKU match on this Shopify product.'],
- ['source_variant_unsupported','A WooCommerce variant is disabled or downloadable.'],
- ['source_option_unverified','A WooCommerce variant has a missing or wildcard option.'],
- ['target_conflict','More than one selected WooCommerce product matches the same Shopify product.'],
- ['match_unverified','The Shopify product match could not be verified.'],
- ['link_unverified','The saved source identity could not be verified.'],
-]);
+import {applyProductLinks,parseProductLinkIds,parseProductLinkPage,previewProductLinks,productLinkReviewText} from './targeted-product-links.js';
 
 export default async()=>render(<TargetedProductLinks/>,document.body);
 
@@ -159,7 +142,7 @@ function TargetedProductLinks(){
        <s-stack key={row.sourceId} gap="small">
         <s-text type="strong">{label} · {row.status==='linked'?'Already linked':'Review'}</s-text>
         {row.label&&<s-text>{row.label}</s-text>}
-        {row.status==='review'&&<s-text>{reviewReasons.get(row.reason)??'The match needs review.'}</s-text>}
+        {row.status==='review'&&<s-text>{productLinkReviewText(row.reason)}</s-text>}
        </s-stack>;
      })}
      {!!selected.size&&<s-checkbox checked={confirmed}
@@ -173,7 +156,7 @@ function TargetedProductLinks(){
       {report.results.length<report.selectedCount&&` ${report.selectedCount-report.results.length} selected products remain unchecked.`}
      </s-banner>
      {reportReviews.map(row=><s-text key={row.sourceId}>
-      WooCommerce product {row.sourceId} · {reviewReasons.get(row.reason)??'The link needs review.'}
+      WooCommerce product {row.sourceId} · {productLinkReviewText(row.reason)}
      </s-text>)}
     </>}
    </>}

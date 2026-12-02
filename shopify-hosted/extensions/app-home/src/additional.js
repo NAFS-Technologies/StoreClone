@@ -14,7 +14,7 @@ import {reviewExtras,orderArchive,cutoverWindow,categoryMenu,mediaInput} from '.
 import {originalImageMatches,readImageProof,unchangedImage} from './image-proof.js';
 import {readWooWindow,readWooWindowPage} from './woo-window.js';
 import {sourceConfiguration} from './configuration.js';
-import {previewMappedProduct,mappedProductAction,productLinkAction,previewCustomerMerge,customerMergeAction,customerProfileMatches,readCustomerProfile,customerFieldChecks,auditFieldsMatch,addressKey,normalizedProductTitle,verifyUniqueVariantSkus} from './mapped-updates.js';
+import {previewMappedProduct,mappedProductAction,productLinkAction,productLinkError,previewCustomerMerge,customerMergeAction,customerProfileMatches,readCustomerProfile,customerFieldChecks,auditFieldsMatch,addressKey,normalizedProductTitle,verifyUniqueVariantSkus} from './mapped-updates.js';
 import {adminQuery,readDestination,readOrderCatalog,readMappedCollectionMembers,collectionMembershipAction,checkMappingTargets} from './admin.js';
 import {descriptionHtml,normalizedCatalogTitle,publicHttps} from './catalog.js';
 import {normalizeCustomer,normalizeOrder,normalizeCoupon,normalizedPhone,cents,reviewExport,refundExport,exportCsv,customerSourceTags,orderAddressName,unsupportedCustomerAddress} from './history-normalize.js';
@@ -292,7 +292,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
     record.sourceId=r.id;
     record.label=r.name;
     const key=wooProductKey(conn.url,r.id),owned=catalog.productMappings.get(key);
-    if(!owned&&catalog.productMappings.has(key))throw Error(translate('z62'));
+    if(!owned&&catalog.productMappings.has(key))throw productLinkError('source_identity_duplicate');
     const id=owned?.id??catalog.products.get(r.slug);
     const renamed=!id&&options.productIds&&options.checkRenamedHandles===true?await findRenamedProduct(r,read,query,stop):null;
     record.payload=await previewMappedProduct(r,conn.url,renamed??{id},read,query,{fields:{},linkExisting:true});
@@ -314,7 +314,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
     const m=mappedProduct(mapping,conn.url,r.id);
     record.payload={id:m.id,input:{path:oldPath(r.permalink,conn.url),target:'/products/'+m.handle}};
    }
-  }catch(e){record.issue=e.message}
+  }catch(e){record.issue=productLinkScope&&entity==='product_links'&&e.linkReviewReason||e.message}
   if(crossCheck&&record.payload&&!record.issue&&Object.hasOwn(matchIssue,entity)){
    try{
     if(contentIndex){
@@ -322,7 +322,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
      if(match==='review')throw Error(translate('z1i'));
      if(match==='existing')record.skip=true;
     }else if(!await action(destinationPlan,record,query,fetcher,true))record.skip=true;
-   }catch(e){record.issue=e.reviewReason||translate(matchIssue[entity]);}
+   }catch(e){record.issue=productLinkScope&&entity==='product_links'&&e.linkReviewReason||e.reviewReason||translate(matchIssue[entity]);}
   }
   records.push(record);
  }

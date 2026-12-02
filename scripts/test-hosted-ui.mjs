@@ -420,7 +420,7 @@ try{
            if(variables.id!==legacy.id)throw Error('Unexpected product detail requested');
            targetedLinks.readback.push(legacy.metafield?.value??null);
          }
-         data={product:legacy};
+         data={product:targetedLinkAction&&sessionStorage.getItem('productLinkTitleMismatch')?{...legacy,title:'Different Shopify title'}:legacy};
        }
        else if(query.startsWith('mutation CutoverPrices')){
          const [patch]=variables.variants;
@@ -941,6 +941,11 @@ try{
  await action('Preview product links');
  await productLinks.getByText('0 ready · 0 already linked · 2 need review',{exact:true}).waitFor({state:'attached'});
  await field('Check products with a different Shopify handle',true);
+ await page.evaluate(()=>sessionStorage.setItem('productLinkTitleMismatch','1'));
+ await action('Preview product links');
+ await productLinks.getByText('The WooCommerce and Shopify product titles differ.',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.mutations),[]);
+ await page.evaluate(()=>sessionStorage.removeItem('productLinkTitleMismatch'));
  await action('Preview product links');
  await productLinks.getByText('1 ready · 0 already linked · 1 need review',{exact:true}).waitFor({state:'attached'});
  await productLinks.getByText('WooCommerce product 89 · Review',{exact:true}).waitFor({state:'attached'});
@@ -952,7 +957,7 @@ try{
  assert.equal(await readyLink.evaluate(el=>el.checked),false);
  assert.equal(await confirmLink.count(),0);
  assert.equal(await saveLinks.evaluate(el=>el.disabled),true);
- assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.includes),['87,89','87,89']);
+ assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.includes),['87,89','87,89','87,89']);
  assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.mutations),[]);
  await field(readyLinkLabel,true);
  assert.equal(await confirmLink.evaluate(el=>el.checked),false);
@@ -964,7 +969,7 @@ try{
  assert.equal(await linksResult.innerText(),'1 linked · 0 already linked · 0 need review.');
  const expectedProductId='gid://shopify/Product/87',expectedProductMarker=JSON.stringify(['https://source.example.com','woo:87']);
  const linkTrace=await page.evaluate(()=>window.__targetedLinks);
- assert.deepEqual(linkTrace.includes,['87,89','87,89','87,89']);
+ assert.deepEqual(linkTrace.includes,['87,89','87,89','87,89','87,89']);
  assert.deepEqual(linkTrace.mutations.map(row=>row.name),['WriteAppField','StoreCloneLinkSource','WriteAppField']);
  assert.deepEqual(linkTrace.mutations[1].fields,[{ownerId:expectedProductId,namespace:'$app',key:'storeclone_source_identity',type:'json',compareDigest:null,value:expectedProductMarker}]);
  assert.equal(linkTrace.readback.at(-1),expectedProductMarker);
@@ -973,7 +978,7 @@ try{
  await action('Preview product links');
  await productLinks.getByText('Source page 1 of 1',{exact:true}).waitFor({state:'attached'});
  await productLinks.getByText('0 ready · 1 already linked · 0 need review',{exact:true}).waitFor({state:'attached'});
- assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.includes),['87,89','87,89','87,89',null]);
+ assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.includes),['87,89','87,89','87,89','87,89',null]);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{linked:expectedProductId}]);
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);

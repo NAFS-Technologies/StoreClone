@@ -11,6 +11,11 @@ const money=x=>typeof x==='string'&&/^\d+(\.\d{1,4})?$/.test(x)&&Number.isFinite
 const sameMoney=(a,b)=>a==null||b==null?a===b:Number(a)===Number(b);
 const scalarValue=(p,k,value)=>k==='seo'?Object.fromEntries(Object.keys(value).map(key=>[key,p.seo?.[key]??''])):p[k];
 const idempotency=()=>crypto.randomUUID();
+export function productLinkError(reason){
+ const error=Error(translate('z62'));
+ if(typeof STORECLONE_TARGETED_PRODUCT_LINKS==='undefined'||STORECLONE_TARGETED_PRODUCT_LINKS)error.linkReviewReason=reason;
+ return error;
+}
 export const normalizedProductTitle=value=>normalizedCatalogTitle(value).replace(/[–—]/g,'-');
 export function scalarPatch(p){
  const seo=sourceSeo(p);
@@ -51,7 +56,9 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
  const {product:dest}=await query(PRODUCT,{id:mapping.id});
  if(dest?.id!==mapping.id)throw Error(translate('z63'));
  if(linkExisting&&!dest?.metafield){
-  if(source.status!=='publish'||dest.handle!==source.slug&&!mapping.sourceVariants||normalizedProductTitle(dest.title)!==normalizedProductTitle(source.name))throw Error(translate('z62'));
+  if(source.status!=='publish')throw productLinkError('source_not_published');
+  if(dest.handle!==source.slug&&!mapping.sourceVariants)throw productLinkError('shopify_handle_changed');
+  if(normalizedProductTitle(dest.title)!==normalizedProductTitle(source.name))throw productLinkError('product_title_mismatch');
  }else verifyIdentity(dest,origin,source.id);
  if(dest.variants.pageInfo.hasNextPage)throw Error(translate('z64'));
  const raw=linkExisting&&mapping.sourceVariants||(source.type==='variable'?await wooPages(read,'products/'+source.id+'/variations',{cap:250}):[source]);
@@ -74,7 +81,7 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
    if(v.manage_stock===true&&!Number.isSafeInteger(v.stock_quantity))throw Error(translate('z69'));
   }
   const sku=text(v.sku);if(sku&&sourceSkus.has(sku))throw Error(translate('z6a'));if(sku)sourceSkus.add(sku);
-  if(linkExisting&&!sku)throw Error(translate('z62'));
+  if(linkExisting&&!sku)throw productLinkError('source_sku_missing');
   const optionValues=variable?opts.map(o=>{
    const attr=attrs.find(a=>a.name===o.name),values=list(v.attributes).filter(b=>attr.id?b.id===attr.id:b.name===attr.name);
    if(values.length!==1||!text(values[0].option))throw Error(translate('ty'));
@@ -141,20 +148,20 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
 }
 export async function verifyUniqueVariantSkus(variants,query){
  const skus=new Map(variants.map(v=>[v.sku.toLowerCase(),v]));
- if(!skus.size||skus.size!==variants.length)throw Error(translate('z62'));
+ if(!skus.size||skus.size!==variants.length)throw productLinkError('shopify_sku_ownership_unverified');
  const keys=[...skus.keys()];
  for(let i=0;i<keys.length;i+=25){
   const batch=keys.slice(i,i+25),seen=new Set();
   const q=batch.map(sku=>'sku:'+JSON.stringify(skus.get(sku).sku)).join(' OR ');
   const {productVariants}=await query('query StoreCloneLinkSkus($q:String!){productVariants(first:100,query:$q){nodes{id sku} pageInfo{hasNextPage}}}',{q});
-  if(productVariants.pageInfo.hasNextPage)throw Error(translate('z62'));
+  if(productVariants.pageInfo.hasNextPage)throw productLinkError('shopify_sku_ownership_unverified');
   for(const v of productVariants.nodes){
    const sku=text(v.sku).toLowerCase();
    if(!batch.includes(sku))continue;
-   if(seen.has(sku)||v.id!==skus.get(sku).id)throw Error(translate('z62'));
+   if(seen.has(sku)||v.id!==skus.get(sku).id)throw productLinkError('shopify_sku_owner_conflict');
    seen.add(sku);
   }
-  if(seen.size!==batch.length)throw Error(translate('z62'));
+  if(seen.size!==batch.length)throw productLinkError('shopify_sku_ownership_unverified');
  }
 }
 
@@ -165,7 +172,7 @@ async function verifyVariantIdentifierOwners(rows,query){
   const value=text(row[field]);
   if(!value)continue;
   const identifier=key(field,value);
-  if(owners.has(identifier))throw Error(translate('z62'));
+  if(owners.has(identifier))throw productLinkError('source_barcode_duplicate');
   owners.set(identifier,{field,value,id:row.id});
  }
  const claims=[...owners.values()];
@@ -173,10 +180,10 @@ async function verifyVariantIdentifierOwners(rows,query){
   const batch=claims.slice(i,i+25);
   const q=batch.map(({field,value})=>field+':'+JSON.stringify(value)).join(' OR ');
   const {productVariants}=await query('query StoreCloneVariantIdentifiers($q:String!){productVariants(first:100,query:$q){nodes{id sku barcode} pageInfo{hasNextPage}}}',{q});
-  if(productVariants?.pageInfo?.hasNextPage!==false||!Array.isArray(productVariants.nodes))throw Error(translate('z62'));
+  if(productVariants?.pageInfo?.hasNextPage!==false||!Array.isArray(productVariants.nodes))throw productLinkError('shopify_barcode_ownership_unverified');
   for(const variant of productVariants.nodes)for(const field of ['sku','barcode']){
    const owner=owners.get(key(field,text(variant[field])));
-   if(owner&&(!owner.id||variant.id!==owner.id))throw Error(translate('z62'));
+   if(owner&&(!owner.id||variant.id!==owner.id))throw productLinkError('shopify_barcode_owner_conflict');
   }
  }
 }
@@ -193,12 +200,15 @@ export async function productLinkAction(payload,query){
  const check=async(required)=>{
   const {product:p}=await query(PRODUCT,{id});
   if(p?.id!==id||p.handle!==handle||p.title!==title||p.variants?.pageInfo?.hasNextPage!==false||
-     p.variants.nodes.length!==variantBefore.length||variantBefore.some(v=>{
-      const actual=p.variants.nodes.find(a=>a.id===v.id);
-      return !variantMatches(v,actual)||sourceHandle&&v.sourceBarcode&&v.sourceBarcode!==actual.barcode;
-     }))throw Error(translate('z62'));
+     p.variants.nodes.length!==variantBefore.length)throw productLinkError('shopify_product_changed');
+  for(const variant of variantBefore){
+   const actual=p.variants.nodes.find(row=>row.id===variant.id);
+   if(!variantMatches(variant,actual))throw productLinkError('shopify_product_changed');
+   if(sourceHandle&&variant.sourceBarcode&&variant.sourceBarcode!==actual.barcode)throw productLinkError('renamed_variant_barcode_mismatch');
+  }
   if(p.metafield?.value===value)return true;
-  if(required||p.metafield||p.updatedAt!==updatedAt)throw Error(translate('z62'));
+  if(p.metafield)throw productLinkError('source_identity_conflict');
+  if(required||p.updatedAt!==updatedAt)throw productLinkError('shopify_product_changed');
   return false;
  };
  if(await check(false))return null;

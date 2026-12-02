@@ -17,6 +17,38 @@ const issueReasons=new Map([
   [translate('z7o'),'source_variant_unsupported'],
   [translate('ty'),'source_option_unverified'],
 ]);
+const reviewReasons=new Map([
+  ['source_unavailable','This ID was unavailable in WooCommerce.'],
+  ['source_unsupported','This WooCommerce product has unsupported or incomplete details.'],
+  ['source_not_published','The WooCommerce product is unpublished.'],
+  ['source_handle_unverified','The WooCommerce product has no verified handle.'],
+  ['source_identity_conflict','This Shopify product has a conflicting source identity.'],
+  ['source_identity_duplicate','Multiple Shopify products already claim this WooCommerce identity.'],
+  ['shopify_product_missing','StoreClone could not find a Shopify product for this WooCommerce product.'],
+  ['shopify_product_changed','The Shopify product or its variants changed during verification.'],
+  ['shopify_handle_changed','The Shopify handle changed during verification.'],
+  ['product_title_mismatch','The WooCommerce and Shopify product titles differ.'],
+  ['shopify_variant_limit','This Shopify product has more than 250 variants.'],
+  ['variant_structure_mismatch','The complete WooCommerce and Shopify variant sets could not be matched.'],
+  ['source_sku_missing','A WooCommerce variant is missing a SKU.'],
+  ['source_sku_duplicate','More than one WooCommerce variant uses the same SKU.'],
+  ['woo_sku_ownership_unverified','WooCommerce did not verify a unique owner for every source SKU.'],
+  ['shopify_sku_ownership_unverified','Shopify did not verify a unique owner for every source SKU.'],
+  ['shopify_sku_owner_conflict','Shopify returned more than one variant or a different variant for a source SKU.'],
+  ['shopify_sku_case_mismatch','The Shopify SKU uses different letter casing.'],
+  ['source_barcode_duplicate','More than one WooCommerce variant uses the same barcode.'],
+  ['shopify_barcode_owner_conflict','A different Shopify variant uses a WooCommerce barcode.'],
+  ['shopify_barcode_ownership_unverified','Shopify barcode ownership could not be verified.'],
+  ['renamed_variant_barcode_mismatch','A variant barcode differs on the renamed Shopify product.'],
+  ['variant_options_mismatch','The WooCommerce and Shopify variant options differ.'],
+  ['variant_sku_unverified','Each WooCommerce variant needs one exact SKU match on this Shopify product.'],
+  ['source_variant_unsupported','A WooCommerce variant is disabled or downloadable.'],
+  ['source_option_unverified','A WooCommerce variant has a missing or wildcard option.'],
+  ['target_conflict','More than one selected WooCommerce product matches the same Shopify product.'],
+  ['match_unverified','The Shopify product match could not be verified.'],
+  ['link_unverified','The saved source identity could not be verified.'],
+]);
+export const productLinkReviewText=reason=>reviewReasons.get(reason)??reviewReasons.get('match_unverified');
 
 function checkIds(ids,limit=MAX_PRODUCTS){
   if(!Array.isArray(ids)||!ids.length||ids.length>limit||
@@ -60,7 +92,7 @@ export async function previewProductLinks(conn,{productIds,page,sample=false,che
     const label=record?.label??'';
     if(!record)return {sourceId,label,status:'review',reason:'source_unavailable'};
     if(record.issue||!target){
-      const reason=issueReasons.get(record.issue)??'match_unverified';
+      const reason=reviewReasons.has(record.issue)?record.issue:issueReasons.get(record.issue)??'match_unverified';
       if(record.issue)record.issue=reason;
       return {sourceId,label,status:'review',reason};
     }
