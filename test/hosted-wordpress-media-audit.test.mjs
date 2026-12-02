@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {parse} from 'graphql';
 import {readWordPressMediaAudit} from '../shopify-hosted/extensions/catalog-audit/src/wordpress-media-audit.js';
+import {parseMediaAuditIds} from '../shopify-hosted/extensions/catalog-audit/src/catalog-audit-export.js';
 
 const source = 'https://wordpress.example.com/site';
 const domain = 'audit.myshopify.com';
@@ -28,6 +29,7 @@ function nativeFile(id, name, type = 'MediaImage', fields = {}) {
 
 function fixture(attachments, files, {pageOverride, shopOverride, lookupOverride, imageOverride} = {}) {
   const pageCalls = [];
+  const includes = [];
   const lookupCalls = [];
   const imageCalls = [];
   const filesById = new Map([...files.values()].flat().map(file=>[file.id,file]));
@@ -43,8 +45,11 @@ function fixture(attachments, files, {pageOverride, shopOverride, lookupOverride
     assert.equal(url.searchParams.get('per_page'), '100');
     const page = Number(url.searchParams.get('page'));
     pageCalls.push(page);
-    const rows = attachments.slice((page - 1) * 100, page * 100);
-    const headers = {'X-WP-Total':attachments.length,'X-WP-TotalPages':Math.ceil(attachments.length / 100)};
+    const selected = url.searchParams.get('include')?.split(',').map(Number);
+    if (selected) includes.push(selected);
+    const available = selected ? attachments.filter(row => selected.includes(row.id)) : attachments;
+    const rows = available.slice((page - 1) * 100, page * 100);
+    const headers = {'X-WP-Total':available.length,'X-WP-TotalPages':Math.ceil(available.length / 100)};
     return pageOverride?.(page, rows, headers) ?? Response.json(rows, {headers});
   };
   const query = async (operation, variables) => {
@@ -62,18 +67,66 @@ function fixture(attachments, files, {pageOverride, shopOverride, lookupOverride
       assert.equal(key, 'q' + index);
       assert.equal(variables['on' + index], true);
       assert.ok(operation.includes(`f${index}:files(first:2,query:$q${index})`));
-      return JSON.parse(filter.slice('filename:'.length));
+      return filter.split(' OR ').map(name => JSON.parse(name.slice('filename:'.length)));
     });
     assert.ok(names.length > 0 && names.length <= 20);
     const [document] = parse(operation).definitions;
     assert.equal(document.selectionSet.selections.filter(field=>field.name.value==='files').length,names.length<=5?5:20);
-    lookupCalls.push(names);
+    lookupCalls.push(names.map(keys => keys.join(' OR ')));
     lookupOverride?.(lookupCalls.length);
-    return {shop:shopOverride ?? shop, ...Object.fromEntries(names.map((name, index) =>
-      ['f' + index,{nodes:files.get(name) ?? [],pageInfo:{hasNextPage:false}}]))};
+    return {shop:shopOverride ?? shop, ...Object.fromEntries(names.map((keys, index) =>
+      ['f' + index,{nodes:keys.flatMap(key => files.get(key) ?? []),pageInfo:{hasNextPage:false}}]))};
   };
-  return {fetcher, query, pageCalls, lookupCalls, imageCalls, loadFileIndex:async()=>null};
+  return {fetcher, query, pageCalls, includes, lookupCalls, imageCalls, loadFileIndex:async()=>null};
 }
+
+test('selected attachment IDs are bounded, unique, and validated before the audit starts', async () => {
+  assert.equal(parseMediaAuditIds(), undefined);
+  assert.equal(parseMediaAuditIds(' \n '), undefined);
+  assert.deepEqual(parseMediaAuditIds('9, 1\n3'), [1,3,9]);
+  for (const invalid of ['0','1e3','2,2','1,','9007199254740992',Array.from({length:26},(_,i)=>i+1).join(',')]) {
+    assert.throws(()=>parseMediaAuditIds(invalid), /different WordPress attachment IDs/);
+  }
+  const noRead=()=>assert.fail('Invalid selected IDs started a network read');
+  await assert.rejects(readWordPressMediaAudit(source,domain,{attachmentIds:[1,1],query:noRead,fetcher:noRead}), /different WordPress attachment IDs/);
+});
+
+test('selected IDs check both filenames and report which originals could be read', async () => {
+  const rows = [1,2,3,4,5,7,8].map(id => attachment(id));
+  const files = new Map(rows.slice(0,5).map(row => {
+    const name = 'photo-' + row.id + '.JPG';
+    return [name, [nativeFile(row.id,name,'MediaImage',{imageMimeType:'image/jpeg'})]];
+  }));
+  files.set(filename(5),[nativeFile(55,filename(5))]);
+  const run = fixture(rows,files,{imageOverride:file=>({...file,imageOriginalSource:file.id.endsWith('/3') ? null : {
+    url:'https://storage.example.com/original/' + file.id.split('/').at(-1) + '?signature=private', fileSize:3,
+  }})});
+  const fetcher = async (url, options) => {
+    if (options.mode !== 'cors') return run.fetcher(url, options);
+    if (url === rows[1].source_url || url.includes('/original/4?')) throw TypeError('private original data');
+    return new Response('new');
+  };
+  const report = await readWordPressMediaAudit(source,domain,{...run,fetcher,attachmentIds:[1,2,3,4,5,6,7],
+    loadFileIndex:()=>assert.fail('A scoped comparison must not scan all Shopify Files')});
+  assert.deepEqual(report.mediaSelection,{requested:7,unavailable:1});
+  assert.deepEqual(run.includes,[[1,2,3,4,5,6,7]]);
+  assert.deepEqual(run.pageCalls,[1]);
+  assert.deepEqual(report.media.map(row=>[row.source_id,row.association_match,row.byte_identity_reason]),[
+    [1,'original_bytes_matched',''],
+    [2,'original_name_candidate','source_original_unreadable'],
+    [3,'original_name_candidate','native_original_metadata_unavailable'],
+    [4,'original_name_candidate','native_original_unreadable'],
+    [5,'ambiguous','no_verified_native_image'],
+    [6,'source_unavailable','source_attachment_unavailable'],
+    [7,'missing','no_verified_native_image'],
+  ]);
+  assert.equal(report.media[0].byte_identity_match,'matched');
+  assert.doesNotMatch(JSON.stringify(report), /signature=private|private original data/);
+
+  const wrong = fixture(rows,files,{pageOverride:()=>Response.json([attachment(8)],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}})});
+  await assert.rejects(readWordPressMediaAudit(source,domain,{...wrong,attachmentIds:[1]}), /outside the selected IDs/);
+  assert.deepEqual(wrong.lookupCalls,[]);
+});
 
 test('uses a complete file index and clears Shopify verdicts if the index changes', async () => {
   for (const stable of [true,false]) {

@@ -41,6 +41,8 @@ For WooCommerce, **Include product redirects** verifies stored Shopify paths and
 
 Use **Audit data** in the same action to check public WordPress pages and posts or public images and videos independently. Enter the Shopify blog handle to verify article placement. The media report checks file association, metadata, available video renditions and image bytes when both originals are readable. An original filename can identify a candidate, which needs byte verification. Private attachments and video byte identity remain unverified.
 
+Enter up to 25 **WordPress attachment IDs** to compare a sample without scanning all Shopify Files. StoreClone reports IDs unavailable from the public API and checks the expected StoreClone and original filenames for the attachments it finds. The CSV identifies unavailable Shopify originals and unreadable bytes separately. A missing filename leaves other names unexamined.
+
 If a storefront feed or file lookup stops partway, the report retains completed checks and flags the outstanding records. A capped product feed limits collection membership comparisons to observed product links. Full membership and publication require complete source evidence.
 
 Open **Orders → More actions → StoreClone order audit** for the read-only historical comparison. The audit reconciles source orders against a verified Shopify order census. CSVs contain source identifiers and field verdicts. They omit names, contact details and addresses.

@@ -255,8 +255,8 @@ try{
          for(const [key,filter] of Object.entries(variables))if(/^q\d+$/.test(key)){
            const index=key.slice(1);
            if(!variables['on'+index]||!filter.startsWith('filename:'))throw Error('Unexpected WordPress file lookup');
-           const match=matches.get(JSON.parse(filter.slice('filename:'.length)));
-           data['f'+index]=closedPage(match?[match]:[]);
+           const names=filter.split(' OR ').map(part=>JSON.parse(part.slice('filename:'.length)));
+           data['f'+index]=closedPage(names.map(name=>matches.get(name)).filter(Boolean));
          }
        }
        else if(catalogAction&&query.startsWith('query StoreCloneCatalogCounts')){
@@ -576,7 +576,7 @@ try{
          {id:22,media_type:'file',mime_type:'video/mp4',source_url:'https://source.example.com/wp-content/uploads/guide.mp4',alt_text:'Guide clip'},
          {...inlineSource,id:23,source_url:'https://source.example.com/wp-content/uploads/missing.webp'},
        ],{headers:{'X-WP-Total':'3','X-WP-TotalPages':'1'}});
-       if(params.get('include')!=='21')throw Error('Unexpected WordPress attachment lookup');
+       if(params.get('include')!=='21'&&!(catalogAction&&params.get('include')==='21,999'))throw Error('Unexpected WordPress attachment lookup');
        return new Response(JSON.stringify([inlineSource]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
      }
      if(catalogAction&&url.includes('/wp-json/wp/v2/posts'))return Response.json([],{headers:{'X-WP-Total':'0','X-WP-TotalPages':'0'}});
@@ -1092,6 +1092,13 @@ try{
  assert.equal(mediaReport[0].alt_match,'matched');
  assert.equal(mediaReport[1].mime_match,'matched');
  assert.equal(mediaReport[1].playable_match,'rendition_available');
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await field('WordPress attachment IDs','21, 999');
+ await action('Audit WordPress media');
+ await page.getByText('2 attachment IDs requested · 1 unavailable from WordPress',{exact:true}).waitFor({state:'attached'});
+ const [selectedAttachment,unavailableAttachment]=await csvRows(page.locator('s-button[download]').filter({hasText:'Download media audit CSV'}));
+ assert.deepEqual([selectedAttachment.source_id,selectedAttachment.byte_identity_match,selectedAttachment.byte_identity_reason],['21','matched','']);
+ assert.deepEqual([unavailableAttachment.source_id,unavailableAttachment.association_match],['999','source_unavailable']);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);

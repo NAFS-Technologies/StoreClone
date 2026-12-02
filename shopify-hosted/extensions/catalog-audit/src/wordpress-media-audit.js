@@ -1,7 +1,7 @@
 import {adminQuery} from '../../app-home/src/admin.js';
 import {publicHttps} from '../../app-home/src/catalog.js';
 import {mediaInput} from '../../app-home/src/fidelity.js';
-import {compareOriginalImage} from '../../app-home/src/image-proof.js';
+import {readImageProof, readOriginalImageProof} from '../../app-home/src/image-proof.js';
 import {positiveId} from '../../app-home/src/values.js';
 import {readWordPressFileIndex, urlFileName} from './wordpress-files-index.js';
 
@@ -11,6 +11,7 @@ const PAGE_RETRY_DELAY = 750;
 const FILE_BATCH = 20;
 const FILE_INTERVAL = 500;
 const REDUCED_FILE_INTERVAL = 1000;
+export const MAX_ATTACHMENT_IDS = 25;
 const SHOP_QUERY = `query StoreCloneWordPressMediaShop{shop{id name myshopifyDomain}}`;
 const IMAGE_ORIGINAL = `query StoreCloneWordPressImageOriginal($id:ID!){
   shop{id name myshopifyDomain}
@@ -138,8 +139,8 @@ function httpsUrl(value) {
 }
 
 function fileName(file) {
-  if (typeof file.filename === 'string') return file.filename;
-  return urlFileName(file.__typename === 'MediaImage' ? file.image?.url : file.url);
+  if (typeof file?.filename === 'string') return file.filename;
+  return urlFileName(file?.__typename === 'MediaImage' ? file.image?.url : file?.url);
 }
 
 const sameImage = (before, after) => after?.id === before.id && after.__typename === 'MediaImage' &&
@@ -147,13 +148,22 @@ const sameImage = (before, after) => after?.id === before.id && after.__typename
   after.updatedAt === before.updatedAt && after.fileStatus === before.fileStatus && after.alt === before.alt &&
   after.imageMimeType === before.imageMimeType && after.image?.url === before.image?.url;
 
+async function auditImageBytes(sourceUrl, original, fetcher) {
+  if (!httpsUrl(original?.url) || !positiveId(original.fileSize)) return {byte_identity_reason:'native_original_metadata_unavailable'};
+  const source = await readImageProof(sourceUrl, fetcher);
+  if (!source) return {byte_identity_reason:'source_original_unreadable'};
+  const native = await readOriginalImageProof(original, fetcher);
+  if (!native) return {byte_identity_reason:'native_original_unreadable'};
+  return {byte_identity_match:source.hash === native.hash ? 'matched' : 'different', byte_identity_reason:''};
+}
+
 function unverifiedFile(row, reason) {
   Object.assign(row, {
     destination_file_id:'', destination_file_type:'', destination_mime_type:'', destination_file_status:'', destination_video_status:'',
     destination_candidates:'', destination_has_more:'', association_match:'unverified', type_match:'unverified',
     mime_match:'unverified', alt_match:'unverified', status_match:'unverified',
     playable_match:row.source_type === 'VIDEO' ? 'unverified' : 'not_applicable',
-    byte_identity_match:'unverified', match:'review', reason,
+    byte_identity_match:'unverified', byte_identity_reason:'destination_lookup_unverified', match:'review', reason,
   });
 }
 
@@ -204,8 +214,14 @@ function fileVerdicts(row, input, connection) {
 }
 
 export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
-  query = adminQuery, fetcher = fetch, stop = () => false, onProgress = () => {}, loadFileIndex = readWordPressFileIndex
+  query = adminQuery, fetcher = fetch, stop = () => false, onProgress = () => {}, loadFileIndex = readWordPressFileIndex,
+  attachmentIds
 } = {}) {
+  if (attachmentIds !== undefined && (!Array.isArray(attachmentIds) || !attachmentIds.length ||
+      attachmentIds.length > MAX_ATTACHMENT_IDS || !attachmentIds.every(positiveId) ||
+      new Set(attachmentIds).size !== attachmentIds.length)) throw Error(`Enter up to ${MAX_ATTACHMENT_IDS} different WordPress attachment IDs.`);
+  const selected = attachmentIds && new Set(attachmentIds);
+  const unseen = selected && new Set(selected);
   const url = httpsUrl(sourceUrl);
   if (!url || url.search || url.hash || !/^(?:\/[A-Za-z0-9_.~-]+)*\/?$/.test(url.pathname)) {
     throw Error('Select a public HTTPS WordPress site for the media audit.');
@@ -240,7 +256,7 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
     destinationChecked:0, destinationUnverified:0};
   const census = {initialCount:0, observedCount:0, stoppedPage:null, reason:''};
   const omittedPages = [];
-  let fileIndex;
+  let fileIndex = selected ? null : undefined;
   async function retainFileVerdict({position,input}, connection, originalName = '', originalNamesChecked = false) {
     if (originalName) input = {...input, filename:originalName};
     const audit = fileVerdicts(media[position], input, connection);
@@ -253,12 +269,14 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
       }
       if (original === undefined) {
         audit.reason = 'The Shopify image original could not be rechecked.';
+        audit.byte_identity_reason = 'native_original_lookup_unverified';
       } else if (!sameImage(connection.nodes[0],original)) {
         audit.association_match = 'destination_changed';
         audit.match = 'review';
         audit.reason = 'The Shopify image changed during the audit.';
+        audit.byte_identity_reason = 'native_image_changed';
       } else {
-        audit.byte_identity_match = await compareOriginalImage(input.originalSource, original.imageOriginalSource, fetcher);
+        Object.assign(audit, await auditImageBytes(input.originalSource, original.imageOriginalSource, fetcher));
       }
       stopped();
     }
@@ -282,6 +300,7 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
       context:'view', page:String(page), per_page:String(PAGE_SIZE), orderby:'id', order:'asc',
       _fields:'id,media_type,mime_type,source_url,alt_text'
     });
+    if (selected) endpoint.searchParams.set('include', [...selected].join(','));
     await waitUntil(nextRead);
     nextRead = Date.now() + PAGE_INTERVAL;
     const result = await readAttachmentPage(fetcher, endpoint.href, page, lastId, previousCount);
@@ -321,10 +340,14 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
     // Missing rows can shift a final short page across the starting bound.
     const limit = hasAppendedRows ? Math.max(0, startingWindow - result.shortfall) : startingWindow;
     const attachments = result.attachments.slice(0, limit);
+    if (selected && (result.observedCount > selected.size || attachments.some(row => !selected.has(row.id)))) {
+      throw Error('WordPress returned attachments outside the selected IDs.');
+    }
     if (attachments.length < startingWindow) omittedPages.push({page, omittedPositions:startingWindow - attachments.length});
     const pending = [];
     for (const attachment of attachments) {
       lastId = attachment.id;
+      unseen?.delete(attachment.id);
       const video = attachment.mime_type.startsWith('video/');
       if (!video && attachment.media_type !== 'image' && !attachment.mime_type.startsWith('image/')) continue;
       const row = {
@@ -333,6 +356,7 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
         destination_file_status:'', destination_video_status:'', destination_candidates:0, destination_has_more:false,
         association_match:'unsupported_source', type_match:'unverified', mime_match:'unverified', alt_match:'unverified',
         status_match:'unverified', playable_match:video ? 'unverified' : 'not_applicable', byte_identity_match:'unverified',
+        byte_identity_reason:video ? 'video_byte_comparison_unavailable' : 'no_verified_native_image',
         match:'review'
       };
       const position = media.push(row) - 1;
@@ -370,8 +394,10 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
     }
     for (let offset = 0; offset < pending.length;) {
       const batch = pending.slice(offset, offset + fileBatch);
+      const sourceNames = batch.map(({input}) => selected ? urlFileName(input.originalSource) : '');
       const variables = Object.fromEntries(batch.flatMap(({input}, index) => [
-        ['q' + index, 'filename:' + JSON.stringify(input.filename)], ['on' + index, true],
+        ['q' + index, [...new Set([input.filename, sourceNames[index]].filter(Boolean))].map(name => 'filename:' + JSON.stringify(name)).join(' OR ')],
+        ['on' + index, true],
       ]));
       let data;
       await waitUntil(nextFileRead);
@@ -395,7 +421,11 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
         }
         break;
       }
-      for (const [index,row] of batch.entries()) await retainFileVerdict(row, data['f' + index]);
+      for (const [index,row] of batch.entries()) {
+        const result = data['f' + index], name = sourceNames[index];
+        const originalName = name && name !== row.input.filename && result?.nodes?.length === 1 && fileName(result.nodes[0]) === name ? name : '';
+        await retainFileVerdict(row, result, originalName, Boolean(name));
+      }
       counts.destinationChecked += batch.length;
       offset += batch.length;
     }
@@ -416,7 +446,7 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
       census.reason = [census.reason, reason].filter(Boolean).join(' ');
       for (const row of media) if (row.expected_filename) {
         if (!row.destination_file_id) unverifiedFile(row, reason);
-        else Object.assign(row,{association_match:'unverified',byte_identity_match:'unverified',match:'review',reason});
+        else Object.assign(row,{association_match:'unverified',byte_identity_match:'unverified',byte_identity_reason:'destination_index_changed',match:'review',reason});
       }
       counts.destinationChecked = counts.metadataMatched = counts.missing = 0;
       counts.destinationUnverified = counts.supported;
@@ -431,5 +461,11 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
   }
   await request(SHOP_QUERY);
   counts.media = media.length;
-  return {source, shop, counts, media, indexed, censusComplete:!census.reason, census};
+  const mediaSelection = selected ? {requested:selected.size, unavailable:unseen.size} : null;
+  if (unseen?.size) {
+    for (const id of unseen) media.push({source_id:id, association_match:'source_unavailable', byte_identity_match:'unverified',
+      byte_identity_reason:'source_attachment_unavailable', match:'review'});
+    media.sort((a,b) => a.source_id - b.source_id);
+  }
+  return {source, shop, counts, media, indexed, censusComplete:!census.reason, census, mediaSelection};
 }

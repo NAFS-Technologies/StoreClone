@@ -1,6 +1,6 @@
 import {adminQuery} from '../../app-home/src/admin.js';
 import {exportCsv} from '../../app-home/src/history-normalize.js';
-import {utf8} from '../../app-home/src/values.js';
+import {positiveId, utf8} from '../../app-home/src/values.js';
 import {compareCatalogAudit} from './compare-catalog-audit.js';
 import {compareCollectionAudit} from './compare-collection-audit.js';
 import {readContentAudit} from './content-audit.js';
@@ -11,7 +11,7 @@ import {compareStorefrontCatalogAudit, readStorefrontCatalogAudit} from './store
 import {canAuditStorefrontCollections, readStorefrontCollectionAudit} from './storefront-collection-audit.js';
 import {readWooCatalogAudit} from './woo-catalog-audit.js';
 import {readWooCollectionAudit} from './woo-collection-audit.js';
-import {readWordPressMediaAudit} from './wordpress-media-audit.js';
+import {MAX_ATTACHMENT_IDS, readWordPressMediaAudit} from './wordpress-media-audit.js';
 
 const FILE_BYTES = 512 * 1024;
 const TARGET = 'query StoreCloneCatalogAuditTarget{shop{myshopifyDomain}}';
@@ -149,15 +149,26 @@ export async function prepareStorefrontCatalogAudit(url, {query = adminQuery, fe
     files: catalogAuditFiles(rows.concat(collectionRows), FILE_BYTES, 'storeclone-storefront-catalog-audit'), warnings};
 }
 
-export async function prepareWordPressAudit(conn, {scope, query = adminQuery, fetcher = fetch, blogHandle = '', stop = () => false, onProgress = () => {}} = {}) {
+export function parseMediaAuditIds(value = '') {
+  const input = typeof value === 'string' ? value.trim() : null;
+  if (input === '') return undefined;
+  const ids = input?.length <= 1000 && /^[1-9]\d*(?:(?:\s*,\s*|\s+)[1-9]\d*)*$/.test(input) ? input.split(/[\s,]+/).map(Number) : [];
+  if (!ids.length || ids.length > MAX_ATTACHMENT_IDS || !ids.every(positiveId) || new Set(ids).size !== ids.length) {
+    throw Error(`Enter up to ${MAX_ATTACHMENT_IDS} different WordPress attachment IDs.`);
+  }
+  return ids.sort((a,b) => a - b);
+}
+
+export async function prepareWordPressAudit(conn, {scope, query = adminQuery, fetcher = fetch, blogHandle = '', attachmentIds, stop = () => false, onProgress = () => {}} = {}) {
   const {shop} = await query(TARGET);
   const options = {query, fetcher, stop, onProgress};
   if (scope === 'media') {
-    const {counts, media, censusComplete, census} = await readWordPressMediaAudit(conn.url, shop.myshopifyDomain, options);
+    const {counts, media, censusComplete, census, mediaSelection} = await readWordPressMediaAudit(conn.url, shop.myshopifyDomain, {...options, attachmentIds});
     const warnings = ['Public WordPress results may omit private attachments. Missing file counts use names. An equivalent file can exist under another name.'];
     if (!censusComplete) warnings.unshift(`Partial media audit. ${counts.publicAttachments} of ${census.initialCount} starting attachments were read. ${census.reason}`);
     return {
       mediaCounts: counts,
+      mediaSelection,
       files: catalogAuditFiles(media, FILE_BYTES, 'storeclone-wordpress-media-audit'),
       warnings,
     };

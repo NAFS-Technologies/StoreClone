@@ -52,3 +52,23 @@ export async function compareOriginalImage(sourceUrl, originalSource, fetcher = 
     return 'unverified';
   }
 }
+
+async function readProof(value, fetcher, expectedSize) {
+  try {
+    if (typeof value !== 'string') return null;
+    const url = publicHttps(value);
+    if (url.hash) return null;
+    const digest = await imageDigest(url.href, fetcher, expectedSize);
+    return digest ? {hash:Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')} : null;
+  } catch {
+    return null;
+  }
+}
+
+export const readImageProof = (url, fetcher) => readProof(url, fetcher);
+
+export function readOriginalImageProof(original, fetcher) {
+  const size = original?.fileSize;
+  return Number.isSafeInteger(size) && size > 0 && size <= MAX_BYTES
+    ? readProof(original.url, fetcher, size) : null;
+}

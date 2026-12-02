@@ -3,7 +3,7 @@ import {useEffect, useMemo, useRef, useState} from 'preact/hooks';
 import {destinationLocations} from '../../app-home/src/admin.js';
 import {WooConnect} from '../../app-home/src/WooConnect.jsx';
 import {csvDownloadUrl} from '../../app-home/src/workspace.js';
-import {prepareCatalogAudit, prepareStorefrontCatalogAudit, prepareWordPressAudit} from './catalog-audit-export.js';
+import {parseMediaAuditIds, prepareCatalogAudit, prepareStorefrontCatalogAudit, prepareWordPressAudit} from './catalog-audit-export.js';
 
 export default async () => render(<CatalogAudit />, document.body);
 
@@ -36,6 +36,8 @@ function CatalogAudit() {
   const [sourceCurrency, setSourceCurrency] = useState('');
   const [scope, setScope] = useState('catalog');
   const [blogHandle, setBlogHandle] = useState('');
+  const [attachmentIds, setAttachmentIds] = useState('');
+  const [attachmentIdError, setAttachmentIdError] = useState('');
   const [report, setReport] = useState(null);
   const [part, setPart] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -74,6 +76,11 @@ function CatalogAudit() {
 
   async function audit() {
     if (!ready || busy || running.current) return;
+    let selectedAttachmentIds;
+    if (!storefront && scope === 'media') {
+      try { selectedAttachmentIds = parseMediaAuditIds(attachmentIds); }
+      catch (cause) { setAttachmentIdError(cause.message); return; }
+    }
     running.current = true;
     setBusy(true);
     setError('');
@@ -89,7 +96,7 @@ function CatalogAudit() {
       let result;
       if (storefront) result = await prepareStorefrontCatalogAudit(storefrontUrl.trim(), {...options, includeCollections, sourceCurrency: sourceCurrency.trim().toUpperCase()});
       else if (scope === 'catalog') result = await prepareCatalogAudit(connection, {...options, location, includeCollections, includeRedirects});
-      else result = await prepareWordPressAudit(connection, {...options, scope, blogHandle: blogHandle.trim()});
+      else result = await prepareWordPressAudit(connection, {...options, scope, blogHandle: blogHandle.trim(), attachmentIds: selectedAttachmentIds});
       if (active.current && !stop.current) setReport(result);
     } catch (cause) {
       if (active.current && !stop.current) setError(cause.message || 'The audit could not finish.');
@@ -125,6 +132,9 @@ function CatalogAudit() {
         <s-checkbox label="Include collections and their members" checked={includeCollections} disabled={busy} onChange={event => { setIncludeCollections(event.currentTarget.checked); setReport(null); }} />
         <s-checkbox label="Include product redirects" checked={includeRedirects} disabled={busy} onChange={event => { setIncludeRedirects(event.currentTarget.checked); setReport(null); }} /></>}
         {scope === 'content' && <s-text-field label="Shopify blog handle" details="Optional. Set this to verify where imported articles belong." value={blogHandle} disabled={busy} onInput={event => { setBlogHandle(event.currentTarget.value); setReport(null); }} />}
+        {scope === 'media' && <s-text-area label="WordPress attachment IDs" rows={3} value={attachmentIds} error={attachmentIdError} disabled={busy}
+          details="Enter up to 25 positive IDs separated by commas or spaces. Leave blank to audit all public attachments."
+          onInput={event => { setAttachmentIds(event.currentTarget.value); setAttachmentIdError(''); setError(''); setReport(null); }} />}
       </>}
       {busy && status && <s-text>{status}</s-text>}
       {report && <>
@@ -162,6 +172,7 @@ function CatalogAudit() {
             <s-text>{report.contentCounts.shopify.pages} Shopify pages · {report.contentCounts.shopify.posts} Shopify articles</s-text>
             <s-text>{report.contentCounts.matched} matched · {report.contentCounts.missing} missing · {report.contentCounts.review} need review · {report.contentCounts.destinationOnly} Shopify only</s-text>
           </>}
+          {report.mediaSelection && <s-text>{report.mediaSelection.requested} attachment IDs requested · {report.mediaSelection.unavailable} unavailable from WordPress</s-text>}
           {report.mediaCounts && <>
             <s-text>{report.mediaCounts.publicAttachments} public WordPress attachments · {report.mediaCounts.media} images and videos</s-text>
             <s-text>{report.mediaCounts.metadataMatched} metadata matches · {report.mediaCounts.missing} missing · {report.mediaCounts.review} need review</s-text>
