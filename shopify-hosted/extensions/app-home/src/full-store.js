@@ -156,7 +156,7 @@ async function runCatalogRows(plan,entity,config,summary,query,stop,progress,sav
  if(!products){
   for(const p of plan.products){
    const m=target.productMappings.get(sourceKey(plan.origin,p));
-   if(m?.id&&!p.issue)deps.set(p.handle,{handle:p.handle,destinationHandle:m.handle,existingId:m.id,sourceId:p.sourceId});
+   if(m?.id)deps.set(p.handle,{handle:p.handle,destinationHandle:m.handle,existingId:m.id,sourceId:p.sourceId});
   }
  }
  const eligible=[];
@@ -164,7 +164,10 @@ async function runCatalogRows(plan,entity,config,summary,query,stop,progress,sav
   if(row.issue){review(row,row.issue);continue}
   const m=mappings.get(sourceKey(plan.origin,row));
   if(m?.id){
-   if(!products&&config.mergeCollections&&row.expectedInput&&row.handles.every(h=>deps.has(h)))eligible.push({...row,existingId:m.id,destinationHandle:m.handle,input:row.expectedInput,mergeMembers:true});
+   if(!products&&config.mergeCollections&&row.expectedInput){
+    if(row.handles.some(h=>!deps.has(h))){review(row,translate('z4h'));continue}
+    eligible.push({...row,existingId:m.id,destinationHandle:m.handle,input:row.expectedInput,mergeMembers:true});
+   }
    else summaryRecord(summary,{handle:row.handle},'skipped');
    continue;
   }

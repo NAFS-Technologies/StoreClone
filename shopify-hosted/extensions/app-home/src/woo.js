@@ -156,7 +156,7 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
   const sampled=selectProducts(raw.map(p=>({...p,product_type:arr(p.categories)[0]?.name||''})),percentage);
   const selected=demo?sampled.slice(0,20):sampled;
   const handleCounts=new Map();for(const p of selected){const h=safeSlug(p.slug,p.id);handleCounts.set(h,(handleCounts.get(h)||0)+1)}
-  const products=[],warnings=[],byCategory=new Map(),brands=new Map(),seen=new Set();
+  const products=[],warnings=[],byCategory=new Map(),brands=new Map(),unverifiedMembers=new Set();
   const units={};
   if(fields.metadata!==false&&selected.some(p=>p.type==='variable'||p.weight||Object.values(p.dimensions||{}).some(Boolean))){
    for(const k of ['weight','dimension'])try{const r=await read('settings/products/woocommerce_'+k+'_unit');units[k]=r.body.value}catch{warnings.push('WooCommerce '+k+translate('z7x'))}
@@ -165,8 +165,7 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
     if(stop())throw Error(translate('y1t'));
     const handle=safeSlug(p.slug,p.id),row={handle,title:str(p.name)||'Product '+p.id,sourceId:'woo:'+p.id};
     try{
-      if(handleCounts.get(handle)>1||seen.has(handle))throw Error(translate('z7y'));
-      seen.add(handle);
+      if(handleCounts.get(handle)>1)throw Error(translate('z7y'));
       const identity=sourceIdentity(conn.url,row.sourceId),mapped=target.productMappings?.get(identity);
       if(target.productMappings?.has(identity)&&!mapped)throw Error(translate('y2v'));
       const existingId=mapped?.id||target.products.get(handle);
@@ -184,20 +183,28 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
         if(existingId){const {status,...expectedInput}=input;products.push({...row,existingId,destinationHandle:mapped.handle,expectedInput});}
         else products.push({...row,input});
       }
-      for(const c of arr(p.categories)){const a=byCategory.get(c.id)||[];a.push(handle);byCategory.set(c.id,a);}
-      for(const b of arr(p.brands)){if(!isId(b.id)||!str(b.name))continue;const a=brands.get(b.id)||{...b,name:b.name,slug:b.slug,handles:[]};a.handles.push(handle);brands.set(b.id,a)}
     }catch(e){products.push({...row,issue:e.message});}
+    // Full Store compares published source members independently of product field projection.
+    const unknown=auditExisting&&!['publish','draft','pending','private'].includes(p.status);
+    if(unknown)unverifiedMembers.add(handle);
+    const includeMember=auditExisting?p.status==='publish'||unknown:!products.at(-1).issue;
+    if(includeMember){
+      for(const c of arr(p.categories)){if(!isId(c?.id))continue;const a=byCategory.get(c.id)||[];a.push(handle);byCategory.set(c.id,a);}
+      for(const b of arr(p.brands)){if(!isId(b?.id)||!str(b.name))continue;const a=brands.get(b.id)||{...b,name:b.name,slug:b.slug,handles:[]};a.handles.push(handle);brands.set(b.id,a)}
+    }
     onPage(translate('t11'),products.length,selected.length);
   }
   const collections=[],occupied=new Set();
   if(brands.size&&fields.metadata!==false&&!demo&&fields.collections!==false){try{const terms=await wooPages(read,'products/brands',{cap:5000,stop});for(const b of terms){const prev=brands.get(b.id);if(prev&&str(b.name))brands.set(b.id,{...prev,...b,handles:prev.handles})}}catch{warnings.push(translate('z80'))}}
   if(!demo&&fields.collections!==false){
-    for(const [kind,c,handles] of [...categories.map(c=>['category',c,byCategory.get(c.id)||[]]),...[...brands].map(([id,b])=>['brand',{...b,id},b.handles])]){
+    for(const [kind,c,memberHandles] of [...categories.map(c=>['category',c,byCategory.get(c.id)||[]]),...[...brands].map(([id,b])=>['brand',{...b,id},b.handles])]){
+      const handles=uniq(memberHandles);
       if(!handles.length&&(kind!=='category'||percentage!==100))continue;
       let handle=safeSlug(kind==='brand'?'brand-'+(c.slug||c.name):c.slug,c.id);
       if(occupied.has(handle))handle=safeSlug(handle+'-'+kind+'-'+c.id,c.id);
       occupied.add(handle);
       const row={handle,title:c.name,sourceId:'woo:'+kind+':'+c.id,...(!handles.length?{emptySource:true}:{})};
+      if(handles.some(h=>handleCounts.get(h)>1||unverifiedMembers.has(h))){collections.push({...row,issue:translate('memberDeps'),needsReview:true});continue}
       const identity=sourceIdentity(conn.url,row.sourceId),mapped=target.collectionMappings?.get(identity);if(target.collectionMappings?.has(identity)&&!mapped){collections.push({...row,issue:translate('y2w')});continue}
       const existingId=mapped?.id||target.collections.get(handle);if(existingId&&(!auditExisting||!mapped)){collections.push({...row,existingId,...(mapped?{destinationHandle:mapped.handle}:{})});continue}
       if(handles.length>2500){collections.push({...row,issue:translate('y2x')});continue}

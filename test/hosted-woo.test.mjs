@@ -89,6 +89,22 @@ test('WooCommerce holds both new source records when catalog identities collide'
  });
  assert.deepEqual(results.map(row=>row.status),['review','review']);
 });
+test('Full Store holds collection membership when a source handle or publication status is ambiguous',async()=>{
+ const sourceRows=[
+  {...item,status:'publish',categories:[{id:4}]},
+  {...item,id:2,slug:'Cleanser',status:'publish',categories:[{id:8}]},
+  {...item,id:3,slug:'toner',categories:[{id:9}]},
+ ];
+ const terms=[{id:4,slug:'skin',name:'Skincare'},{id:8,slug:'face',name:'Face'},{id:9,slug:'toners',name:'Toners'}];
+ const fetch=async(url,opts)=>{
+  const path=new URL(url).pathname;
+  const rows=path.endsWith('/products')?sourceRows:path.endsWith('/categories')?terms:null;
+  return rows?new Response(JSON.stringify(rows),{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':'1'}}):fetcher(url,opts);
+ };
+ const plan=await prepareWooImport(conn,{auditExisting:true},dest,fetch);
+ assert.deepEqual(plan.collections.slice(0,3).map(c=>[c.handle,c.needsReview]),[['skin',true],['face',true],['toners',true]]);
+ assert.ok(plan.collections.every(c=>!c.input&&!c.emptySource));
+});
 test('hosted demo is bounded and never creates collections',async()=>{
  const plan=await prepareWooImport(conn,{demo:true,fields:{images:false}},dest,fetcher);assert.equal(plan.collections.length,0);assert.equal(plan.products[0].input.files,undefined);
 });

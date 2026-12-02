@@ -64,6 +64,81 @@ test('full-store workflow orders selected modules and validates configuration',(
  assert.throws(()=>fullStoreConfig({selected:['posts']}),/blog/);
  assert.throws(()=>fullStoreConfig({selected:[],fx:1}),/module/);
 });
+test('full-store collection sync adds a later-linked member even when its product fields need review',async t=>{
+ for(const kind of ['category','brand'])await t.test(kind,async()=>{
+  const m=target(),page=nodes=>({nodes,pageInfo:{hasNextPage:false}});
+  const term={id:7,name:'Fixture collection',slug:'fixture',description:''};
+  const sourceRow=(id,slug,status,price)=>({id,name:slug,slug,status,price,type:'simple',
+   categories:kind==='category'?[term]:[],brands:kind==='brand'?[term]:[]});
+  const products=[sourceRow(1,'existing','publish','10.00'),sourceRow(2,'later-linked','publish',''),sourceRow(3,'draft-only','draft','12.00')];
+  const product=(id,handle,linked=true)=>({id:`gid://shopify/Product/${id}`,handle,
+   metafield:linked?{value:JSON.stringify([conn.url,`woo:${id}`])}:null});
+  const existing=product(1,'existing'),later=product(2,'renamed-in-shopify',false),draft=product(3,'draft-only'),extra=product(4,'merchant-extra',false);
+  const collection={id:'gid://shopify/Collection/7',handle:kind==='brand'?'brand-fixture':'fixture',title:term.name,
+   descriptionHtml:'',updatedAt:'2026-12-01T00:00:00Z',metafield:{value:JSON.stringify([conn.url,`woo:${kind}:7`])}};
+  const nativeProducts=[existing,later,draft,extra],members=[existing.id,extra.id],catalogWrites=[];
+  let workspace=null;
+  const query=async(document,variables)=>{
+   if(document.startsWith('query ProductHandles'))return {products:page(nativeProducts)};
+   if(document.startsWith('query CollectionHandles'))return {collections:page([collection])};
+   if(document.startsWith('query WooDuplicateVariants'))return {productVariants:page([])};
+   if(document.startsWith('query ExistingCollection'))return {collectionByIdentifier:variables.handle===collection.handle?collection:null};
+   if(document.startsWith('query MappedCollectionMembers')){
+    assert.equal(variables.id,collection.id);
+    return {collection:{...collection,products:page(members.map(id=>({id})))}};
+   }
+   if(document.startsWith('query StoreCloneCollectionMembers'))return {nodes:variables.ids.map(id=>nativeProducts.find(row=>row.id===id)??null)};
+   if(document.startsWith('query ReadAppField')&&variables.key==='workspace_v1')return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:workspace}};
+   if(document.startsWith('mutation WriteAppField')&&variables.fields[0].key==='workspace_v1'){
+    const {value,compareDigest}=variables.fields[0];
+    assert.equal(compareDigest,workspace?.compareDigest??null);
+    workspace={value,compareDigest:String((Number(compareDigest)||0)+1)};
+    return {metafieldsSet:{metafields:[workspace],userErrors:[]}};
+   }
+   if(document.startsWith('mutation')&&!document.startsWith('mutation WriteAppField'))catalogWrites.push(document.match(/^mutation (\w+)/)?.[1]);
+   if(document.startsWith('mutation MergeCollectionMembers')){
+    assert.equal(variables.collection.id,collection.id);
+    assert.deepEqual(Object.keys(variables.collection),['id','sourcesToCreate']);
+    const additions=variables.collection.sourcesToCreate.flatMap(({source})=>source.inclusion.selections.map(({productId})=>productId));
+    assert.deepEqual(additions,[later.id]);
+    members.push(...additions);
+    return {collectionUpdate:{collection:{id:collection.id},userErrors:[],job:null}};
+   }
+   return m.query(document,variables);
+  };
+  const fetcher=(url,options)=>{
+   const path=new URL(url).pathname;
+   const rows=path.endsWith('/products/categories')?(kind==='category'?[term]:[]):path.endsWith('/products')?products:null;
+   return rows?Response.json(rows,{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':rows.length?'1':'0'}}):source()(url,options);
+  };
+  const options={query,fetcher,authorized:true};
+  const preview=()=>previewFullStore(conn,{selected:['collections'],mergeCollections:true,fields:{metadata:false,images:false}},options);
+  const run=plan=>executeFullStore(plan,conn,{...options,confirmed:true});
+
+  const missing=await run(await preview());
+  assert.equal(missing.state,'review');
+  assert.equal(missing.modules[0].review,1);
+  assert.match(missing.modules[0].exceptions[0].reason,/Source mapping or members missing/);
+  assert.deepEqual(catalogWrites,[]);
+  assert.deepEqual(members,[existing.id,extra.id]);
+
+  later.metafield=product(2,later.handle).metafield;
+  const linkedPreview=await preview();
+  assert.match(linkedPreview.catalog.products.find(row=>row.sourceId==='woo:2')?.issue??'',/Invalid price/);
+  assert.deepEqual(catalogWrites,[]);
+  const linked=await run(linkedPreview);
+  assert.equal(linked.state,'complete');
+  assert.equal(linked.modules[0].auditMissing,0);
+  assert.deepEqual(members,[existing.id,extra.id,later.id]);
+  assert.deepEqual(catalogWrites,['MergeCollectionMembers']);
+
+  const replay=await run(await preview());
+  assert.equal(replay.state,'complete');
+  assert.equal(replay.modules[0].auditMissing,0);
+  assert.deepEqual(members,[existing.id,extra.id,later.id]);
+  assert.deepEqual(catalogWrites,['MergeCollectionMembers']);
+ });
+});
 test('unified count preview and confirmed native migration retain no customer payload in report',async()=>{
  const m=target(),fetcher=source(),p=await previewFullStore(conn,{selected:['customers']},{query:m.query,fetcher,authorized:true});
  assert.equal(p.counts[0].total,1);assert.equal(m.writes,0);assert.ok(!JSON.stringify(p).includes(c.email));
