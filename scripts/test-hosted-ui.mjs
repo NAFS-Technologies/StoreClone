@@ -395,6 +395,15 @@ try{
      if(url.includes('/wp-json/wc/v3/customers')){
        const params=new URL(url).searchParams,per=Number(params.get('per_page')),page=Number(params.get('page'));
        const rows=[{id:1,email:'fixture@example.com',first_name:'Test',last_name:'Person',billing:{},shipping:{}}];
+       if(customerAction&&sessionStorage.getItem('mock-postcode-coverage')==='yes'){
+        const fields=params.get('_fields');
+        if(fields==='id'&&params.get('order')==='desc')return new Response(JSON.stringify([{id:2}]),{headers:{'X-WP-Total':'2','X-WP-TotalPages':'2'}});
+        if(fields!=='id,billing.country,billing.state,billing.postcode,shipping.country,shipping.state,shipping.postcode')throw Error('The postcode audit requested unexpected data');
+        return new Response(JSON.stringify([
+         {id:1,billing:{country:'BD',state:'BD-13',postcode:'1207'},shipping:{country:'BD',state:'BD-10',postcode:'1207'}},
+         {id:2,billing:{country:'BD',state:'BD-13',postcode:''},shipping:{country:'BD',state:'',postcode:'Other format'}},
+        ]),{headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
+       }
        if(customerAction&&sessionStorage.getItem('mock-missing-customer')==='yes')rows.push({
         id:2,email:'missing-customer@example.test',first_name:'Synthetic',last_name:'Customer',shipping:{},
         billing:{address_1:'Fixture Mailing Road',city:'Austin',country:'US',state:'TX',postcode:'78701',phone:'+15125550104'}
@@ -726,6 +735,16 @@ try{
  assert.doesNotMatch(missingCsv,/fixture@example\.com|Customer\/101/);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await page.evaluate(()=>sessionStorage.removeItem('mock-missing-customer'));
+ await page.evaluate(()=>sessionStorage.setItem('mock-postcode-coverage','yes'));
+ await field('Audit scope','postcodes');
+ await action('Check postcode coverage');
+ await page.getByText('2 WooCommerce customers checked',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('Dhaka · 2 address records · 1 four-digit postcodes · 1 missing · 0 other formats',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('Postcodes shared by Dhaka and other known districts · 1',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('Address records with shared postcodes · Dhaka 1 · Other known districts 1',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await page.locator('s-button[download]').count(),0);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.evaluate(()=>sessionStorage.removeItem('mock-postcode-coverage'));
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);
  await page.goto(base+'/catalog-audit');

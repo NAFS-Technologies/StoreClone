@@ -55,18 +55,19 @@ export async function customerIndex(query,stop){
   return {count,keys};
 }
 
-export async function* customerCohort(conn,fetcher,stop){
+export async function* customerCohort(conn,fetcher,stop,fields){
   checkStop(stop);
   // WooCommerce sorts customers by numeric ID. Newer IDs go in the next scan.
   const newest=await sourcePage(conn,'customers',1,fetcher,{order:'desc',_fields:'id'},1);
   const {total}=pageCheck(newest,1,1),upper=newest.body[0]?.id??0;
   if(total>MAX_CUSTOMERS||upper<total)throw incomplete();
   const pages=Math.ceil(total/100);
+  const projection=fields?{_fields:fields}:{};
   let seen=0,last=0;
   for(let page=1;page<=pages;page+=4){
     checkStop(stop);
     // Drain the current batch before exposing errors or allowing another scan.
-    const batch=await Promise.allSettled(Array.from({length:Math.min(4,pages-page+1)},(_,i)=>sourcePage(conn,'customers',page+i,fetcher)));
+    const batch=await Promise.allSettled(Array.from({length:Math.min(4,pages-page+1)},(_,i)=>sourcePage(conn,'customers',page+i,fetcher,projection)));
     for(const [i,result] of batch.entries()){
       checkStop(stop);
       if(result.status==='rejected')throw result.reason;

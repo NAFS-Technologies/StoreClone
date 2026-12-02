@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {prepareMissingCustomerCsv} from '../shopify-hosted/extensions/app-home/src/customer-bulk.js';
 import {prepareCustomerAuditCsv,readCustomerAuditPage} from '../shopify-hosted/extensions/customer-audit/src/customer-audit.js';
+import {prepareBangladeshPostcodeCoverage} from '../shopify-hosted/extensions/customer-audit/src/postcode-audit.js';
 import {fingerprint} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
 
 const conn={url:'https://merchant.example',key:'fixture-key',secret:'fixture-secret'};
@@ -321,4 +322,90 @@ test('targeted audit validates the full source page and checks only the five sam
   }
   return response;
  }}),/Destination changed/);
+});
+
+const expectedPostcodeFields='id,billing.country,billing.state,billing.postcode,shipping.country,shipping.state,shipping.postcode';
+const postcodeAddress=(state='',postcode='',country='BD')=>({country,state,postcode});
+const blankPostcodeAddress=postcodeAddress('','','');
+const readPostcodeShop=(destination=shop)=>document=>{
+ assert.match(document,/^query HistoryPermissions/);
+ return {shop:destination,currentAppInstallation:{accessScopes:[{handle:'read_customers'}]}};
+};
+const postcodeSource=(rows,calls=[])=>async(raw,options)=>{
+ const {origin,pathname,searchParams}=new URL(raw);
+ assert.equal(origin,conn.url);
+ assert.match(pathname,/\/wp-json\/wc\/v3\/customers$/);
+ assert.equal(options.method,'GET');
+ assert.equal(searchParams.get('orderby'),'id');
+ const page=Number(searchParams.get('page'));
+ if(initialPage(raw)){
+  assert.equal(page,1);
+  assert.equal(searchParams.get('per_page'),'1');
+  assert.equal(searchParams.get('_fields'),'id');
+  calls.push('newest');
+  return wooResponse(rows.slice(-1).map(({id})=>({id})),rows.length,1);
+ }
+ assert.equal(searchParams.get('order'),'asc');
+ assert.equal(searchParams.get('per_page'),'100');
+ assert.deepEqual(searchParams.get('_fields')?.split(',').sort(),expectedPostcodeFields.split(',').sort());
+ calls.push(page);
+ return wooResponse(rows.slice((page-1)*100,page*100),rows.length);
+};
+
+test('postcode coverage counts both Bangladesh address roles and reports only aggregates',async()=>{
+ const specimens=[
+  [postcodeAddress('BD-13','1207'),postcodeAddress('BD-01','1207')],
+  [postcodeAddress('BD-13','1207'),postcodeAddress('BD-64','2122')],
+  [postcodeAddress('BD-13','0123'),postcodeAddress('BD-02')],
+  [postcodeAddress('BD-13'),postcodeAddress('BD-44','12 07')],
+  [postcodeAddress('BD-65','9999'),postcodeAddress('Dhaka','1207')],
+  [postcodeAddress('NY','10001','US'),postcodeAddress('BD-00')],
+  [postcodeAddress('BD-01','1207'),postcodeAddress('BD-13','2122')],
+  [postcodeAddress('','abc'),blankPostcodeAddress],
+ ];
+ const rows=Array.from({length:101},(_,i)=>{
+  const [billing,shipping]=specimens[i]??[blankPostcodeAddress,blankPostcodeAddress];
+  return {id:701+i,billing,shipping,email:'private-postcode-fixture@example.test'};
+ });
+ const calls=[],progress=[];
+ let shopReads=0;
+ const readShop=readPostcodeShop();
+ const result=await prepareBangladeshPostcodeCoverage(conn,{
+  query:document=>{shopReads++;return readShop(document)},
+  fetcher:postcodeSource(rows,calls),progress:(n,total)=>progress.push([n,total])
+ });
+ assert.deepEqual(calls,['newest',1,2]);
+ assert.equal(shopReads,2);
+ assert.deepEqual(progress.at(-1),[101,101]);
+ assert.deepEqual(result,{
+  shop,sourceCustomers:101,
+  groups:{
+   dhaka:{addresses:5,fourDigit:3,missing:1,invalid:1},
+   outside:{addresses:5,fourDigit:3,missing:1,invalid:1},
+   unknown:{addresses:4,fourDigit:2,missing:1,invalid:1}
+  },
+  overlap:{postcodes:2,dhakaAddresses:3,outsideAddresses:3}
+ });
+ assert.doesNotMatch(JSON.stringify(result),/1207|2122|9999|10001|private-postcode-fixture|fixture-secret/);
+});
+
+test('postcode coverage fails closed for malformed addresses, a short page, cancellation or shop drift',async()=>{
+ const row={id:701,billing:postcodeAddress('BD-13','1207'),shipping:blankPostcodeAddress};
+ const query=readPostcodeShop();
+ for(const malformed of [{...row,shipping:null},{...row,billing:[]},{id:row.id,billing:row.billing}]){
+  await assert.rejects(prepareBangladeshPostcodeCoverage(conn,{query,fetcher:postcodeSource([malformed])}));
+ }
+ const checkedPage=postcodeSource([row]);
+ await assert.rejects(prepareBangladeshPostcodeCoverage(conn,{
+  query,fetcher:async(raw,options)=>initialPage(raw)?checkedPage(raw,options):wooResponse([],1)
+ }));
+ let stopped=false;
+ await assert.rejects(prepareBangladeshPostcodeCoverage(conn,{
+  query,fetcher:postcodeSource([row]),stop:()=>stopped,progress:()=>{stopped=true}
+ }));
+ let reads=0;
+ await assert.rejects(prepareBangladeshPostcodeCoverage(conn,{
+  query:document=>readPostcodeShop(++reads===1?shop:{...shop,myshopifyDomain:'other.myshopify.com'})(document),
+  fetcher:postcodeSource([row])
+ }),/destination changed/i);
 });

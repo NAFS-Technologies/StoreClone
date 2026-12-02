@@ -5,6 +5,7 @@ import {prepareMissingCustomerCsv} from '../../app-home/src/customer-bulk.js';
 import {exportCsv} from '../../app-home/src/history-normalize.js';
 import {csvDownloadUrl} from '../../app-home/src/workspace.js';
 import {prepareCustomerAuditCsv,readCustomerAuditPage} from './customer-audit.js';
+import {prepareBangladeshPostcodeCoverage} from './postcode-audit.js';
 
 export default async()=>render(<CustomerAudit/>,document.body);
 
@@ -25,9 +26,9 @@ function CustomerAudit(){
  const active=useRef(true);
  const stop=useRef(false);
  const running=useRef(false);
- const pageMode=scope==='page',missingMode=scope==='missing',pageNumber=Number(page);
+ const pageMode=scope==='page',missingMode=scope==='missing',postcodeMode=scope==='postcodes',pageNumber=Number(page);
  const validPage=Number.isSafeInteger(pageNumber)&&pageNumber>=1&&pageNumber<=10000;
- const file=report?.files[part];
+ const file=report?.files?.[part];
  const href=useMemo(()=>file?csvDownloadUrl(file.csv):'', [file]);
  useEffect(()=>{
   active.current=true;
@@ -59,7 +60,7 @@ function CustomerAudit(){
     const next=await readCustomerAuditPage(connection,{...options,page:pageNumber,demo});
     if(active.current&&!stop.current)setPreview(next);
    }else{
-    const prepare=missingMode?prepareMissingCustomerCsv:prepareCustomerAuditCsv;
+    const prepare=missingMode?prepareMissingCustomerCsv:postcodeMode?prepareBangladeshPostcodeCoverage:prepareCustomerAuditCsv;
     const next=await prepare(connection,options);
     if(active.current&&!stop.current)setReport(next);
    }
@@ -91,7 +92,7 @@ function CustomerAudit(){
 
  return <s-admin-action heading="StoreClone customer audit">
   <s-stack gap="base">
-   <s-paragraph>{missingMode?'Prepare an import CSV for customers missing from this store. The CSV contains customer names and contact details.':'Compare WooCommerce customer fields with this Shopify store. The CSV contains source hashes and match statuses.'}</s-paragraph>
+   <s-paragraph>{missingMode?'Prepare an import CSV for customers missing from this store. The CSV contains customer names and contact details.':postcodeMode?'Count postcodes in WooCommerce billing and shipping addresses for Bangladesh.':'Compare WooCommerce customer fields with this Shopify store. The CSV contains source hashes and match statuses.'}</s-paragraph>
    {error&&<s-banner tone="critical">{error}</s-banner>}
    {!connection?<WooConnect disabled={busy} source={source} setSource={setSource} session={session} setSession={setSession} onConnect={setConnection}/>:<>
     <s-text>Source {connection.url}</s-text>
@@ -99,6 +100,7 @@ function CustomerAudit(){
      <s-option value="all">All customers</s-option>
      <s-option value="page">Source page</s-option>
      <s-option value="missing">Missing customers</s-option>
+     <s-option value="postcodes">Bangladesh postcode coverage</s-option>
     </s-select>
     {pageMode&&<>
      <s-number-field label="Source page" value={page} min={1} max={10000} disabled={busy} onInput={event=>{setPage(event.currentTarget.value);resetReport()}}/>
@@ -114,6 +116,15 @@ function CustomerAudit(){
      <s-button disabled={busy} onClick={audit}>Scan source page</s-button>
     </>}
     {report&&<>
+     {report.groups&&<>
+      <s-text>{report.sourceCustomers} WooCommerce customers checked</s-text>
+      {Object.entries({dhaka:'Dhaka',outside:'Other known districts',unknown:'District unknown'}).map(([key,label])=>{
+       const group=report.groups[key];
+       return <s-text key={key}>{label} · {group.addresses} address records · {group.fourDigit} four-digit postcodes · {group.missing} missing · {group.invalid} other formats</s-text>;
+      })}
+      <s-text>Postcodes shared by Dhaka and other known districts · {report.overlap.postcodes}</s-text>
+      <s-text>Address records with shared postcodes · Dhaka {report.overlap.dhakaAddresses} · Other known districts {report.overlap.outsideAddresses}</s-text>
+     </>}
      {report.counts&&<>
       <s-text>{report.counts.source} source · {report.counts.destination} in Shopify</s-text>
       {missingMode?<>
@@ -137,7 +148,7 @@ function CustomerAudit(){
   {connection&&(preview?<s-button slot="primary-action" variant="primary"
     disabled={excluded.size>=preview.records.length||!!report} onClick={prepareSelection}>Prepare selected CSV</s-button>:
     <s-button slot="primary-action" variant="primary" disabled={busy||pageMode&&!validPage}
-      loading={busy} onClick={audit}>{pageMode?'Scan source page':missingMode?'Prepare missing customer CSV':'Audit all customers'}</s-button>)}
+      loading={busy} onClick={audit}>{pageMode?'Scan source page':missingMode?'Prepare missing customer CSV':postcodeMode?'Check postcode coverage':'Audit all customers'}</s-button>)}
   <s-button slot="secondary-actions" onClick={()=>{stop.current=true;globalThis.shopify.close()}}>Close</s-button>
  </s-admin-action>;
 }
