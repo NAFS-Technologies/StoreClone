@@ -12,6 +12,7 @@ const locale=await readFile(new URL('extensions/app-home/locales/en.default.json
 const extensions=[
  {handle:'app-home',title:'Hosted App Home',entry:'AppHome.jsx',target:'admin.app.home.render',minimumKeys:101},
  {handle:'customer-audit',title:'Customer audit action',entry:'CustomerAudit.jsx',target:'admin.customer-index.action.render',minimumKeys:0,auditOnly:true},
+ {handle:'customer-district-backfill',title:'Customer district backfill action',entry:'CustomerDistrictBackfill.jsx',target:'admin.customer-index.action.render',minimumKeys:0,allowedMutation:'StoreCloneDistrictBackfill'},
  {handle:'catalog-audit',title:'Catalog audit action',entry:'CatalogAudit.jsx',target:'admin.product-index.action.render',minimumKeys:0,auditOnly:true},
  {handle:'order-audit',title:'Order audit action',entry:'OrderAudit.jsx',target:'admin.order-index.action.render',minimumKeys:0,auditOnly:true},
  {handle:'discount-audit',title:'Discount audit action',entry:'DiscountAudit.jsx',target:'admin.discount-index.action.render',minimumKeys:0,auditOnly:true}
@@ -109,7 +110,7 @@ function compactGraphql(source){
 const compress={passes:2,reduce_funcs:false};
 const experimentalRepairs=new Set(['RecordImportedPayment','ImportHistoricalFulfillment','ImportOfflineRefund']);
 
-async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly}){
+async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly,allowedMutation}){
  const root=new URL('extensions/'+handle+'/',base);
  const sourceRoot=new URL('src/',root);
  const {localeBytes,keys}=await checkLocale(sourceRoot,title,minimumKeys);
@@ -122,7 +123,7 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
  // Register the same Remote DOM target and preserve the Admin runtime syntax.
  const result=await build({
   stdin:{contents:'import init from "./'+entry+'";shopify.extend("'+target+'",(...args)=>init(...args));',resolveDir:fileURLToPath(sourceRoot),sourcefile:handle+'-entry.js'},
-  define:{STORECLONE_PRODUCTION:'true',STORECLONE_AUDIT_ONLY:String(!!auditOnly)},
+  define:{STORECLONE_PRODUCTION:'true',STORECLONE_AUDIT_ONLY:String(Boolean(auditOnly||allowedMutation))},
   outfile,bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',jsxImportSource:'preact',target:'es2022',minify:true,metafile:true,sourcemap:'external',logLevel:'warning'
  });
  // Chain the source maps through both optimizer passes.
@@ -140,18 +141,24 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
   },
   sourceMap:{content:optimized.map,filename}
  });
+ let foundAllowedMutation=false;
  for(const token of tokenizer(code,{ecmaVersion:'latest'})){
   if(token.type.label!=='string'&&token.type.label!=='template')continue;
   const name=documents.names[token.value]??/^mutation\s+(\w+)/.exec(token.value)?.[1];
   assert.ok(!experimentalRepairs.has(name),'Experimental order repair in '+title+' bundle: '+name);
   if(auditOnly)assert.ok(!/^mutation(?:\s|[{(])/.test(token.value),'Mutation in '+title+' bundle: '+name);
+  if(allowedMutation&&/^mutation(?:\s|[{(])/.test(token.value)){
+   assert.equal(name,allowedMutation,'Unexpected mutation in '+title+' bundle');
+   foundAllowedMutation=true;
+  }
  }
+ if(allowedMutation)assert.ok(foundAllowedMutation,'Missing expected mutation in '+title+' bundle');
  // Match Shopify CLI's bundle compression and quality.
  const js=Buffer.from(code),compressed=brotliCompressSync(js,{params:{[constants.BROTLI_PARAM_QUALITY]:11}}).length;
  console.log(title+' bundle: '+js.length+' bytes minified, '+compressed+' bytes Brotli (64 KiB Shopify limit).');
  console.log(keys.size+' native locale messages validated ('+localeBytes+' bytes); '+(64*1024-compressed)+' bytes of bundle headroom.');
  return {dist,outfile,js,debugMap:{...JSON.parse(map),x_storeclone_operations:documents.names},metafile:result.metafile,
-  handle,title,compressed,localeDir:auditOnly?new URL('locales/',root):null};
+  handle,title,compressed,localeDir:handle!=='app-home'?new URL('locales/',root):null};
 }
 
 const bundles=[];

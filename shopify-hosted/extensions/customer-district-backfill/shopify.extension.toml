@@ -1,0 +1,11 @@
+api_version = "2026-10"
+
+[[extensions]]
+name = "StoreClone district backfill"
+handle = "customer-district-backfill"
+uid = "2093f320-aa2d-c045-92c6-bc5e88437688d0223971"
+type = "ui_extension"
+
+[[extensions.targeting]]
+module = "./src/CustomerDistrictBackfill.jsx"
+target = "admin.customer-index.action.render"

@@ -25,6 +25,8 @@ In a customer migration, **Keep Bangladesh district metadata** allows new profil
 
 The full customer audit previews existing profiles that could receive district metadata. Eligibility requires a verified source link, an explicitly absent metafield, and one exact native address for each missing district role. The CSV records each address check and backfill status.
 
+Open **Customers → More actions → StoreClone district backfill** to preview eligible profiles and select the ones to backfill. StoreClone rechecks the WooCommerce source and the Shopify profile before saving each batch. It creates missing district metadata, preserves the native addresses and default address, and reads back every write. Existing matching metadata is verified on replay, and conflicts go to review.
+
 Open **Products → More actions → StoreClone catalog audit** to compare current WooCommerce products and variants with their Shopify records. Choose a Shopify location to verify available quantities. Select **Include collections and their members** to check WooCommerce categories, brands and Shopify collection membership. The CSV includes field results, unmatched records and duplicate identifier evidence.
 
 For older WooCommerce imports, the catalog CSV can show provisional comparisons when handle, title and unique variant evidence agree. Verify the source link before using these records in a sync.

@@ -9,6 +9,8 @@ const source=readFileSync('shopify-hosted/extensions/app-home/dist/app-home.js')
 const operationNames=JSON.parse(readFileSync('shopify-hosted/extensions/app-home/dist/app-home.js.map','utf8')).x_storeclone_operations;
 const customerSource=readFileSync('shopify-hosted/extensions/customer-audit/dist/customer-audit.js');
 const customerOperationNames=JSON.parse(readFileSync('shopify-hosted/extensions/customer-audit/dist/customer-audit.js.map','utf8')).x_storeclone_operations;
+const districtSource=readFileSync('shopify-hosted/extensions/customer-district-backfill/dist/customer-district-backfill.js');
+const districtOperationNames=JSON.parse(readFileSync('shopify-hosted/extensions/customer-district-backfill/dist/customer-district-backfill.js.map','utf8')).x_storeclone_operations;
 const catalogSource=readFileSync('shopify-hosted/extensions/catalog-audit/dist/catalog-audit.js');
 const catalogOperationNames=JSON.parse(readFileSync('shopify-hosted/extensions/catalog-audit/dist/catalog-audit.js.map','utf8')).x_storeclone_operations;
 const orderSource=readFileSync('shopify-hosted/extensions/order-audit/dist/order-audit.js');
@@ -20,11 +22,15 @@ const translations=JSON.parse(readFileSync('shopify-hosted/extensions/app-home/l
 const auditHash=createHash('sha256').update(JSON.stringify(['https://source.example.com','orders',73])).digest('hex');
 const auditTag='scwoo-'+auditHash.slice(0,48);
 const customerAuditTag='scwoo-'+createHash('sha256').update(JSON.stringify(['https://source.example.com','customers',1])).digest('hex').slice(0,48);
+const secondCustomerAuditTag='scwoo-'+createHash('sha256').update(JSON.stringify(['https://source.example.com','customers',2])).digest('hex').slice(0,48);
+const districtAddressKey=JSON.stringify(['','','','district fixture road','','dhaka','','bd','1207','']);
+const districtValue={version:1,addresses:[['billing','BD-13',createHash('sha256').update(JSON.stringify(districtAddressKey)).digest('hex')]]};
 const discountCases=[{id:301,code:'synthetic-exact-coupon',amount:'7.00'},{id:302,code:'synthetic-drift-coupon',amount:'9.00'}]
  .map(row=>({...row,hash:createHash('sha256').update(JSON.stringify(['https://source.example.com','coupons',row.id])).digest('hex')}));
 const mediaFilename=(id,extension)=>'storeclone-'+createHash('sha256').update(JSON.stringify(['https://source.example.com','media',id])).digest('hex').slice(0,32)+'.'+extension;
 const inlineFilename=mediaFilename(21,'webp'),videoFilename=mediaFilename(22,'mp4');
-const bundles={'/bundle.js':source,'/customer-audit.js':customerSource,'/catalog-audit.js':catalogSource,'/order-audit.js':orderSource,'/discount-audit.js':discountSource};
+const bundles={'/bundle.js':source,'/customer-audit.js':customerSource,'/customer-district-backfill.js':districtSource,
+ '/catalog-audit.js':catalogSource,'/order-audit.js':orderSource,'/discount-audit.js':discountSource};
 const server=createServer((req,res)=>{
  if(Object.hasOwn(bundles,req.url)){
   res.writeHead(200,{'Content-Type':'text/javascript'});
@@ -41,16 +47,18 @@ try{
  browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})});
  const page=await browser.newPage();
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
- await page.addInitScript(({messages,auditTag,customerAuditTag,discountCases,operationNames,customerOperationNames,catalogOperationNames,orderOperationNames,discountOperationNames,inlineFilename,videoFilename})=>{
+ await page.addInitScript(({messages,auditTag,customerAuditTag,secondCustomerAuditTag,districtValue,discountCases,operationNames,customerOperationNames,districtOperationNames,catalogOperationNames,orderOperationNames,discountOperationNames,inlineFilename,videoFilename})=>{
    // This tests the compiled Preact flow with mocked Shopify host services, not
    // the visual appearance of the real extension-native Admin renderer.
    const writes=[];let saved=null,digest=null,rev=0,history=null,historyDigest=null,historyRev=0,fullRun=null,fullDigest=null,fullRev=0,customer=null;
    const customerAction=location.pathname==='/customer-audit';
+   const districtAction=location.pathname==='/customer-district-backfill';
    const catalogAction=location.pathname==='/catalog-audit';
    const orderAction=location.pathname==='/order-audit';
    const discountAction=location.pathname==='/discount-audit';
    const nativeAudit=customerAction||catalogAction||orderAction||discountAction;
-   const storagePrefix=discountAction?'mock-discount-audit-storage:':orderAction?'mock-order-audit-storage:':catalogAction?'mock-catalog-audit-storage:':customerAction?'mock-audit-storage:':'mock-storage:';
+   const storagePrefix=discountAction?'mock-discount-audit-storage:':orderAction?'mock-order-audit-storage:':catalogAction?'mock-catalog-audit-storage:':
+    districtAction?'mock-district-backfill-storage:':customerAction?'mock-audit-storage:':'mock-storage:';
    window.__writes=writes;
    const catalogReads=[],catalogSourceReads=[],wooStamps=[];
    window.__catalogReads=catalogReads;
@@ -62,9 +70,13 @@ try{
    window.__orderSourceReads=orderSourceReads;
    const discountReads=[];
    window.__discountReads=discountReads;
+   const districtReads=[],districtIncludes=[];
+   window.__districtReads=districtReads;
+   window.__districtIncludes=districtIncludes;
    window.shopify={i18n:{translate(key){if(typeof messages[key]!=='string')throw Error('Missing translation: '+key);return messages[key]}},auth:{idToken:async()=>['header',btoa(JSON.stringify({sub:'fixture-shopify-staff'})),'signature'].join('.')},storage:{get:async k=>JSON.parse(localStorage.getItem(storagePrefix+k)),set:async(k,v)=>localStorage.setItem(storagePrefix+k,JSON.stringify(v)),delete:async k=>localStorage.removeItem(storagePrefix+k)},loading(){},toast:{show(){}},resourcePicker:async()=>undefined,close(){window.__closed=true}};
    window.shopify.extend=(target,init)=>{
-     const requested=discountAction?'admin.discount-index.action.render':orderAction?'admin.order-index.action.render':catalogAction?'admin.product-index.action.render':customerAction?'admin.customer-index.action.render':'admin.app.home.render';
+     const requested=discountAction?'admin.discount-index.action.render':orderAction?'admin.order-index.action.render':
+      catalogAction?'admin.product-index.action.render':customerAction||districtAction?'admin.customer-index.action.render':'admin.app.home.render';
      if(target!==requested)throw Error('Unexpected Shopify extension target '+target);
      return init();
    };
@@ -147,6 +159,13 @@ try{
    const isOrderAuditFixture=()=>orderAction||isLinkFixture()&&sessionStorage.getItem('mock-order-audit')==='yes';
    const customerAuditProfile={id:'gid://shopify/Customer/101',updatedAt:'2026-12-01T00:00:00Z',firstName:'Test',lastName:'Changed',tags:[customerAuditTag],defaultEmailAddress:{emailAddress:'fixture@example.com'},
     addressesV2:closedPage([{id:'gid://shopify/MailingAddress/101',address1:'District Fixture Road',city:'Dhaka',countryCodeV2:'BD',zip:'1207'}]),wooDistricts:null};
+   const districtProfiles=[
+    {...customerAuditProfile,defaultAddress:{id:'gid://shopify/MailingAddress/101'}},
+    {...customerAuditProfile,id:'gid://shopify/Customer/102',tags:[secondCustomerAuditTag],defaultEmailAddress:{emailAddress:'other-district@example.test'},
+     defaultAddress:{id:'gid://shopify/MailingAddress/102'},addressesV2:closedPage([{
+      ...customerAuditProfile.addressesV2.nodes[0],id:'gid://shopify/MailingAddress/102',address1:'Other District Fixture Road'
+     }])}
+   ];
    const isCutover=()=>location.pathname==='/cutover';
    let wordpressPage=null;
    const money=amount=>({shopMoney:{amount,currencyCode:'USD'}});
@@ -172,11 +191,15 @@ try{
      const url=String(input);
      if(url.startsWith('shopify:admin/')){
        const {query:document,variables}=JSON.parse(opts.body);let data;
-       const name=(discountAction?discountOperationNames:orderAction?orderOperationNames:catalogAction?catalogOperationNames:customerAction?customerOperationNames:operationNames)[document];
+       const name=(discountAction?discountOperationNames:orderAction?orderOperationNames:catalogAction?catalogOperationNames:
+        districtAction?districtOperationNames:customerAction?customerOperationNames:operationNames)[document];
        const query=!name?document:document.startsWith('{')?'query '+name+document:
         document.replace(/^(query|mutation)(?: \w+)?/,'$1 '+name);
        if(nativeAudit&&(!/^\s*(?:query(?=[\s({])|\{)/.test(document)||/\b(?:mutation|subscription)\b/.test(document))){
          writes.push({unexpectedMutation:true});throw Error('Native audit admitted a non-query operation');
+       }
+       if(districtAction&&!/^query\b/.test(query)&&!/^mutation StoreCloneDistrictBackfill\b/.test(query)){
+         writes.push({unexpectedMutation:true});throw Error('District action admitted an unrelated write');
        }
        if(catalogAction&&/^query StoreClone(?:Catalog|Collection|Redirect)/.test(query))catalogReads.push({name:/^query (\w+)/.exec(query)[1],variables});
        if(orderAction)orderReads.push(/^query (\w+)/.exec(query)?.[1]);
@@ -298,6 +321,30 @@ try{
        else if((query.startsWith('mutation WriteAppField')&&variables.fields[0].key==='history_pending_v1')){const f=variables.fields[0];if(f.compareDigest!==historyDigest)throw Error('History checkpoint mismatch');history=JSON.parse(f.value);historyDigest='h'+(++historyRev);data={metafieldsSet:{metafields:[{compareDigest:historyDigest}],userErrors:[]}}}
        else if(query.startsWith('query HistoryCustomer'))data={customers:{nodes:variables.q.includes(customerAuditTag)&&customerAction?[customerAuditProfile]:customer?[customer]:[],pageInfo:{hasNextPage:false}}};
        else if(query.startsWith('query MergeCustomer'))data={customer:variables.id===customerAuditProfile.id?customerAuditProfile:customer};
+       else if(districtAction&&query.startsWith('query WooBulkCustomerLatest'))data={customers:closedPage([{id:districtProfiles[1].id}])};
+       else if(districtAction&&query.startsWith('query WooBulkCustomerCount')){
+         if(variables.q!=='id:<=102')throw Error('Unbounded district customer count');
+         data={customersCount:exactCount(2)};
+       }
+       else if(districtAction&&query.startsWith('query WooBulkCustomerIdentities')){
+         if(variables.q!=='id:<=102')throw Error('Unbounded district customer index');
+         data={customers:closedPage(districtProfiles)};
+       }
+       else if(districtAction&&query.startsWith('query WooCustomerAuditProfiles')){
+         if(!query.includes('defaultAddress{id}')||!query.includes('key:"woo_address_districts"'))throw Error('Incomplete district customer read');
+         const nodes=variables.ids.map(id=>districtProfiles.find(profile=>profile.id===id)??null);
+         districtReads.push({ids:variables.ids,metadata:nodes.map(profile=>profile?.wooDistricts?.jsonValue??null)});
+         data={nodes};
+       }
+       else if(districtAction&&query.startsWith('mutation StoreCloneDistrictBackfill')){
+         const [field]=variables.fields;
+         const expected={namespace:'$app',key:'woo_address_districts',type:'json',value:JSON.stringify(districtValue),ownerId:districtProfiles[0].id,compareDigest:null};
+         if(variables.fields.length!==1||Object.keys(field).length!==Object.keys(expected).length||
+          Object.entries(expected).some(([key,value])=>field[key]!==value)||districtProfiles[0].wooDistricts!==null)throw Error('Unexpected district write');
+         districtProfiles[0].wooDistricts={jsonValue:JSON.parse(field.value)};
+         writes.push(field);
+         data={metafieldsSet:{metafields:[{compareDigest:'district-fixture-digest'}],userErrors:[]}};
+       }
        else if(customerAction&&query.startsWith('query WooBulkCustomerLatest'))data={customers:{nodes:[{id:customerAuditProfile.id}]}};
        else if(customerAction&&query.startsWith('query WooBulkCustomerCount')){if(variables.q!=='id:<=101')throw Error('Unbounded customer count');data={customersCount:{count:1,precision:'EXACT'}};}
        else if(customerAction&&query.startsWith('query WooBulkCustomerIdentities')){if(variables.q!=='id:<=101')throw Error('Unbounded customer index');data={customers:{nodes:[customerAuditProfile],pageInfo:{hasNextPage:false}}};}
@@ -395,8 +442,18 @@ try{
      }
      if(url.includes('/wp-json/wc/v3/customers')){
        const params=new URL(url).searchParams,per=Number(params.get('per_page')),page=Number(params.get('page'));
-       const billing=customerAction?{address_1:'District Fixture Road',city:'Dhaka',country:'BD',state:'BD-13',postcode:'1207'}:{};
-       const rows=[{id:1,email:'fixture@example.com',first_name:'Test',last_name:'Person',billing,shipping:{}}];
+       const billing=customerAction||districtAction?{address_1:'District Fixture Road',city:'Dhaka',country:'BD',state:'BD-13',postcode:'1207'}:{};
+       let rows=[{id:1,email:'fixture@example.com',first_name:'Test',last_name:'Person',billing,shipping:{}}];
+       if(districtAction){
+        rows.push({id:2,email:'other-district@example.test',first_name:'Test',last_name:'Person',shipping:{},
+         billing:{...billing,address_1:'Other District Fixture Road'}});
+        const include=params.get('include');
+        if(include){
+         if(include!=='1'||per!==1||page!==1||params.get('order')!=='asc')throw Error('District apply must refetch only the selected customer');
+         districtIncludes.push(include);
+         rows=rows.filter(row=>String(row.id)===include);
+        }
+       }
        if(customerAction&&sessionStorage.getItem('mock-postcode-coverage')==='yes'){
         const fields=params.get('_fields');
         if(fields==='id'&&params.get('order')==='desc')return new Response(JSON.stringify([{id:2}]),{headers:{'X-WP-Total':'2','X-WP-TotalPages':'2'}});
@@ -479,7 +536,7 @@ try{
      if(url.startsWith('https://source.example.com/'))return new Response(JSON.stringify(new URL(url).pathname==='/collections.json'?{collections:[]}:{products}),{status:200,headers:{'Content-Type':'application/json'}});
      return original(input,opts);
    };
- },{messages:translations,auditTag,customerAuditTag,discountCases,operationNames,customerOperationNames,catalogOperationNames,orderOperationNames,discountOperationNames,inlineFilename,videoFilename});
+ },{messages:translations,auditTag,customerAuditTag,secondCustomerAuditTag,districtValue,discountCases,operationNames,customerOperationNames,districtOperationNames,catalogOperationNames,orderOperationNames,discountOperationNames,inlineFilename,videoFilename});
  await page.goto(base);
  const heading=async text=>page.waitForFunction(t=>document.querySelector('s-page')?.getAttribute('heading')===t,text,{timeout:15000});
  const action=async text=>{const target=page.locator('s-page s-button,s-admin-action s-button').filter({hasText:text}).first();assert.equal(await target.evaluate(el=>el.disabled),false,text+' must be enabled');return target.evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})))};
@@ -753,6 +810,58 @@ try{
  assert.equal(await page.locator('s-button[download]').count(),0);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await page.evaluate(()=>sessionStorage.removeItem('mock-postcode-coverage'));
+ await action('Close');
+ assert.equal(await page.evaluate(()=>window.__closed),true);
+ await page.goto(base+'/customer-district-backfill');
+ const districtPanel=page.locator('s-admin-action[heading="Backfill WooCommerce districts"]');
+ await districtPanel.waitFor({state:'attached'});
+ await field('Passphrase (16–256 characters)',phrase);await action('Unlock saved connection');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ const districtCustomer=districtPanel.locator('s-checkbox[label="WooCommerce customer 1 · Billing"]');
+ const unselectedDistrictCustomer=districtPanel.locator('s-checkbox[label="WooCommerce customer 2 · Billing"]');
+ const districtConfirmLabel='I confirm saving district metadata for the 1 selected customers';
+ const districtConfirm=districtPanel.locator('s-checkbox[label="'+districtConfirmLabel+'"]');
+ const saveDistrict=districtPanel.locator('s-button').filter({hasText:'Save district metadata'});
+ assert.equal(await districtCustomer.count(),0);
+ assert.deepEqual(await page.evaluate(()=>window.__districtReads),[]);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await action('Preview');
+ await districtPanel.getByText('2 eligible · 0 held for review',{exact:true}).waitFor({state:'attached'});
+ await districtPanel.getByText('0 selected',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await districtCustomer.evaluate(el=>el.checked),false);
+ assert.equal(await unselectedDistrictCustomer.evaluate(el=>el.checked),false);
+ assert.equal(await districtConfirm.count(),0);
+ assert.equal(await saveDistrict.evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ assert.doesNotMatch(await districtPanel.innerText(),/fixture@example\.com|District Fixture Road/);
+ await field('WooCommerce customer 1 · Billing',true);
+ await districtPanel.getByText('1 selected',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await districtConfirm.evaluate(el=>el.checked),false);
+ assert.equal(await unselectedDistrictCustomer.evaluate(el=>el.checked),false);
+ assert.equal(await saveDistrict.evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await field(districtConfirmLabel,true);
+ await action('Save district metadata');
+ const districtResult=districtPanel.locator('s-banner[heading="District backfill finished"]');
+ await districtResult.waitFor({state:'attached'});
+ assert.equal(await districtResult.innerText(),'1 saved and verified · 0 already verified · 0 need review.');
+ const savedDistrictCustomerId='gid://shopify/Customer/101',remainingDistrictCustomerId='gid://shopify/Customer/102';
+ const expectedDistrictWrites=[{namespace:'$app',key:'woo_address_districts',type:'json',value:JSON.stringify(districtValue),ownerId:savedDistrictCustomerId,compareDigest:null}];
+ assert.deepEqual(await page.evaluate(()=>window.__writes),expectedDistrictWrites);
+ assert.deepEqual(await page.evaluate(()=>window.__districtIncludes),['1']);
+ assert.deepEqual(await page.evaluate(()=>window.__districtReads.slice(-2)),[
+  {ids:[savedDistrictCustomerId],metadata:[null]}, {ids:[savedDistrictCustomerId],metadata:[districtValue]},
+ ]);
+ await action('Preview again');
+ await districtPanel.getByText('1 eligible · 0 held for review',{exact:true}).waitFor({state:'attached'});
+ await districtPanel.getByText('0 selected',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await districtCustomer.count(),0);
+ assert.equal(await unselectedDistrictCustomer.evaluate(el=>el.checked),false);
+ assert.equal(await saveDistrict.evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>window.__districtReads.at(-1)),{ids:[savedDistrictCustomerId,remainingDistrictCustomerId],metadata:[districtValue,null]});
+ assert.deepEqual(await page.evaluate(()=>window.__writes),expectedDistrictWrites);
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);
  await page.goto(base+'/catalog-audit');

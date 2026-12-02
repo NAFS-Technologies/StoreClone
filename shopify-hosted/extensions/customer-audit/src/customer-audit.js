@@ -8,10 +8,20 @@ import {auditFieldsMatch,customerFieldChecks} from '../../app-home/src/mapped-up
 import {fingerprint,utf8} from '../../app-home/src/values.js';
 
 const AUDIT_IDENTITIES='query WooBulkCustomerIdentities($q:String){customers(first:250,sortKey:ID,query:$q){nodes{id updatedAt tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} defaultAddress{phone countryCodeV2}} pageInfo{hasNextPage}}}';
-const PROFILES='query WooCustomerAuditProfiles($ids:[ID!]!){nodes(ids:$ids){... on Customer{id updatedAt firstName lastName tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} addressesV2(first:5){nodes{id firstName lastName company address1 address2 city provinceCode province countryCodeV2 zip phone} pageInfo{hasNextPage}} wooDistricts:metafield(namespace:"$app",key:"woo_address_districts"){jsonValue}}}}';
+const PROFILES='query WooCustomerAuditProfiles($ids:[ID!]!){nodes(ids:$ids){... on Customer{id updatedAt firstName lastName tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} defaultAddress{id} addressesV2(first:5){nodes{id firstName lastName company address1 address2 city provinceCode province countryCodeV2 zip phone} pageInfo{hasNextPage}} wooDistricts:metafield(namespace:"$app",key:"woo_address_districts"){jsonValue}}}}';
 const EMPTY_BACKFILL={billing_district_address_match:'',shipping_district_address_match:'',district_metadata_backfill:''};
 const EMPTY_FIELDS={...customerFieldChecks(),...emptyDistrictChecks};
 const HEADER=['source_customer_hash','match','source_link_match',...Object.keys(EMPTY_FIELDS),...Object.keys(EMPTY_BACKFILL)].join(',')+'\r\n';
+
+export function districtAddressEvidence(profile,source,index=customerAddressIndex(profile)){
+  if(!source||!index)return {status:'review'};
+  const {provinceCode,...native}=source;
+  const key=addressKey(native),id=index.get(key);
+  if(!index.has(key))return {status:'missing'};
+  if(typeof id==='string'&&id.startsWith('gid://shopify/MailingAddress/')&&
+    profile.addressesV2.nodes.filter(address=>address.id===id).length===1)return {status:'matched',id};
+  return {status:'review'};
+}
 
 function districtBackfillEvidence(payload,profile,checks){
   const roles=['billing','shipping'];
@@ -20,12 +30,7 @@ function districtBackfillEvidence(payload,profile,checks){
   const fields={...EMPTY_BACKFILL};
   const index=customerAddressIndex(profile);
   const results=missing.map(role=>{
-    const {provinceCode,...native}=payload.roles[roles.indexOf(role)];
-    const key=addressKey(native),id=index?.get(key);
-    let status='review';
-    if(index&&!index.has(key))status='missing';
-    else if(typeof id==='string'&&id.startsWith('gid://shopify/MailingAddress/')&&
-      profile.addressesV2.nodes.filter(address=>address.id===id).length===1)status='matched';
+    const {status}=districtAddressEvidence(profile,payload.roles[roles.indexOf(role)],index);
     fields[`${role}_district_address_match`]=status;
     return status;
   });
@@ -57,13 +62,18 @@ export async function readCustomerAuditPage(conn,{page=1,demo=false,query=adminQ
   return {shop,page,...counts,records};
 }
 
-async function readProfiles(rows,revisions,query,stop,progress){
+export async function readCustomerAuditProfiles(query,ids){
+  const {nodes}=await query(PROFILES,{ids});
+  if(!Array.isArray(nodes)||nodes.length!==ids.length||nodes.some((profile,i)=>profile!==null&&profile?.id!==ids[i]))throw incomplete();
+  return nodes;
+}
+
+async function readProfiles(rows,revisions,query,stop,progress,includeBackfillData){
   const pending=rows.filter(row=>row.target&&row.payload);
   for(let offset=0;offset<pending.length;offset+=25){
     checkStop(stop);
     const batch=pending.slice(offset,offset+25),ids=batch.map(row=>row.target.id);
-    const {nodes}=await query(PROFILES,{ids});
-    if(!Array.isArray(nodes)||nodes.length!==batch.length||nodes.some((profile,i)=>profile!==null&&profile?.id!==ids[i]))throw incomplete();
+    const nodes=await readCustomerAuditProfiles(query,ids);
     for(const [i,row] of batch.entries()){
       const c=nodes[i];
       const revision=revisions.get(row.target.id);
@@ -76,6 +86,7 @@ async function readProfiles(rows,revisions,query,stop,progress){
         row.checks=customerFieldChecks(row.payload,c,...row.payload.roles);
         Object.assign(row.checks,await customerDistrictAudit(row.payload,c,row.checks,row.proof==='matched'));
         row.backfill=districtBackfillEvidence(row.payload,c,row.checks);
+        if(includeBackfillData&&row.backfill.district_metadata_backfill==='eligible')row.profile=c;
         if(c.addressesV2?.pageInfo?.hasNextPage!==false)row.checks.addresses_match='review';
       }
     }
@@ -84,22 +95,32 @@ async function readProfiles(rows,revisions,query,stop,progress){
   if(!pending.length)progress(rows.length,rows.length);
 }
 
-export async function prepareCustomerAuditCsv(conn,{query=adminQuery,fetcher=fetch,progress=()=>{},sourceProgress=()=>{},stop=()=>false,maxBytes=MAX_BYTES}={}){
-  const headerBytes=utf8(HEADER).length;
-  if(!Number.isSafeInteger(maxBytes)||maxBytes<=headerBytes||maxBytes>MAX_BYTES)throw incomplete();
+export async function sourceCustomerAuditIdentity(origin,row){
+  const hash=await fingerprint([origin,'customers',row.id]),tag='scwoo-'+hash.slice(0,48);
+  const email=emailKey(row.email),stableTag=tagKey(tag);
+  const ids=[...new Set([email,stableTag,emailKey(row.billing?.email),phoneKey(row.billing?.phone,row.billing?.country),phoneKey(row.shipping?.phone,row.shipping?.country)].filter(Boolean))];
+  let payload;
+  try{payload=normalizeCustomer(row,tag)}catch{/* Invalid contact data remains on hold. */}
+  return {sourceId:row.id,ids,email,stableTag,hash,payload};
+}
+
+export function customerAuditOwner(row,keys){
+  const matches=new Set(row.ids.filter(id=>keys.has(id)).map(id=>keys.get(id)));
+  if(!matches.size)return undefined;
+  const [match]=matches;
+  return matches.size===1&&match&&match.tags.every(tag=>tagKey(tag)===row.stableTag)&&(keys.has(row.email)||keys.has(row.stableTag))?match:null;
+}
+
+export async function readCustomerAuditCohort(conn,{query=adminQuery,fetcher=fetch,progress=()=>{},sourceProgress=()=>{},stop=()=>false,includeBackfillData=false}={}){
   checkStop(stop);
   const shop=await verifyAccess(query,'customers_audit');
   await customerIndex(query,stop);
   const candidates=[],frequency=new Map();
   for await(const {rows,total} of customerCohort(conn,fetcher,stop)){
     for(const row of rows){
-      const hash=await fingerprint([conn.url,'customers',row.id]),tag='scwoo-'+hash.slice(0,48);
-      const email=emailKey(row.email),stableTag=tagKey(tag);
-      const ids=[...new Set([email,stableTag,emailKey(row.billing?.email),phoneKey(row.billing?.phone,row.billing?.country),phoneKey(row.shipping?.phone,row.shipping?.country)].filter(Boolean))];
-      for(const id of ids)frequency.set(id,(frequency.get(id)||0)+1);
-      let payload;
-      try{payload=normalizeCustomer(row,tag)}catch{/* Invalid contact data remains on hold. */}
-      candidates.push({ids,email,stableTag,hash,payload});
+      const entry=await sourceCustomerAuditIdentity(conn.url,row);
+      for(const id of entry.ids)frequency.set(id,(frequency.get(id)||0)+1);
+      candidates.push(entry);
     }
     sourceProgress(candidates.length,total);
   }
@@ -110,16 +131,18 @@ export async function prepareCustomerAuditCsv(conn,{query=adminQuery,fetcher=fet
     for(const row of response.customers?.nodes||[])revisions.set(row.id,row.updatedAt);
     return response;
   },stop);
-  for(const row of candidates){
-    if(row.ids.some(id=>frequency.get(id)>1)){row.target=null;continue}
-    const matches=new Set(row.ids.filter(id=>keys.has(id)).map(id=>keys.get(id)));
-    if(!matches.size)continue;
-    const [match]=matches;
-    row.target=matches.size===1&&match&&match.tags.every(tag=>tagKey(tag)===row.stableTag)&&(keys.has(row.email)||keys.has(row.stableTag))?match:null;
-  }
-  await readProfiles(candidates,revisions,query,stop,progress);
+  for(const row of candidates)row.target=row.ids.some(id=>frequency.get(id)>1)?null:customerAuditOwner(row,keys);
+  await readProfiles(candidates,revisions,query,stop,progress,includeBackfillData);
   const latestShop=await verifyAccess(query,'customers_audit');
   if(latestShop.myshopifyDomain!==shop.myshopifyDomain)throw Error(translate('z6h'));
+  checkStop(stop);
+  return {shop,count,candidates};
+}
+
+export async function prepareCustomerAuditCsv(conn,{maxBytes=MAX_BYTES,stop=()=>false,...options}={}){
+  const headerBytes=utf8(HEADER).length;
+  if(!Number.isSafeInteger(maxBytes)||maxBytes<=headerBytes||maxBytes>MAX_BYTES)throw incomplete();
+  const {shop,count,candidates}=await readCustomerAuditCohort(conn,{...options,stop,includeBackfillData:false});
   const counts={source:candidates.length,destination:count,matched:0,missing:0,review:0};
   const districtBackfill={eligible:0,address_missing:0,address_review:0,metadata_present:0,metadata_unverified:0};
   const files=[];
