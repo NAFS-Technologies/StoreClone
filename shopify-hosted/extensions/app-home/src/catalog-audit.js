@@ -41,7 +41,7 @@ export async function auditProduct(row,id,query){
   actual=product;currency=shop?.currencyCode;shopName=shop?.name;
   all.push(...product.variants.nodes);
   const next=product.variants.pageInfo.hasNextPage?product.variants.pageInfo.endCursor:null;
-  if(product.variants.pageInfo.hasNextPage&&(!next||cursors.has(next))||all.length>250)throw Error(translate('variant_audit_pagination'));
+  if(product.variants.pageInfo.hasNextPage&&(!next||cursors.has(next))||all.length>250)throw Error(translate('variantPage'));
   cursors.add(next);
   cursor=next;
  }while(cursor);
@@ -82,18 +82,18 @@ export async function auditProduct(row,id,query){
   }
   if(v.file){
    const linked=images(a.media);
-   if(!linked||linked.length!==1||linked[0].status!=='READY')issues.push('variant image association differs');
-   else if(!sameImage(v.file,linked[0]))issues.push(v.file.id?'variant image association differs':'variant image identity unverified');
+   if(!linked||linked.length!==1||linked[0].status!=='READY')issues.push(translate('variantImageLink'));
+   else if(!sameImage(v.file,linked[0]))issues.push(v.file.id?translate('variantImageLink'):'variant image identity unverified');
   }
  }
  if(expected.files?.length){
   const {product}=await query(MEDIA,{id}),gallery=images(product?.media);
   if(actual.updatedAt&&(product?.id!==id||product.updatedAt!==actual.updatedAt))throw Error(translate('q1u'));
   if(!gallery||gallery.length<expected.files.length||gallery.some(m=>m.status!=='READY'))issues.push(translate('q25'));
-  else if(gallery.length!==expected.files.length)issues.push('product image count differs');
+  else if(gallery.length!==expected.files.length)issues.push(translate('imageCount'));
   else for(const [i,f] of expected.files.entries()){
    const m=gallery[i];
-   if(!sameImage(f,m))issues.push(f.id?'product image identity or order differs':'product image identity unverified');
+   if(!sameImage(f,m))issues.push(f.id?translate('imageOrder'):'product image identity unverified');
    if(Object.hasOwn(f,'alt')&&(f.alt||'')!==(m.alt||''))issues.push('product image alt text differs');
   }
  }
@@ -108,11 +108,11 @@ export async function readCollection(id,query,limit,verify){
   verify?.(collection,actual);
   actual=collection;
   for(const p of collection.products.nodes){
-   if(!p?.id||members.has(p.id))throw Error(translate('collection_audit_pagination'));
+   if(!p?.id||members.has(p.id))throw Error(translate('memberPage'));
    members.add(p.id);
   }
   const next=collection.products.pageInfo.hasNextPage?collection.products.pageInfo.endCursor:null;
-  if(collection.products.pageInfo.hasNextPage&&(!collection.products.nodes.length||!next||cursors.has(next))||members.size>limit)throw Error(translate('collection_audit_pagination'));
+  if(collection.products.pageInfo.hasNextPage&&(!collection.products.nodes.length||!next||cursors.has(next))||members.size>limit)throw Error(translate('memberPage'));
   cursors.add(next);
   cursor=next;
  }while(cursor);
@@ -131,7 +131,7 @@ export async function auditCollection(row,id,memberIds,query){
   if(!actual.image?.url)issues.push(translate('q29'));
   else{
    if(!sameImage({id:expected.image.id,originalSource:expected.image.src},{id:actual.image.id,image:actual.image}))issues.push(expected.image.id?'collection image identity differs':'collection image identity unverified');
-   if(Object.hasOwn(expected.image,'altText')&&(expected.image.altText||'')!==(actual.image.altText||''))issues.push('collection image alt text differs');
+   if(Object.hasOwn(expected.image,'altText')&&(expected.image.altText||'')!==(actual.image.altText||''))issues.push(translate('collectionAlt'));
   }
  }
  const wanted=new Set(memberIds),extraMembers=[...members].filter(id=>!wanted.has(id)).length;

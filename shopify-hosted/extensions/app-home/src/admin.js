@@ -1,5 +1,5 @@
 import {translate} from './i18n.js';
-import {reviewError,sleep,text as variantIdentifier} from './values.js';
+import {reviewError,sleep,sourceIdentity,sourceMetafield,text as variantIdentifier} from './values.js';
 import {normalizedCatalogTitle} from './catalog.js';
 import {bulkCatalog} from './bulk-read.js';
 import {sharedImages} from './media.js';
@@ -163,7 +163,7 @@ function checked(payload, key) {
 }
 
 export async function readMappedCollectionMembers(row,origin,query){
- const identity=JSON.stringify([origin,row.sourceId]);
+ const identity=sourceIdentity(origin,row.sourceId);
  const {actual,members}=await readCollection(row.existingId,query,10000,(c,previous)=>{
   if(!c.updatedAt||previous&&previous.metafield?.value!==c.metafield?.value||
      c.metafield?.value!==identity&&!(c.metafield===null&&row.legacyTitle)||
@@ -174,7 +174,7 @@ export async function readMappedCollectionMembers(row,origin,query){
 
 export async function linkSourceIdentity(query,ownerId,value){
  const {metafieldsSet:r}=await query('mutation StoreCloneLinkSource($fields:[MetafieldsSetInput!]!){metafieldsSet(metafields:$fields){metafields{value} userErrors{field}}}',{
-  fields:[{ownerId,namespace:'$app',key:'storeclone_source_identity',type:'json',compareDigest:null,value}]
+  fields:[{ownerId,...sourceMetafield(value),compareDigest:null}]
  });
  return r?.userErrors?.length===0&&r.metafields?.length===1&&r.metafields[0].value===value;
 }
@@ -214,7 +214,7 @@ export async function collectionMembershipAction(row,origin,ids,query,approvedMi
  const sourcesToCreate=collectionSources(add,'StoreClone additions');
  return async()=>{
   if(!linked){
-   if(!await linkSourceIdentity(query,row.existingId,JSON.stringify([origin,row.sourceId])))throw Error(translate('y2c'));
+   if(!await linkSourceIdentity(query,row.existingId,sourceIdentity(origin,row.sourceId)))throw Error(translate('y2c'));
    const fresh=await readMappedCollectionMembers(row,origin,query);
    if(!fresh.linked||fresh.members.size!==before.size||[...before].some(id=>!fresh.members.has(id)))throw Error(translate('y2c'));
   }
@@ -249,8 +249,8 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
   for(const r of prior)if(r.kind==='product'&&r.id&&['created','verified','skipped'].includes(r.status)&&!plan.products.find(p=>p.handle===r.handle)?.issue)productIds.set(r.handle,r.id);
   const total = plan.products.length + plan.collections.length;
   const reuse=deduplicate?sharedImages(plan,query):async input=>input;
-  const identity=row=>JSON.stringify([plan.origin,row.sourceId??row.handle]);
-  const marker=row=>[{namespace:'$app',key:'storeclone_source_identity',type:'json',value:identity(row)}];
+  const identity=row=>sourceIdentity(plan.origin,row.sourceId??row.handle);
+  const marker=row=>[sourceMetafield(identity(row))];
 
   async function checkMembers(handles,ids){
     if(ids.some(id=>!id))return translate('y2k');

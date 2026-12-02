@@ -2,12 +2,12 @@ import {translate} from './i18n.js';
 import {wooDuplicateMatch,wooSourceConflicts} from './admin.js';
 import {sourceSeo,shippingMetadata,metadata,plainDescription} from './fidelity.js';
 import {publicHttps,toProduct,selectProducts,descriptionHtml} from './catalog.js';
-import {list as arr,positiveId as isId,sleep} from './values.js';
+import {list as arr,positiveId as isId,sleep,sourceIdentity} from './values.js';
 
 const PAGE=100,MAX=50000;
 const str=x=>typeof x==='string'?x:'';
 const uniq=x=>[...new Set(x.filter(Boolean))];
-export const wooProductKey=(origin,id)=>JSON.stringify([origin,'woo:'+id]);
+export const wooProductKey=(origin,id)=>sourceIdentity(origin,'woo:'+id);
 export function wooInventoryPolicy(backorders){
  if(backorders==='no')return 'DENY';
  if(backorders==='yes'||backorders==='notify')return 'CONTINUE';
@@ -167,7 +167,7 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
     try{
       if(handleCounts.get(handle)>1||seen.has(handle))throw Error(translate('z7y'));
       seen.add(handle);
-      const identity=JSON.stringify([conn.url,row.sourceId]),mapped=target.productMappings?.get(identity);
+      const identity=sourceIdentity(conn.url,row.sourceId),mapped=target.productMappings?.get(identity);
       if(target.productMappings?.has(identity)&&!mapped)throw Error(translate('y2v'));
       const existingId=mapped?.id||target.products.get(handle);
       if(existingId&&(!auditExisting||!mapped)){products.push({...row,existingId,...(mapped?{destinationHandle:mapped.handle}:{})});}
@@ -198,7 +198,7 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
       if(occupied.has(handle))handle=safeSlug(handle+'-'+kind+'-'+c.id,c.id);
       occupied.add(handle);
       const row={handle,title:c.name,sourceId:'woo:'+kind+':'+c.id,...(!handles.length?{emptySource:true}:{})};
-      const identity=JSON.stringify([conn.url,row.sourceId]),mapped=target.collectionMappings?.get(identity);if(target.collectionMappings?.has(identity)&&!mapped){collections.push({...row,issue:translate('y2w')});continue}
+      const identity=sourceIdentity(conn.url,row.sourceId),mapped=target.collectionMappings?.get(identity);if(target.collectionMappings?.has(identity)&&!mapped){collections.push({...row,issue:translate('y2w')});continue}
       const existingId=mapped?.id||target.collections.get(handle);if(existingId&&(!auditExisting||!mapped)){collections.push({...row,existingId,...(mapped?{destinationHandle:mapped.handle}:{})});continue}
       if(handles.length>2500){collections.push({...row,issue:translate('y2x')});continue}
       let image;try{if(c.image?.src&&fields.images!==false)image={src:publicHttps(c.image.src,conn.url).href,altText:str(c.image.alt)}}catch{}

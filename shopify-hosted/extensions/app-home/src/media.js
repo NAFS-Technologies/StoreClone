@@ -50,7 +50,7 @@ export async function createReadyMedia(input,query,stagedUrl){
   fileInput.originalSource=stagedUrl;
  }
  const {fileCreate:r}=await query('mutation StoreCloneSharedImage($files:[FileCreateInput!]!){fileCreate(files:$files){files{id fileStatus alt ... on MediaImage{image{url}} ... on Video{filename status originalSource{mimeType} sources{mimeType}}} userErrors{field}}}',{files:[fileInput]});
- if(r?.userErrors?.length||r?.files?.length!==1||!r.files[0].id)throw Error(translate('shared_image_submission'));
+ if(r?.userErrors?.length||r?.files?.length!==1||!r.files[0].id)throw Error(translate('fileUpload'));
  let file=r.files[0];const id=file.id;
  for(let i=0;i<8&&(file.fileStatus==='UPLOADED'||file.fileStatus==='PROCESSING'||file.status==='PROCESSING'||file.status==='UPLOADED');i++){
   await sleep(Math.min(500*2**i,4000));
@@ -59,8 +59,8 @@ export async function createReadyMedia(input,query,stagedUrl){
  }
  // Shopify confirmed this specific upload stopped. Other incomplete results remain uncertain.
  if(input.contentType==='VIDEO'&&sameVideo(file,input)&&file.fileStatus==='FAILED'&&file.status==='FAILED')
-  return {reviewReason:translate('media_rejected')};
- if(!readyMedia(file,input))throw Error(translate('shared_image_not'));
+  return {reviewReason:translate('videoRejected')};
+ if(!readyMedia(file,input))throw Error(translate('fileWait'));
  return {id};
 }
 

@@ -1,4 +1,5 @@
 import {translate} from './i18n.js';
+import {sourceIdentity} from './values.js';
 import {reviewManifest} from './review-delta.js';
 import {openRunLedger,readRunLedger,fingerprint,selectedProductFields,orderedModules,defaultFields,deltaEntities,pageCounters} from './run-ledger.js';
 import {cutoverWindow,fullOrderAudit} from './fidelity.js';
@@ -14,7 +15,7 @@ export {orderedModules,defaultFields};
 export const initialModules=orderedModules.filter(entity=>entity!=='product_updates'&&entity!=='customer_merge');
 const special=new Set(['category_menu','configuration']);
 const chunks=(rows,n)=>Array.from({length:Math.ceil(rows.length/n)},(_,i)=>rows.slice(i*n,(i+1)*n));
-const sourceKey=(origin,row)=>JSON.stringify([origin,row.sourceId??row.handle]);
+const sourceKey=(origin,row)=>sourceIdentity(origin,row.sourceId??row.handle);
 const windowed=(entity,c)=>deltaEntities.includes(entity)&&!fullOrderAudit(entity,c);
 export function additionalOptions(entity,c,auditExisting=false){
  const options={};

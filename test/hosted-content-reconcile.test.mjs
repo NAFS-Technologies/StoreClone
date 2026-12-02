@@ -68,7 +68,7 @@ test('WordPress drafts reuse proven Shopify Files images and hold changed depend
     }
     if(document.startsWith('mutation HistoryContentCreate')){
       writes++;
-      native={...variables.input,id:'gid://shopify/Page/1',__typename:'Page'};
+      native={...variables.input,metafield:variables.input.metafields[0],id:'gid://shopify/Page/1',__typename:'Page'};
       return {pageCreate:{page:native,userErrors:[]}};
     }
     assert.fail(document);
@@ -163,9 +163,9 @@ test('matching a page handle preserves changed native content for review',async(
 
 test('article reconciliation checks the exact destination blog and fails closed on incomplete reads',async()=>{
   const index=await readContentIndex(async(query,variables)=>{
-    assert.match(query,/blog\(id:\$blog\)/);
-    assert.deepEqual(variables,{blog:blogId,after:null});
-    return {blog:{id:blogId,articles:connection([{id:'article-1',handle:'renamed',title:'Skin care guide'}])}};
+    assert.match(query,/\barticles\(first:/);
+    assert.deepEqual(variables,{after:null});
+    return {articles:connection([{id:'article-1',handle:'renamed',title:'Skin care guide',blog:{id:blogId}}])};
   },'posts',blogId);
   assert.equal(await contentMatch(index,{handle:'skin-care-guide',title:'Skin Care Guide'}),'review');
   const input={blogId,handle:'renamed',title:'Skin care guide',body:'<p>Guide</p>',summary:'<p>Summary</p>'};
@@ -174,7 +174,7 @@ test('article reconciliation checks the exact destination blog and fails closed 
   assert.equal(await contentMatch(index,input,async()=>({node:{...article,blog:{id:'gid://shopify/Blog/2'}}})),'review');
   assert.equal(await contentMatch(index,input,async()=>({node:{...article,summary:'<p>Edited summary</p>'}})),'review');
   await assert.rejects(readContentIndex(async()=>({pages:connection([{id:'page-1',handle:'a',title:'A'},{id:'page-2',handle:'a',title:'A'}])}),'pages'));
-  await assert.rejects(readContentIndex(async()=>({blog:{id:'gid://shopify/Blog/2',articles:connection([])}}),'posts',blogId));
+  await assert.rejects(readContentIndex(async()=>({articles:connection([{id:'article-1',handle:'renamed',title:'Missing blog'}])}),'posts',blogId));
   await assert.rejects(readContentIndex(async()=>({pages:connection([{id:'page-1',handle:'a',title:'A'}],'stalled')}),'pages'));
 });
 
@@ -207,8 +207,8 @@ test('content execution rechecks both saved receipts and records already matched
 test('new content is verified against the approved body and draft status before acknowledging its write',async()=>{
   const shop={myshopifyDomain:'target.myshopify.com',currencyCode:'BDT'};
   const input={handle:'about-us',title:'Our story',body:'<p>Source body</p>',isPublished:false},id='gid://shopify/Page/1';
-  for(const patch of [{},{body:'<p>Changed during save</p>'},{isPublished:true}]){
-    let lock=null,digest=0,writes=0;
+  for(const patch of [{},{body:'<p>Changed during save</p>'},{isPublished:true},{metafield:null}]){
+    let lock=null,digest=0,writes=0,metafield;
     const query=async(document,variables)=>{
       if(document.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'write_content'}]}};
       if((document.startsWith('query ReadAppField')&&variables.key==='history_pending_v1'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:lock?{value:JSON.stringify(lock),compareDigest:String(digest)}:null}};
@@ -217,8 +217,8 @@ test('new content is verified against the approved body and draft status before 
         return {metafieldsSet:{metafields:[{compareDigest:String(++digest)}],userErrors:[]}};
       }
       if(document.startsWith('query WooReconcilePages'))return {pages:connection([])};
-      if(document.startsWith('mutation HistoryContentCreate')){writes++;return {pageCreate:{page:{id,isPublished:false},userErrors:[]}};}
-      if(document.startsWith('query WooReconcileContent'))return {node:{...input,id,__typename:'Page',...patch}};
+      if(document.startsWith('mutation HistoryContentCreate')){metafield=variables.input.metafields[0];writes++;return {pageCreate:{page:{id,isPublished:false},userErrors:[]}};}
+      if(document.startsWith('query WooReconcileContent'))return {node:{...input,id,__typename:'Page',metafield,...patch}};
       assert.fail(document);
     };
     const [result]=await executeAdditional({entity:'pages',shop,records:[{token:'a'.repeat(64),position:1,payload:{input}}]},{confirmed:true,query});

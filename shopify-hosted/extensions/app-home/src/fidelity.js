@@ -1,5 +1,5 @@
 import {translate} from './i18n.js';
-import {list,boundedText as text,fingerprint} from './values.js';
+import {list,boundedText as text,fingerprint,sourceIdentity} from './values.js';
 import {descriptionHtml,publicHttps} from './catalog.js';
 import {cents,refundExport,shipmentHistory} from './history-normalize.js';
 export const plainDescription=(value,limit)=>descriptionHtml(String(value??'')).replace(/<[^>]*>/g,' ').trim().slice(0,limit);
@@ -81,7 +81,7 @@ export function categoryMenu(categories,collectionMappings,origin){
   for(const c of children.get(parent)||[]){
    if(visited.has(c.id))throw Error(translate('yy35'));
    visited.add(c.id);
-   const m=collectionMappings?.get(JSON.stringify([origin,'woo:category:'+c.id]));
+   const m=collectionMappings?.get(sourceIdentity(origin,'woo:category:'+c.id));
    if(depth>3||!m?.id){issues.push(c.id);continue}
    out.push({title:text(c.name),type:'COLLECTION',resourceId:m.id,items:tree(c.id,depth+1)});
   }

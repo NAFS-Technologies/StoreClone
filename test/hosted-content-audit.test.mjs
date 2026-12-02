@@ -19,7 +19,7 @@ function wp(id, slug, patch = {}) {
 }
 
 function native(type, id, handle, patch = {}) {
-  return {id: gid(type, id), __typename: type, handle, title: handle, body, isPublished: true, templateSuffix: null,
+  return {id: gid(type, id), __typename: type, handle, title: handle, body, isPublished: true, templateSuffix: null, metafield: null,
     ...(type === 'Article' ? {blog: journal, summary: postSummary} : {}), ...patch};
 }
 
@@ -57,9 +57,7 @@ function fixture({pages = [], posts = [], media = [], files = [], nativePages = 
       case 'StoreCloneContentAuditTarget': data = {shop}; break;
       case 'StoreCloneContentAuditBlogs': data = {blogs: connection(blogs)}; break;
       case 'WooReconcilePages': data = {pages: connection(nativePages)}; break;
-      case 'WooReconcileArticles': data = {blog: {
-        id: variables.blog, articles: connection(articles.filter(row => row.blog.id === variables.blog)),
-      }}; break;
+      case 'WooReconcileArticles': data = {articles: connection(articles)}; break;
       case 'StoreCloneContentAuditFields': data = {shop, nodes: variables.ids.map(id => [...nativePages, ...articles].find(row => row.id === id))}; break;
       case 'WooMediaLookup':
         assert.match(variables.q, /^filename:"storeclone-[a-f0-9]{32}\.webp"$/);
@@ -107,6 +105,40 @@ test('audits native fields, target blog placement, and legacy or unsupported Wor
   assert.match(result.warnings[0], /Private content, theme rendering/);
   assert.deepEqual(source.queries.find(q => q.name === 'StoreCloneContentAuditFields').variables.ids,
     [gid('Page', 4), gid('Page', 10), gid('Article', 11), gid('Article', 12)]);
+});
+
+test('resolves WordPress source markers before handles and holds conflicting claims', async () => {
+  const marker = async (kind, id) => ({value: JSON.stringify(await fingerprint([conn.url, kind, id]))});
+  const duplicate = await marker('posts', 2);
+  const fixtures = {
+    pages: [wp(1, 'renamed-page'), wp(2, 'foreign-identity')],
+    posts: [wp(1, 'moved-article'), wp(2, 'duplicate-identity')],
+    nativePages: [native('Page', 11, 'old-page', {metafield: await marker('pages', 1)}),
+      native('Page', 12, 'renamed-page'), native('Page', 13, 'foreign-identity', {metafield: await marker('pages', 3)})],
+    articles: [native('Article', 14, 'old-article', {metafield: await marker('posts', 1), blog: extra}),
+      native('Article', 15, 'moved-article'), native('Article', 16, 'duplicate-old-one', {metafield: duplicate}),
+      native('Article', 17, 'duplicate-old-two', {metafield: duplicate, blog: extra})],
+  };
+  const run = fixture(fixtures);
+  const {rows} = await readContentAudit(conn, shop.myshopifyDomain, {...run, blogHandle: 'journal'});
+  const [renamed, conflicting, moved, repeated, ...onlyInShopify] = rows;
+  assert.deepEqual([renamed.destination_id, renamed.match_method, renamed.handle_match, renamed.title_match, renamed.body_match, renamed.match],
+    [gid('Page', 11), 'source_marker', 'different', 'different', 'matched', 'different']);
+  assert.deepEqual([moved.destination_id, moved.match_method, moved.destination_blog, moved.blog_match, moved.body_match, moved.summary_match],
+    [gid('Article', 14), 'source_marker', 'extra', 'different', 'matched', 'matched']);
+  assert.deepEqual([conflicting.match, repeated.match], ['ambiguous', 'ambiguous']);
+  assert.match(conflicting.reason, /conflicting source identity/);
+  assert.match(repeated.reason, /More than one Shopify record/);
+  assert.deepEqual(onlyInShopify.map(row => [row.match, row.destination_id]),
+    [['destination_only', gid('Page', 12)], ['destination_only', gid('Article', 15)]]);
+  assert.equal(run.queries.filter(q => q.name === 'WooReconcileArticles').length, 1);
+  assert.deepEqual(run.queries.find(q => q.name === 'StoreCloneContentAuditFields').variables.ids,
+    [gid('Page', 11), gid('Article', 14)]);
+  assert.doesNotMatch(JSON.stringify(rows), /[a-f0-9]{64}/);
+
+  const drift = fixture({...fixtures, alterQuery: (result, {name}) => name === 'StoreCloneContentAuditFields'
+    ? {...result, nodes: [{...result.nodes[0], metafield: null}, ...result.nodes.slice(1)]} : result});
+  await assert.rejects(readContentAudit(conn, shop.myshopifyDomain, drift), /Shopify content changed/);
 });
 
 test('verifies ready inline file identity and distinguishes wrong alt text from unresolved media', async () => {

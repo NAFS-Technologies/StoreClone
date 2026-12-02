@@ -1,6 +1,6 @@
 import {translate} from './i18n.js';
 import {readAppField,writeAppField} from './app-storage.js';
-import {list,positiveId,reviewError as review,sameJson,sleep,text} from './values.js';
+import {list,positiveId,reviewError as review,sameJson,sleep,sourceIdentity,sourceMetafield,text} from './values.js';
 import {fingerprint,customerSourceTag} from './run-ledger.js';
 import {developmentRepairs,lifecycleAction} from './order-lifecycle.js';
 import {orderSourceMatch,reconcileHistoricalOrder} from './order-reconcile.js';
@@ -180,7 +180,7 @@ async function previewCollectionMembers(origin,shop,options,read,query,stop){
  if(rows.some(row=>typeof row.status!=='string'||!Array.isArray(row.categories)))throw Error(translate('z4h'));
  const products=rows.filter(row=>row.status==='publish'&&row.categories.some(term=>term?.id===category.id));
  const sourceId='woo:category:'+category.id,token=await fingerprint([origin,'collection_merge',sourceId]);
- const title=normalizedCatalogTitle(category.name),key=JSON.stringify([origin,sourceId]);
+ const title=normalizedCatalogTitle(category.name),key=sourceIdentity(origin,sourceId);
  const result={entity:'collection_merge',shop,origin,options,page:1,total:1,pages:1,sourceFingerprint:await fingerprint([sourceId,slug,title,products.map(p=>p.id)])};
  const record={position:1,token,label:category.name||slug};
  const {collections,collectionMappings,productMappings}=await readDestination(query);
@@ -260,7 +260,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
    else if(entity==='coupons'){
     const scopeKeys=[];
     const ids=(values,targets,prefix)=>[...new Set(list(values).map(id=>{
-     const key=JSON.stringify([conn.url,prefix+id]);
+     const key=sourceIdentity(conn.url,prefix+id);
      scopeKeys.push(key);
      return targets.get(key)?.id;
     }).filter(Boolean))];
@@ -300,7 +300,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
   if(crossCheck&&record.payload&&!record.issue&&Object.hasOwn(matchIssue,entity)){
    try{
     if(contentIndex){
-     const match=await contentMatch(contentIndex,record.payload.input,query);
+     const match=await contentMatch(contentIndex,record.payload.input,query,record.token);
      if(match==='review')throw Error(translate('z1i'));
      if(match==='existing')record.skip=true;
     }else if(!await action(destinationPlan,record,query))record.skip=true;
@@ -750,10 +750,17 @@ async function action(plan,row,query){
    if(!sameJson(files.map(imageSnapshot).sort(),p.inlineFiles))throw review(translate('z1b'));
   }
   const post=entity==='posts',field=post?'article':'page',type=post?'Article':'Page';
-  const match=await contentMatch(await readContentIndex(query,entity,p.input.blogId),p.input,query);
+  const match=await contentMatch(await readContentIndex(query,entity,p.input.blogId),p.input,query,row.token);
   if(match==='existing')return null;
   if(match==='review')throw Error(translate('z1i'));
-  return async()=>{const r=checked(await query('mutation HistoryContentCreate($input:'+type+'CreateInput!){'+field+'Create('+field+':$input){'+field+'{id isPublished} userErrors{field}}}',{input:p.input}),field+'Create',field);if(r.isPublished!==false)throw Error(translate('z1j'));if(!await contentFieldsMatch(r.id,p.input,query,true))throw Error(translate('z1i'));return r;};
+  return async()=>{
+   const marker=JSON.stringify(row.token);
+   const input={...p.input,metafields:[sourceMetafield(marker)]};
+   const r=checked(await query('mutation HistoryContentCreate($input:'+type+'CreateInput!){'+field+'Create('+field+':$input){'+field+'{id isPublished} userErrors{field}}}',{input}),field+'Create',field);
+   if(r.isPublished!==false)throw Error(translate('z1j'));
+   if(!await contentFieldsMatch(r.id,input,query,true,marker))throw Error(translate('z1i'));
+   return r;
+  };
  }
  if(entity==='redirects'){
   const {product}=await query('query HistoryRedirectProduct($id:ID!){product(id:$id){id handle status}}',{id:p.id});

@@ -44,12 +44,14 @@ for(const name of ['shopify.app.toml','shopify.app.gear-and-go.toml']){
  for(const scope of ["write_customers","write_orders","read_all_orders","write_discounts","write_content","write_online_store_navigation"])assert.ok(app.includes(scope),scope+" missing");
  assert.match(app,/\[product\.metafields\.app\.storeclone_source_identity\]/);
  assert.match(app,/\[collection\.metafields\.app\.storeclone_source_identity\]/);
+ assert.match(app,/\[page\.metafields\.app\.storeclone_source_identity\]/);
+ assert.match(app,/\[article\.metafields\.app\.storeclone_source_identity\]/);
  assert.match(app,/\[customer\.metafields\.app\.woo_address_districts\]/);
- assert.equal((app.match(/access\.admin\s*=\s*"merchant_read"/g)||[]).length,3);
+ assert.equal((app.match(/access\.admin\s*=\s*"merchant_read"/g)||[]).length,5);
 }
 // Use small alphabets for local names and private properties to improve Brotli compression.
-const identifierAlphabet='aeriotnslcudpmhgbfy';
-const propertyAlphabet='aeiourtnslcdpmhgbfyz';
+const identifierAlphabet='aeirotnslcudpmhgbfy';
+const propertyAlphabet='aeiourtnslcdpmhgbfy';
 function bundleIdentifier(index,alphabet=identifierAlphabet){
  let name='';
  do{

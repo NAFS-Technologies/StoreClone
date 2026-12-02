@@ -1,5 +1,5 @@
 import {translate} from './i18n.js';
-import {sleep} from './values.js';
+import {sleep,sourceIdentity} from './values.js';
 const PAGE_SIZE = 250;
 const MAX_PAGES = 200;
 const handlePattern = /^[a-z0-9][a-z0-9_-]{0,254}$/i;
@@ -232,7 +232,7 @@ export async function prepareImport(source, percentage, destination, fetchPage =
     const row = {handle: product.handle, title: product.title,sourceId:String(product.id??product.handle)};
     try {
       if (!target.products.has(row.handle)) row.handle = destinationHandle(product, 'product', productHandles);
-      const identity=JSON.stringify([origin,row.sourceId]),mapped=target.productMappings?.get(identity);
+      const identity=sourceIdentity(origin,row.sourceId),mapped=target.productMappings?.get(identity);
       if(target.productMappings?.has(identity)&&!mapped)throw Error(translate('y2v'));
       const existingId = mapped?.id||target.products.get(row.handle);
       if (existingId) {
@@ -258,7 +258,7 @@ export async function prepareImport(source, percentage, destination, fetchPage =
       const row = {handle: collection.handle, title: collection.title,sourceId:String(collection.id??collection.handle)};
       try {
         if (!target.collections.has(row.handle)) row.handle = destinationHandle(collection, 'collection', collectionHandles);
-        const identity=JSON.stringify([origin,row.sourceId]),mapped=target.collectionMappings?.get(identity);
+        const identity=sourceIdentity(origin,row.sourceId),mapped=target.collectionMappings?.get(identity);
         if(target.collectionMappings?.has(identity)&&!mapped)throw Error(translate('y2w'));
         const existingId = mapped?.id||target.collections.get(row.handle);
         if (existingId) return {...row, existingId,...(mapped?{destinationHandle:mapped.handle}:{})};

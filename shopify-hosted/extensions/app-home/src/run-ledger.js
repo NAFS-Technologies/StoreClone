@@ -82,7 +82,7 @@ export function compactReport(r){
  const out={origin:r.origin,destination:r.destination,startedAt:r.startedAt,finishedAt:r.finishedAt,demo:r.demo===true,state:r.state,modules:r.modules.map(m=>{
   const row={entity:m.entity,total:m.total??null,state:m.state};
   for(const k of [...counters,'mapped','auditMissing','nextPage','omittedExceptions'])row[k]=n(m[k]);
-  row.exceptions=(m.exceptions||[]).slice(0,25).map(x=>({...(x.handle?{handle:clip(x.handle,255)}:{}),...(x.page?{page:n(x.page)}:{}),...(x.position?{position:n(x.position)}:{}),reason:[translate('z0'),translate('z1e'),translate('z43'),translate('y34'),translate('y3a'),translate('z73'),translate('bd2')].includes(x.reason)?x.reason:'Review source and destination.'}));
+  row.exceptions=(m.exceptions||[]).slice(0,25).map(x=>({...(x.handle?{handle:clip(x.handle,255)}:{}),...(x.page?{page:n(x.page)}:{}),...(x.position?{position:n(x.position)}:{}),reason:[translate('z0'),translate('z1e'),translate('z43'),translate('y34'),translate('y3a'),translate('z73'),translate('bd2')].includes(x.reason)?x.reason:translate('ts')}));
   row.omittedExceptions+=Math.max(0,(m.exceptions||[]).length-row.exceptions.length);
   if(m.pageBase)row.pageBase=Object.fromEntries(pageCounters.map(k=>[k,n(m.pageBase[k])]));
   for(const k of ['pageFingerprint','previousPageFingerprint','pageDependencyFingerprint'])if(m[k]!==undefined){if(!hash(m[k]))throw Error(translate('z4r'));row[k]=m[k]}
@@ -91,9 +91,10 @@ export function compactReport(r){
  if(keyPattern.test(JSON.stringify(out)))throw Error(translate('z8f'));
  return out;
 }
+const validReport=r=>statuses.has(r?.state)&&Array.isArray(r.modules)&&r.modules.length<=20&&r.modules.every(m=>allowedEntities.has(m.entity)&&statuses.has(m.state));
 function validate(value){
- if(!value||value.version!==2||!safeId(value.id)||!hash(value.fingerprint)||!statuses.has(value.report?.state)||!Array.isArray(value.report.modules)||value.report.modules.length>20||value.report.modules.some(m=>!allowedEntities.has(m.entity)||!statuses.has(m.state)||!Array.isArray(m.exceptions)||m.exceptions.length>25)||value.lease!==null&&(!safeId(value.lease?.id)||!Number.isSafeInteger(value.lease?.updated)))throw Error(translate('z4t'));
- if(value.history&&(!Array.isArray(value.history)||value.history.length>5||value.history.some(r=>!statuses.has(r?.state)||!Array.isArray(r.modules)||r.modules.length>20||r.modules.some(m=>!allowedEntities.has(m.entity)||!statuses.has(m.state)))))throw Error(translate('z4u'));
+ if(!value||value.version!==2||!safeId(value.id)||!hash(value.fingerprint)||!validReport(value.report)||value.report.modules.some(m=>!Array.isArray(m.exceptions)||m.exceptions.length>25)||value.lease!==null&&(!safeId(value.lease?.id)||!Number.isSafeInteger(value.lease?.updated)))throw Error(translate('z4t'));
+ if(value.history&&(!Array.isArray(value.history)||value.history.length>5||!value.history.every(validReport)))throw Error(translate('z4u'));
  if(value.watermarks&&Object.entries(value.watermarks).some(([k,v])=>!deltaEntities.includes(k)&&k!=='product_updates'||!validTimestamp(v)&&!(validTimestamp(v?.at)&&(k==='product_updates'?typeof v.scope==='string'&&productScopePattern.test(v.scope):v.scope==='2'||v.scope===WOO_WINDOW_VERSION))))throw Error(translate('z4r'));
  const raw=JSON.stringify(value);if(keyPattern.test(raw)||utf8(raw).byteLength>MAX_BYTES)throw Error(translate('z4w'));
  return value.settings?{...value,settings:resumeSettings(value.settings)}:value;

@@ -325,6 +325,7 @@ try{
        else if((query.startsWith('mutation WriteAppField')&&variables.fields[0].key==='workspace_v1')){const f=variables.fields[0];if(f.compareDigest!==digest)throw Error('Checkpoint digest mismatch');saved=JSON.parse(f.value);window.__saved=saved;digest='r'+(++rev);data={metafieldsSet:{metafields:[{compareDigest:digest}],userErrors:[]}}}
        else if(query.startsWith('query HistoryPermissions'))data={shop,currentAppInstallation:{accessScopes:orderAction?historicalScopes:['write_customers','write_products','read_orders','read_all_orders','write_content',...(isCutover()?['write_orders']:[])].map(handle=>({handle}))}};
        else if(query.startsWith('query WooReconcilePages'))data={pages:closedPage(catalogAction?[auditPage]:wordpressPage?[wordpressPage]:[])};
+       else if(query.startsWith('query WooReconcileArticles'))data={articles:closedPage([])};
        else if(query.startsWith('query WooMediaLookup')){
          if(variables.q!=='filename:"'+inlineFilename+'"')throw Error('Unexpected inline image lookup');
          data={files:closedPage([readyImage])};
@@ -333,7 +334,9 @@ try{
          const {input}=variables;
          const body='<p><a href="https://source.example.com/help/">Help</a></p><img src="'+inlineUrl+'" alt="Texture">';
          if(!history?.pending||input.handle!=='wp-guide'||input.title!=='WP guide & care'||input.isPublished!==false||input.body!==body)throw Error('Unexpected WordPress draft');
-         wordpressPage={...input,id:'gid://shopify/Page/12',__typename:'Page'};
+         const [metafield]=input.metafields;
+         if(metafield.namespace!=='$app'||metafield.key!=='storeclone_source_identity'||metafield.type!=='json'||!/^[a-f0-9]{64}$/.test(JSON.parse(metafield.value)))throw Error('Missing WordPress source marker');
+         wordpressPage={...input,metafield,id:'gid://shopify/Page/12',__typename:'Page'};
          writes.push({page:input.handle});
          data={pageCreate:{page:wordpressPage,userErrors:[]}};
        }

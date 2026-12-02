@@ -2,7 +2,7 @@ import {adminQuery} from '../../app-home/src/admin.js';
 import {pageCheck, previewContent, sourcePage} from '../../app-home/src/additional.js';
 import {descriptionHtml, publicHttps} from '../../app-home/src/catalog.js';
 import {contentMatch, readContentIndex, wordpressTitle} from '../../app-home/src/content-reconcile.js';
-import {sameJson} from '../../app-home/src/values.js';
+import {fingerprint, sameJson} from '../../app-home/src/values.js';
 
 const TARGET = `query StoreCloneContentAuditTarget {shop{id name myshopifyDomain currencyCode}}`;
 const BLOGS = `query StoreCloneContentAuditBlogs($after:String) {
@@ -12,8 +12,8 @@ const DETAILS = `query StoreCloneContentAuditFields($ids:[ID!]!) {
   shop{id name myshopifyDomain currencyCode}
   nodes(ids:$ids){
     id __typename
-    ... on Page {handle title body isPublished templateSuffix}
-    ... on Article {handle title body summary isPublished templateSuffix blog{id handle}}
+    ... on Page {handle title body isPublished templateSuffix metafield(key:"storeclone_source_identity"){value}}
+    ... on Article {handle title body summary isPublished templateSuffix blog{id handle} metafield(key:"storeclone_source_identity"){value}}
   }
 }`;
 
@@ -105,27 +105,23 @@ async function readBlogs(query) {
 }
 
 async function readDestinationIndexes(query) {
-  const pages = await readContentIndex(query, 'pages');
   const blogs = await readBlogs(query);
-  const byKind = {
-    pages: {indexes: [pages], targets: new Map(), byHandle: new Map()},
-    posts: {indexes: [], targets: new Map(), byHandle: new Map()},
-  };
-  function indexContent(kind, index, blog) {
-    const {targets, byHandle} = byKind[kind];
-    for (const [handle, id] of index.handles) {
-      if (!validId(destinationType(kind), id) || targets.has(id)) throw Error('Shopify returned invalid or repeated content IDs.');
-      const target = {id, handle, blog};
+  const blogsById = new Map([...blogs.values()].map(blog => [blog.id, blog]));
+  const byKind = {};
+  for (const kind of ['pages', 'posts']) {
+    const index = await readContentIndex(query, kind);
+    const targets = new Map(), byHandle = new Map();
+    for (const {id, handle, blog: articleBlog, metafield} of index.rows) {
+      const blog = blogsById.get(articleBlog?.id);
+      if (!validId(destinationType(kind), id) || targets.has(id) || kind === 'posts' && !blog) {
+        throw Error('Shopify returned invalid or repeated content IDs or an unknown article blog.');
+      }
+      const target = {id, handle, blog, marker: metafield?.value ?? null};
       targets.set(id, target);
       if (!byHandle.has(handle)) byHandle.set(handle, []);
       byHandle.get(handle).push(target);
     }
-  }
-  indexContent('pages', pages);
-  for (const blog of blogs.values()) {
-    const index = await readContentIndex(query, 'posts', blog.id);
-    byKind.posts.indexes.push(index);
-    indexContent('posts', index, blog);
+    byKind[kind] = {index, targets, byHandle};
   }
   return {blogs, byKind};
 }
@@ -188,13 +184,19 @@ function resultState(fields) {
 }
 
 async function candidates(source, destination, conn, query) {
-  const planned = [];
+  const planned = [], represented = new Set();
   for (const kind of ['pages', 'posts']) {
-    const countBySlug = new Map();
+    const {index, targets, byHandle} = destination.byKind[kind];
+    const countBySlug = new Map(), representedMarkers = new Set();
     for (const row of source[kind].rows) {
       countBySlug.set(row.slug, (countBySlug.get(row.slug) || 0) + 1);
     }
     for (const row of source[kind].rows) {
+      const marker = JSON.stringify(await fingerprint([conn.url, kind, row.id]));
+      const owned = index.markers.has(marker);
+      const hits = byHandle.get(row.slug) || [];
+      if (owned) representedMarkers.add(marker);
+      else for (const hit of hits) represented.add(hit.id);
       const issue = sourceIssue(row, kind, conn.url);
       const record = {record: wpEntity(kind), source_id: row.id, source_handle: row.slug || ''};
       if (issue) {
@@ -203,27 +205,26 @@ async function candidates(source, destination, conn, query) {
       }
       const title = wordpressTitle(row.title?.rendered);
       record.source_title = title;
-      const {indexes, byHandle} = destination.byKind[kind];
-      const hits = byHandle.get(row.slug) || [];
-      if (countBySlug.get(row.slug) > 1 || hits.length > 1) {
+      if (owned) {
+        const target = targets.get(index.markers.get(marker));
+        if (target) planned.push({record, row, target, kind, method: 'source_marker'});
+        else planned.push({record: {...record, match: 'ambiguous', reason: 'More than one Shopify record claims this WordPress source identity.'}});
+      } else if (hits.some(hit => hit.marker !== null)) {
+        planned.push({record: {...record, match: 'ambiguous', reason: 'A Shopify record using this handle has a conflicting source identity.'}});
+      } else if (countBySlug.get(row.slug) > 1 || hits.length > 1) {
         planned.push({record: {...record, match: 'ambiguous', reason: 'More than one eligible content record uses this handle.'}});
       } else if (hits.length === 1) {
-        planned.push({record, row, target: hits[0], kind});
+        planned.push({record, row, target: hits[0], kind, method: 'exact_handle'});
       } else {
-        let legacy = false;
-        for (const index of indexes) {
-          if (await contentMatch(index, {handle: row.slug, title}, query) === 'review') {
-            legacy = true;
-            break;
-          }
-        }
+        const legacy = await contentMatch(index, {handle: row.slug, title}, query) === 'review';
         planned.push({record: {...record, match: legacy ? 'ambiguous' : 'missing', reason: legacy
           ? 'A similar Shopify title or handle requires identity review.'
           : 'No Shopify page or article has this WordPress handle.'}});
       }
     }
+    for (const target of targets.values()) if (representedMarkers.has(target.marker)) represented.add(target.id);
   }
-  return planned;
+  return {planned, represented};
 }
 
 export async function readContentAudit(conn, expectedDomain, {
@@ -266,7 +267,7 @@ export async function readContentAudit(conn, expectedDomain, {
   const source = {pages, posts};
   onProgress({phase: 'shopify'});
   const destination = await readDestinationIndexes(read);
-  const planned = await candidates(source, destination, conn, read);
+  const {planned, represented} = await candidates(source, destination, conn, read);
   const mapped = planned.filter(item => item.target);
   const records = new Map();
   for (let i = 0; i < mapped.length; i += 25) {
@@ -276,6 +277,7 @@ export async function readContentAudit(conn, expectedDomain, {
     for (const [position, item] of batch.entries()) {
       const node = nodes[position], {target, kind} = item;
       if (node?.id !== target.id || node.handle !== target.handle || node.__typename !== destinationType(kind) ||
+          (node.metafield?.value ?? null) !== target.marker ||
           typeof node.title !== 'string' || typeof node.body !== 'string' || typeof node.isPublished !== 'boolean' ||
           (target.blog && (node.blog?.id !== target.blog.id || node.blog.handle !== target.blog.handle ||
             (node.summary !== null && typeof node.summary !== 'string')))) {
@@ -286,7 +288,7 @@ export async function readContentAudit(conn, expectedDomain, {
   }
 
   const rows = [];
-  for (const {record, target, row, kind} of planned) {
+  for (const {record, target, row, kind, method} of planned) {
     running();
     if (!target) {
       rows.push(record);
@@ -310,18 +312,16 @@ export async function readContentAudit(conn, expectedDomain, {
     const media = inlineEvidence(row, actual, input, post);
     rows.push({...record, destination_id: actual.id, destination_handle: actual.handle, destination_title: actual.title,
       destination_published: actual.isPublished, destination_blog: actual.blog?.handle || '',
-      destination_template_suffix: actual.templateSuffix || '', match_method: 'exact_handle',
+      destination_template_suffix: actual.templateSuffix || '', match_method: method,
       ...fields, ...media, match: resultState({...fields, inline_media_match: media.inline_media_match}),
       ...(!input ? {reason: 'The import-compatible body or inline media could not be verified.'} : {})});
     onProgress({phase: 'compare', done: rows.length, total: planned.length});
   }
   for (const [kind, index] of Object.entries(destination.byKind)) {
-    const sourceHandles = new Set(source[kind].rows.map(row => row.slug));
     for (const target of index.targets.values()) {
-      // Exact-handle candidates awaiting identity review are represented in the source rows.
-      if (sourceHandles.has(target.handle)) continue;
+      if (represented.has(target.id)) continue;
       rows.push({record: wpEntity(kind), destination_id: target.id, destination_handle: target.handle,
-        destination_blog: target.blog?.handle || '', match: 'destination_only', reason: 'The Shopify handle is absent from the public WordPress census.'});
+        destination_blog: target.blog?.handle || '', match: 'destination_only', reason: 'No public WordPress record was associated with this Shopify content.'});
     }
   }
   const evidence = {
@@ -339,7 +339,7 @@ export async function readContentAudit(conn, expectedDomain, {
   });
   const warnings = [
     'The WordPress REST census covers public pages and posts. Private content, theme rendering, app routes and redirects are outside its coverage.',
-    'Exact handles identify records for comparison. They do not establish migration provenance or public storefront access.',
+    'Source identity markers establish migration provenance. Unmarked exact handles identify candidates for comparison. Public storefront access remains unverified.',
   ];
   if (renderChanges) warnings.push(`WordPress rendered content or protection changed for ${renderChanges} records. Their comparisons need review.`);
   if (!blogHandle && posts.rows.length) warnings.push('Choose the destination blog to verify article placement.');

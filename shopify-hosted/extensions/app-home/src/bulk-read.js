@@ -10,18 +10,18 @@ const docs={
 const MAX=250000,MAX_BYTES=64*1024*1024;
 export function bulkResultUrl(raw){
  const u=new URL(raw);
- if(u.protocol!=='https:'||u.username||u.password||u.port||u.hash||!['storage.googleapis.com','shopify-bulk-operations.storage.googleapis.com'].includes(u.hostname))throw Error(translate('unexpected_shopify_bulk'));
+ if(u.protocol!=='https:'||u.username||u.password||u.port||u.hash||!['storage.googleapis.com','shopify-bulk-operations.storage.googleapis.com'].includes(u.hostname))throw Error(translate('bulkHost'));
  return u.href;
 }
 export async function readBulkRows(response,consume,{expected,maxRows=MAX,maxBytes=MAX_BYTES,stop=()=>false}={}){
- if(!response.ok||!response.body?.getReader)throw Error(translate('bulk_result_cannot'));
+ if(!response.ok||!response.body?.getReader)throw Error(translate('bulkStream'));
  const reader=response.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true});let buffer='',count=0,bytes=0;
- function line(l){if(!l.trim())return;if(l.length>32768)throw Error(translate('e_bulk_81'));const value=JSON.parse(l);if(value.__parentId||!value.id||++count>maxRows)throw Error(translate('invalid_or_oversized'));consume(value)}
+ function line(l){if(!l.trim())return;if(l.length>32768)throw Error(translate('e_bulk_81'));const value=JSON.parse(l);if(value.__parentId||!value.id||++count>maxRows)throw Error(translate('bulkRow'));consume(value)}
  try{
   while(true){
    if(stop())throw Error(translate('q2b'));
    const {done,value}=await reader.read();if(done)break;
-   bytes+=value.byteLength;if(bytes>maxBytes)throw Error(translate('bulk_export_exceeds'));
+   bytes+=value.byteLength;if(bytes>maxBytes)throw Error(translate('bulkLimit'));
    buffer+=decoder.decode(value,{stream:true});let end;
    while((end=buffer.indexOf('\n'))>=0){line(buffer.slice(0,end));buffer=buffer.slice(end+1)}
    if(buffer.length>32768)throw Error(translate('e_bulk_82'));
@@ -39,7 +39,7 @@ export async function bulkCatalog(kind,query,{fetcher=fetch,stop=()=>false,progr
  const id=r?.bulkOperation?.id;if(r?.userErrors?.length||!/^gid:\/\/shopify\/BulkOperation\/\d+$/.test(id||''))throw Error(translate('e_bulk_86'));
  let op;
  for(let i=0;i<polls;i++){
-  if(stop())throw Error(translate('scan_stopped_the'));
+  if(stop())throw Error(translate('bulkStop'));
   const data=await query('query CatalogBulkStatus($id:ID!){bulkOperation(id:$id){id status objectCount rootObjectCount url}}',{id});
   op=data.bulkOperation;if(!op||op.id!==id)throw Error(translate('e_bulk_86'));
   progress(kind,Number(op.rootObjectCount||0));
@@ -48,10 +48,10 @@ export async function bulkCatalog(kind,query,{fetcher=fetch,stop=()=>false,progr
   await delay(1500);
  }
  const count=Number(op?.rootObjectCount),objects=Number(op?.objectCount);
- if(op?.status!=='COMPLETED'||!Number.isSafeInteger(count)||count<0||count>MAX||objects!==count)throw Error(translate('bulk_result_size'));
+ if(op?.status!=='COMPLETED'||!Number.isSafeInteger(count)||count<0||count>MAX||objects!==count)throw Error(translate('bulkSize'));
  const handles=new Map(),identities=new Map(),vendors=new Set(),types=new Set(),titles=new Set();
  const consume=row=>{
-  if(!new RegExp('^gid://shopify/'+(kind==='products'?'Product':'Collection')+'/\\d+$').test(row.id)||typeof row.handle!=='string'||!row.handle||handles.has(row.handle))throw Error(translate('duplicate_or_invalid'));
+  if(!new RegExp('^gid://shopify/'+(kind==='products'?'Product':'Collection')+'/\\d+$').test(row.id)||typeof row.handle!=='string'||!row.handle||handles.has(row.handle))throw Error(translate('bulkId'));
   handles.set(row.handle,row.id);if(row.vendor)vendors.add(row.vendor);if(row.productType)types.add(row.productType);
   if(collectTitles&&row.title)titles.add(normalizedCatalogTitle(row.title));
   let marker;try{const value=JSON.parse(row.metafield?.value);if(Array.isArray(value)&&value.length===2)marker=JSON.stringify(value)}catch{}
