@@ -6,7 +6,7 @@ These gates apply to the active `shopify-hosted/` App Home and native audit exte
 
 - Install dependencies from both lockfiles; pass syntax preflight, unit/integration tests and both browser workflows.
 - Validate native locale references and the compressed size of each extension.
-- Build the release bundles with `npm run build` in `shopify-hosted/`. Use those bundles for browser verification and Shopify CLI staging with `--no-build`.
+- Build the release bundles with `npm run build` in `shopify-hosted/` for browser verification. Stage with `npm run deploy -- --no-input --no-release` from the release checkout. Its predeploy build emits both the bundles and each extension’s native locale file in that checkout.
 - Pass the runtime security gate and high/critical build-tool gate; record development-only moderate advisories.
 - Stage from `main` with the release workflow or authorized CLI using `--no-release`; inspect configuration and extensions before release.
 

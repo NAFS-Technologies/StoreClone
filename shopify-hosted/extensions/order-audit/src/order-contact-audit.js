@@ -35,6 +35,10 @@ function contactStatus(source,destination,equal,missing,invalidSource=false) {
 export const orderContactAddressEquals = (source,destination) => destination != null && ADDRESS_FIELDS.every(key => Object.hasOwn(destination,key)) &&
   addressKey(source) === addressKey(destination);
 const hasStreet = value => Boolean(text(value?.address_1) || text(value?.address_2));
+function addressStatus(raw,source,destination,missing) {
+  if (text(raw?.phone) && !source?.phone) return 'review';
+  return contactStatus(source,destination,orderContactAddressEquals,missing,hasStreet(raw));
+}
 
 function exactReference(order,reference) {
   if (order?.id !== reference.shopifyId || order.updatedAt !== reference.updatedAt || !orderSourceMatch(order,reference.tag)) return false;
@@ -80,8 +84,8 @@ export async function compareOrderContact(row,reference,order,origin,shop) {
   const record = {
     id:row.id,destinationId:order.id,reason,
     buyer_phone:contactStatus(input.phone,order.phone,(expected,actual) => normalizedPhone(actual) === expected,reason?'review':'eligible',Boolean(row.billing?.phone)),
-    shipping_address:contactStatus(shipping,order.shippingAddress,orderContactAddressEquals,reason||!shippingDistrictValid?'review':shippingClosed?'eligible':'tax_review',hasStreet(row.shipping)),
-    billing_address:contactStatus(input.billingAddress,order.billingAddress,orderContactAddressEquals,'native_write_unavailable',hasStreet(row.billing)),
+    shipping_address:addressStatus(row.shipping,shipping,order.shippingAddress,reason||!shippingDistrictValid?'review':shippingClosed?'eligible':'tax_review'),
+    billing_address:addressStatus(row.billing,input.billingAddress,order.billingAddress,'native_write_unavailable'),
   };
   record.match = !reason && CONTACT_FIELDS.every(key => ['matched','source_absent'].includes(record[key])) ? 'matched' : 'review';
   return record;

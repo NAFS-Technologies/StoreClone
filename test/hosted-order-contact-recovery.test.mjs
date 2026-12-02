@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {fingerprint} from '../shopify-hosted/extensions/app-home/src/values.js';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
+import {compareOrderContact} from '../shopify-hosted/extensions/order-audit/src/order-contact-audit.js';
 import {applyOrderContactRecovery,previewOrderContactRecovery} from '../shopify-hosted/extensions/order-contact-recovery/src/order-contact-recovery.js';
 
 const conn=connection('https://recovery-fixture.example.com','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
@@ -175,6 +176,41 @@ test('verified shipping recovery leaves buyer phone, billing and the customer pr
   assert.equal(f.orders[0].billingAddress,null);
   assert.equal(f.orders[1].shippingAddress,null);
   assert.deepEqual(f.customer,customerBefore);
+});
+
+test('a nonblank invalid source address phone stays in review even when its normalized address looks matched',async t=>{
+  for(const [role,field,verdictKey] of [
+    ['shipping','shippingAddress','shipping_address'],
+    ['billing','billingAddress','billing_address'],
+  ])for(const populated of [false,true])await t.test(`${role} · ${populated?'native fields match after normalization':'no native address'}`,async()=>{
+    const f=await fixture(),source=f.sources[0],order=f.orders[0];
+    source[role].phone='invalid historical address phone';
+    if(populated)order[field]=nativeAddress({...shipping,address1:source[role].address_1,phone:null});
+    const reference={shopifyId:order.id,tag:order.sourceIdentifier,number:source.id,updatedAt:order.updatedAt};
+    const verdict=await compareOrderContact(source,reference,contactNode(order),conn.url,shop);
+    assert.equal(verdict[verdictKey],'review');
+    if(role==='shipping'){
+      assert.equal(verdict.buyer_phone,'eligible');
+      assert.equal(verdict.billing_address,'native_write_unavailable');
+    }else{
+      assert.equal(verdict.buyer_phone,'review');
+      assert.equal(verdict.shipping_address,'eligible');
+    }
+    const plan=await f.preview();
+    assert.deepEqual(plan.candidates.find(row=>row.sourceId===source.id)?.fields,[role==='shipping'?'phone':'shippingAddress']);
+    assert.deepEqual(f.writes,[]);
+  });
+});
+
+test('an approved shipping recovery holds when the raw shipping phone changes to an invalid value',async()=>{
+  const f=await fixture(),plan=await f.preview();
+  assert.ok(plan.candidates[0].fields.includes('shippingAddress'));
+  f.sources[0].shipping.phone='invalid historical address phone';
+  const result=await f.apply(plan,[{sourceId:41,fields:['shippingAddress']}]);
+  assert.deepEqual(result.results,[{sourceId:41,fields:{shippingAddress:'review'},reason:'source_changed'}]);
+  assert.equal(f.orders[0].shippingAddress,null);
+  assert.deepEqual(f.writes,[]);
+  assert.deepEqual(f.journalWrites,[]);
 });
 
 test('confirmation, approved field selection and destination remain mandatory',async()=>{
