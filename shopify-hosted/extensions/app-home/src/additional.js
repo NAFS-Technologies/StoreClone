@@ -70,6 +70,10 @@ export async function sourcePage(conn,entity,page,fetcher,params={},perPage=100,
  if(params.modified_after)return readWooWindowPage(read,path,windowProof??await sourceWindow(conn,entity,fetcher,params),page,pageCheck);
  return read(path,{page,per_page:perPage,orderby:'id',order:'asc',...params});
 }
+function readDependencies(conn,fetcher){
+ const woo=wooRead(conn,fetcher);
+ return (path,params)=>path==='media'?sourcePage(conn,path,1,fetcher,params):woo(path,params);
+}
 export function sourcePageFingerprint(entity, rows) {
   // WooCommerce can return different product recommendations on each read.
   if (['redirects','product_links','product_updates'].includes(entity)) {
@@ -88,7 +92,7 @@ const escapeAttribute=s=>s.replace(/&/g,'&amp;').replace(/"/g,'&quot;');
 const decodeAmp=s=>s.trim().replace(/&(?:amp|#0*38|#x0*26);/gi,'&');
 const imageFilename=url=>new URL(url).pathname.split('/').at(-1);
 const imageSnapshot=file=>[file.id,file.updatedAt,file.image?.url,file.fileStatus];
-export async function previewContent(record,r,entity,blogId,conn,query,fetcher){
+export async function previewContent(record,r,entity,blogId,conn,query,fetcher,read=readDependencies(conn,fetcher)){
  const origin=conn.url;
  if(r.status!=='publish'||r.content?.protected||! /^[a-z0-9][a-z0-9_-]{0,254}$/.test(r.slug||''))throw Error(translate('z9'));
  const title=wordpressTitle(r.title?.rendered);
@@ -130,8 +134,8 @@ export async function previewContent(record,r,entity,blogId,conn,query,fetcher){
  if(images.length){
   const ids=[...new Set(images.map(image=>image.id))];
   const files=new Map();
-  if(ids.length<=100&&!unresolvedMedia){
-   const source=await sourcePage(conn,'media',1,fetcher,{include:ids.join(',')});
+  if(ids.length<=100){
+   const source=await read('media',{include:ids.join(',')});
    pageCheck(source,1);
    const inputs=await Promise.all(source.body.filter(row=>ids.includes(row.id)&&row.media_type==='image').map(async row=>[row.id,await mediaInput(row,origin)]));
    if(inputs.length){
@@ -212,7 +216,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  if(params.modified_after&&!['orders','orders_audit'].includes(entity))throw Error(translate('zh'));
  // Keep dependency digests in the targeted preview, including variants and refunds.
  const orderRecords=entity==='orders'||entity==='orders_audit';
- const request=wooRead(conn,fetcher),sourceChecks=crossCheck||orderRecords||entity==='coupons'||entity.startsWith('product_')?[]:undefined;
+ const request=readDependencies(conn,fetcher),sourceChecks=crossCheck||orderRecords||['coupons','pages','posts'].includes(entity)||entity.startsWith('product_')?[]:undefined;
  const read=sourceChecks?async(...args)=>{
   const response=await request(...args);
   sourceChecks.push([args,await fingerprint(response)]);
@@ -291,7 +295,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
    }
    else if(entity==='orders_audit')record.payload=await archiveHistoricalOrderAudit(r,tag,shop,read,query,destinationPlan);
    else if(entity==='media')record.payload=await mediaInput(r,conn.url,token);
-   else if(entity==='pages'||entity==='posts')await previewContent(record,r,entity,blogId,conn,query,fetcher);
+   else if(entity==='pages'||entity==='posts')await previewContent(record,r,entity,blogId,conn,query,fetcher,read);
    else if(entity==='redirects'){
     const m=mappedProduct(mapping,conn.url,r.id);
     record.payload={id:m.id,input:{path:oldPath(r.permalink,conn.url),target:'/products/'+m.handle}};
@@ -793,7 +797,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
    const current=await sourcePage(sourceConnection,plan.entity,plan.page,fetcher,window,100,windowProof);
    if(pageCheck(current,plan.page).total!==plan.total||await sourcePageFingerprint(plan.entity,current.body)!==plan.sourceFingerprint)throw Error(translate('z4k'));
   }
-  const read=wooRead(sourceConnection,fetcher);
+  const read=readDependencies(sourceConnection,fetcher);
   for(const [args,digest] of plan.sourceChecks||[]){
    if(stop())throw Error(translate('y1t'));
    if(await fingerprint(await read(...args))!==digest)throw Error(translate('z4k'));

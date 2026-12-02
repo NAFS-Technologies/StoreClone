@@ -73,6 +73,8 @@ WordPress video imports require a direct MP4, MOV or WebM URL on the source orig
 
 New WordPress pages and articles keep a hashed source identity in Shopify. StoreClone looks for it across pages or blogs before comparing handles and titles. Source renames, blog moves, and conflicting identities go to review. Earlier imports without markers can still match on the original handle and content. A renamed record from an earlier import may require manual identity review.
 
+Before saving a WordPress page or article, StoreClone rereads the source content and the attachment metadata used in its preview. A change stops confirmation and requires a fresh preview. Each inline image is checked independently so an unsupported reference cannot hide a verified image.
+
 Shopify can change a customer's default address when an order is created with an attached customer. StoreClone verifies the customer, creates the order with its historical addresses, and then links the customer. The import checks that the customer's saved addresses, default address, and contact details are preserved. Conflicting customer identities go to review. An already-imported order can still reconcile after a later profile change. Unknown historical marketing consent is left unspecified.
 
 ## Migration workflow

@@ -1,9 +1,23 @@
 import {adminQuery} from '../../app-home/src/admin.js';
 import {executeAdditional,scanAdditional} from '../../app-home/src/additional.js';
+import {translate} from '../../app-home/src/i18n.js';
 import {fingerprint,positiveId} from '../../app-home/src/values.js';
 
 const MAX_PRODUCTS=25;
 const invalidIds=()=>Error('Enter up to 25 different WooCommerce product IDs.');
+const issueReasons=new Map([
+  [translate('z7l'),'source_unsupported'],
+  [translate('z60'),'source_identity_conflict'],
+  [translate('z63'),'shopify_product_missing'],
+  [translate('z64'),'shopify_variant_limit'],
+  [translate('z65'),'variant_structure_mismatch'],
+  [translate('z6g'),'variant_structure_mismatch'],
+  [translate('z6a'),'source_sku_duplicate'],
+  [translate('z6b'),'variant_options_mismatch'],
+  [translate('z6e'),'variant_sku_unverified'],
+  [translate('z7o'),'source_variant_unsupported'],
+  [translate('ty'),'source_option_unverified'],
+]);
 
 function checkIds(ids){
   if(!Array.isArray(ids)||!ids.length||ids.length>MAX_PRODUCTS||
@@ -36,7 +50,12 @@ export async function previewProductLinks(conn,{productIds,query=adminQuery,fetc
     const record=records.get(sourceId),target=record?.payload?.id;
     const label=record?.label??'';
     if(!record)return {sourceId,label,status:'review',reason:'source_unavailable'};
-    if(record.issue||!target||targets.get(target)!==1)return {sourceId,label,status:'review',reason:'match_unverified'};
+    if(record.issue||!target){
+      const reason=issueReasons.get(record.issue)??'match_unverified';
+      if(record.issue)record.issue=reason;
+      return {sourceId,label,status:'review',reason};
+    }
+    if(targets.get(target)!==1)return {sourceId,label,status:'review',reason:'target_conflict'};
     return {sourceId,label,status:record.skip?'linked':'ready'};
   });
   progress(rows.length,rows.length);

@@ -5,6 +5,17 @@ import {applyProductLinks,parseProductLinkIds,previewProductLinks} from './targe
 
 const reviewReasons=new Map([
  ['source_unavailable','This ID was unavailable in WooCommerce.'],
+ ['source_unsupported','This WooCommerce product has unsupported or incomplete details.'],
+ ['source_identity_conflict','This Shopify product has a conflicting source identity.'],
+ ['shopify_product_missing','StoreClone could not find a Shopify product for this WooCommerce product.'],
+ ['shopify_variant_limit','This Shopify product has more than 250 variants.'],
+ ['variant_structure_mismatch','The complete WooCommerce and Shopify variant sets could not be matched.'],
+ ['source_sku_duplicate','More than one variant on this WooCommerce product uses the same SKU.'],
+ ['variant_options_mismatch','The WooCommerce and Shopify variant options differ.'],
+ ['variant_sku_unverified','Each WooCommerce variant needs one exact SKU match on this Shopify product.'],
+ ['source_variant_unsupported','A WooCommerce variant is disabled or downloadable.'],
+ ['source_option_unverified','A WooCommerce variant has a missing or wildcard option.'],
+ ['target_conflict','More than one selected WooCommerce product matches the same Shopify product.'],
  ['match_unverified','The Shopify product match could not be verified.'],
  ['link_unverified','The saved source identity could not be verified.'],
 ]);

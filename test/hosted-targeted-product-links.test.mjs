@@ -15,6 +15,7 @@ const selectedStatuses=report=>report.results.map(({sourceId,status})=>[sourceId
 function fixture(){
  const simple=id=>({id,type:'simple',status:'publish',slug:'fixture-'+id,name:'Product '+id,sku:'LINK-'+id});
  const variation={id:111,sku:'LINK-11',global_unique_id:'036000291452',attributes:[{id:1,name:'Color',option:'Rose'}]};
+ const variations=[variation];
  const parents=[{...simple(11),type:'variable',variations:[111],attributes:[{id:1,name:'Color',variation:true}]},simple(22),
   {...simple(77),type:'grouped'}];
  const destinations=parents.slice(0,2).map(source=>({
@@ -47,7 +48,7 @@ function fixture(){
    if(state.unsolicited)rows.push(simple(88));
   }else{
    assert.equal(url.pathname,'/wp-json/wc/v3/products/11/variations');
-   rows=[variation];
+   rows=variations;
   }
   return new Response(JSON.stringify(rows),{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':String(Number(!!rows.length))}});
  };
@@ -56,6 +57,7 @@ function fixture(){
   if(document.startsWith('query HistoryPermissions'))return {shop:{...state.shop},currentAppInstallation:{accessScopes:state.scopes.map(handle=>({handle}))}};
   if(document.startsWith('query ProductHandles'))return {products:page(structuredClone(destinations))};
   if(document.startsWith('query CutoverProduct')){
+   if(state.productError)throw Error(state.productError);
    const product=destinations.find(row=>row.id===variables.id);
    reads.push([variables.id,product?.metafield?.value??null]);
    return {product:structuredClone(product??null)};
@@ -94,7 +96,7 @@ function fixture(){
  };
  const preview=(productIds=[11,22,77,99],options={})=>previewProductLinks(conn,{productIds,fetcher,query,...options});
  const apply=(plan,sourceIds=[11],options={})=>applyProductLinks(plan,conn,{sourceIds,confirmed:true,fetcher,query,...options});
- return {preview,apply,state,parents,variation,first,second,includes,mutations,links,reads};
+ return {preview,apply,state,parents,variation,variations,first,second,includes,mutations,links,reads};
 }
 
 test('product-link IDs accept a bounded unique set of positive ASCII safe integers',()=>{
@@ -111,7 +113,7 @@ test('selected product linking uses exact Woo IDs and verifies a single conditio
  const plan=await preview();
  assert.deepEqual(plan.rows.map(({sourceId,status})=>[sourceId,status]),[[11,'ready'],[22,'ready'],[77,'review'],[99,'review']]);
  assert.match(plan.rows[0].label,/Product 11/);
- assert.ok(plan.rows.slice(2).every(row=>row.reason));
+ assert.deepEqual(plan.rows.slice(2).map(row=>row.reason),['source_unsupported','source_unavailable']);
  assert.deepEqual(includes,[[11,22,77,99]]);
  assert.deepEqual(mutations,[]);
  await assert.rejects(apply(plan,[11],{confirmed:false}));
@@ -164,7 +166,7 @@ test('stale Woo parents, variations, Shopify destination, scope, or catalog mapp
 test('conflicting existing marker and SKU ownership are held without modifying products',async()=>{
  const f=fixture();
  f.state.skuCollision=true;
- assert.equal((await f.preview()).rows[0].status,'review');
+ assert.equal((await f.preview()).rows[0].reason,'match_unverified');
  f.state.skuCollision=false;
  const plan=await f.preview();
  f.first.metafield={value:marker(333)};
@@ -172,5 +174,42 @@ test('conflicting existing marker and SKU ownership are held without modifying p
  assert.equal(f.first.metafield.value,marker(333));
  assert.equal(f.second.metafield,null);
  assert.deepEqual(f.links,[]);
- assert.equal((await f.preview()).rows[0].status,'review');
+ assert.equal((await f.preview()).rows[0].reason,'source_identity_conflict');
+});
+
+test('product link preview exposes verified blockers and sanitizes ambiguous or unknown failures',async()=>{
+ const cases=[
+  ['shopify_product_missing',f=>{f.parents[0].slug='unmapped-handle'}],
+  ['shopify_variant_limit',f=>{f.first.variants.pageInfo.hasNextPage=true}],
+  ['variant_structure_mismatch',f=>{f.parents[0].variations=[111,112]}],
+  ['variant_options_mismatch',f=>{f.variation.attributes[0].option='Other color'}],
+  ['variant_sku_unverified',f=>{f.first.variants.nodes[0].sku='OTHER'}],
+  ['source_sku_duplicate',f=>{
+   f.parents[0].variations.push(112);
+   f.variations.push({...f.variation,id:112});
+   f.first.variants.nodes.push({...f.first.variants.nodes[0],id:gid('ProductVariant',12),sku:'OTHER'});
+  }],
+  ['source_variant_unsupported',f=>{f.variation.downloadable=true}],
+  ['source_option_unverified',f=>{f.variation.attributes[0].option=''}],
+  ['match_unverified',f=>{f.first.title='Different title'}],
+  ['match_unverified',f=>{f.state.productError='private-backend-detail'}],
+ ];
+ for(const [reason,change] of cases){
+  const f=fixture();
+  change(f);
+  const preview=await f.preview([11]);
+  assert.deepEqual([preview.rows[0].status,preview.rows[0].reason],['review',reason]);
+  assert.doesNotMatch(JSON.stringify(preview),/private-backend-detail/);
+  assert.deepEqual(f.mutations,[]);
+ }
+});
+
+test('product link preview reports when multiple WooCommerce products resolve to one Shopify target',async()=>{
+ const f=fixture();
+ f.parents.push({...f.parents[1],id:44});
+ const preview=await f.preview([22,44]);
+ assert.deepEqual(preview.rows.map(row=>[row.sourceId,row.status,row.reason]),
+  [[22,'review','target_conflict'],[44,'review','target_conflict']]);
+ await assert.rejects(f.apply(preview,[22]),/Choose verified products/);
+ assert.deepEqual(f.mutations,[]);
 });

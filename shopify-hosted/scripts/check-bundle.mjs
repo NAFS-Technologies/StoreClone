@@ -51,7 +51,7 @@ for(const name of ['shopify.app.toml','shopify.app.gear-and-go.toml']){
 }
 // Use small alphabets for local names and private properties to improve Brotli compression.
 const identifierAlphabet='aeirotnslcudpmhgbfy';
-const propertyAlphabet='aeiourtnslcdpmhgbfy';
+const propertyAlphabet='aeiourtnscldpmhgbfy';
 function bundleIdentifier(index,alphabet=identifierAlphabet){
  let name='';
  do{
