@@ -8,7 +8,7 @@ import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 const start='2026-01-01T00:00:00.000Z',end='2026-01-02T00:00:00.000Z',later='2026-01-03T00:00:00.000Z',origin='https://source.example.com';
 const module={entity:'orders',state:'complete',processed:10,total:10,review:0,auditMissing:0};
 const report={origin,startedAt:start,state:'complete',modules:[module]};
-const orderMark=at=>({at,scope:'3'});
+const orderMark=at=>({at,scope:'3',reconciliation:'4'});
 test('incremental checkpoints advance only fully reconciled contiguous source windows',()=>{
  assert.deepEqual(advanceWatermarks({},report),{orders:orderMark(start)});
  assert.deepEqual(advanceWatermarks({},report,{modified_after:start,modified_before:end}),{});
@@ -54,37 +54,45 @@ test('readable legacy marks require a fresh baseline before advancing a Woo chan
  assert.equal(savedChangeWindow({report,watermarks:scoped},origin,['orders','product_updates'],now).modifiedBefore,later);
  assert.deepEqual(advanceWatermarks(scoped,productReport,{modified_after:start,modified_before:end}),scoped);
  assert.deepEqual(advanceWatermarks(scoped,{...productReport,startedAt:end}),scoped);
- for(const version of ['1','2']){
-  const oldScope={orders:{at:start,scope:'2'},orders_audit:{at:start,scope:'2'},product_updates:{at:start,scope:version+':111111100:'}};
+ for(const version of ['1','2','3']){
+  const scope=version==='1'?'2':version;
+  const oldScope={orders:{at:start,scope},orders_audit:{at:start,scope},product_updates:{at:start,scope:version+':111111100:'}};
   const oldLedger=(await read(oldScope)).value;
   assert.deepEqual(oldLedger.watermarks,oldScope);
   for(const entity of ['orders','orders_audit','product_updates'])assert.equal(savedChangeWindow(oldLedger,origin,[entity],now),null);
   assert.equal(savedChangeWindow({...oldLedger,watermarks:{...oldScope,orders:orderMark(start)}},origin,['orders'],now).modifiedBefore,later);
   assert.deepEqual(advanceWatermarks(oldScope,auditReport,window),oldScope);
+  assert.deepEqual(advanceWatermarks(oldScope,auditReport),{...oldScope,orders:orderMark(start),orders_audit:orderMark(start)});
  }
  await assert.rejects(read({...scoped,product_updates:{...scoped.product_updates,scope:'bad-scope'}}));
  await assert.rejects(read({...scoped,orders:{at:start,scope:'bad-scope'}}));
 });
-test('order window fingerprints pin the census and older product checkpoints require a fresh scan',async()=>{
+test('fingerprints pin the order window and reject older field-check checkpoints',async()=>{
  const target={domain:'target.myshopify.com',currency:'BDT'},sourceCurrency='BDT',config={selected:['orders']};
  const row={entity:'orders',total:2};
  const preview={origin,target,sourceCurrency,config,counts:[row]};
  const prior=await fingerprint([origin,target.domain,target.currency,sourceCurrency,config,[[row.entity,row.total]],null]);
- assert.equal(await previewFingerprint(preview),prior);
+ assert.notEqual(await previewFingerprint(preview),prior);
  const revised=windowFingerprint=>({...preview,counts:[{...row,windowFingerprint}]});
  const a=revised('a'.repeat(64)),signature=await previewFingerprint(a);
  assert.notEqual(signature,prior);
  assert.notEqual(signature,await previewFingerprint(revised('b'.repeat(64))));
- const productConfig={selected:['product_updates']};
- const productPreview={...preview,config:productConfig,counts:[{...row,entity:'product_updates'}]};
- const priorProductScan=await fingerprint([origin,target.domain,target.currency,sourceCurrency,productConfig,[['product_updates',row.total]],null]);
- assert.notEqual(await previewFingerprint(productPreview),priorProductScan);
- const previous={version:2,id:'a'.repeat(24),fingerprint:priorProductScan,lease:null,settings:productConfig,report:{...report,state:'paused',modules:[]}};
- const resume=async document=>{
-  assert.match(document,/^query /);
-  return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:{value:JSON.stringify(previous),compareDigest:'digest'}}};
- };
- await assert.rejects(openRunLedger(resume,productPreview,report,{resume:true}),/resume with the same source/i);
+ for(const entity of ['product_updates','orders','orders_audit','media','pages','posts','refund_archive']){
+  const config={selected:[entity]},counts=[{...row,entity}];
+  const next={...preview,config,counts};
+  const old=await fingerprint([origin,target.domain,target.currency,sourceCurrency,config,[[entity,row.total]],null]);
+  if(entity==='refund_archive'){
+   assert.equal(await previewFingerprint(next),old);
+   continue;
+  }
+  assert.notEqual(await previewFingerprint(next),old);
+  const previous={version:2,id:'a'.repeat(24),fingerprint:old,lease:null,settings:config,report:{...report,state:'paused',modules:[]}};
+  const resume=async document=>{
+   assert.match(document,/^query /);
+   return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:{value:JSON.stringify(previous),compareDigest:'digest'}}};
+  };
+  await assert.rejects(openRunLedger(resume,next,report,{resume:true}),/resume with the same source/i);
+ }
 });
 test('adjacent UTC order windows select an exact midnight update once',async()=>{
  const conn=connection(origin,'ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));

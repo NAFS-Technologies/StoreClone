@@ -88,7 +88,7 @@ Shopify can change a customer's default address when an order is created with an
 
 ## Incremental migration
 
-For existing Shopify products that lack a StoreClone source ID, use **Additional data → Link existing products**. Review and select matches from the source page. StoreClone requires matching handles, titles, complete variant options and unique Shopify SKUs before recording the link. Use **Update explicitly mapped products** for a separate preview of price, stock and other field changes.
+For existing Shopify products that lack a StoreClone source ID, use **Products → More actions → StoreClone link products by Woo ID**. Preview exact IDs or a source page. StoreClone requires matching handles, titles, complete variant options and unique Shopify SKUs before recording the link. Use **Additional data → Update explicitly mapped products** for a separate preview of price, stock and other field changes.
 
 Use **Additional data → Add collection members** to preview one WooCommerce category in its mapped Shopify collection. Enter the category slug, such as `bronzer`. The preview shows existing matches, proposed additions, unmapped products and unmatched Shopify members. Link unresolved products first, then confirm the proposed additions.
 
@@ -102,7 +102,7 @@ Catalog and customer modules scan the source. Reviews are explicit CSV exports w
 
 Review exports use Judge.me template columns and mark the reviews pending. Review identities and revisions stay in a separate non-PII manifest. Load manifests for successfully imported batches into StoreClone to skip unchanged reviews and flag edits for review. Manifests are kept in memory and must be loaded again when resuming. Judge.me CSV imports preserve the review date and cannot transfer a verified-buyer badge. Existing coupons are reconciled by source identity and exact code. The optional update path modifies inactive, unused, store-wide amounts and usage limits. Restricted, activated, renamed or unmapped discounts require review.
 
-Change windows include the UTC start and exclude the UTC end. Saved timestamps from the earlier boundary rules require a fresh baseline. Close any earlier windowed checkpoint through StoreClone's recovery flow and preview the new window before running it.
+Change windows include the UTC start and exclude the UTC end. Earlier order timestamps remain readable in reports. A fresh unwindowed reconciliation is required before they can seed a new window. Older paused runs containing orders, WordPress pages, posts or media also need a fresh preview after closing the checkpoint through StoreClone's recovery flow.
 
 ## Checkpoints and recovery
 

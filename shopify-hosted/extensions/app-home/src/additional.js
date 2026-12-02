@@ -1,7 +1,7 @@
 import {translate} from './i18n.js';
 import {readAppField,writeAppField} from './app-storage.js';
 import {list,positiveId,reviewError as review,sameJson,sleep,sourceIdentity,sourceMetafield,text} from './values.js';
-import {fingerprint,customerSourceTag} from './run-ledger.js';
+import {fingerprint,customerSourceTag,deltaEntities} from './run-ledger.js';
 import {developmentRepairs,lifecycleAction} from './order-lifecycle.js';
 import {orderSourceMatch,reconcileHistoricalOrder} from './order-reconcile.js';
 import {historicalLineProperties,orderAmountsMatch,orderMetadataChecks,orderMoneyMatches,orderRefundsMatch,orderTransactionsMatch} from './order-amounts.js';
@@ -215,7 +215,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  const shop=await verifyAccess(query,entity);
  const params=cutoverWindow(options.modifiedAfter,options.modifiedBefore);
  if(productLinkScope&&entity==='product_links'&&options.productIds)params.include=options.productIds.join(',');
- if(params.modified_after&&!['orders','orders_audit'].includes(entity))throw Error(translate('zh'));
+ if(params.modified_after&&!deltaEntities.includes(entity))throw Error(translate('zh'));
  // Keep dependency digests in the targeted preview, including variants and refunds.
  const orderRecords=entity==='orders'||entity==='orders_audit';
  const request=readDependencies(conn,fetcher),sourceChecks=crossCheck||orderRecords||['coupons','pages','posts'].includes(entity)||entity.startsWith('product_')?[]:undefined;
@@ -758,9 +758,11 @@ async function action(plan,row,query,fetcher){
  if(entity==='pages'||entity==='posts'){
   if(p.inlineFiles?.length){
    const files=await mediaFiles(query,p.inlineFiles.map(([, ,url])=>imageFilename(url)));
-   if(!sameJson(files.map(imageSnapshot).sort(),p.inlineFiles.map(proof=>proof.slice(0,4))))throw review(translate('z1b'));
-   for(const [id,,,,sourceUrl] of p.inlineFiles){
-    if(await compareOriginalImage(sourceUrl,files.find(file=>file.id===id).imageOriginalSource,fetcher)!=='matched')throw review(translate('z1b'));
+   if(files.length!==p.inlineFiles.length)throw review(translate('z1b'));
+   for(const proof of p.inlineFiles){
+    const file=files.find(file=>file.id===proof[0]);
+    if(!file||!sameJson(imageSnapshot(file),proof.slice(0,4))||
+      await compareOriginalImage(proof[4],file.imageOriginalSource,fetcher)!=='matched')throw review(translate('z1b'));
    }
   }
   const post=entity==='posts',field=post?'article':'page',type=post?'Article':'Page';
@@ -840,6 +842,11 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
  const results=cursor?[...cursor.outcomes].map((code,i)=>({position:plan.records[i].position,status:decode[code]})):[];
  const advance=status=>cursor?{...cursor,outcomes:cursor.outcomes+({created:'c',skipped:'s',review:'r'}[status])}:lock.cursor;
  const recheck={orders:'zx',pages:'z1i',posts:'z1i',customers:'z73',media:'z1b',collection_merge:'z4h',...(productLinkScope?{product_links:'z62'}:{})}[plan.entity];
+ if(recheck)for(const [index,{status}] of results.entries()){
+  if(stop())throw Error(translate('y1t'));
+  const row=plan.records[index];
+  if(status!=='review'&&(row.issue||!row.payload||await action(plan,row,query,fetcher)))throw Error(translate('z4k'));
+ }
  for(const row of plan.records.slice(results.length)){
   if(stop())break;
   let status='review';

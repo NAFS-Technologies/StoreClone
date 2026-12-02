@@ -17,6 +17,7 @@ const hash=v=>/^[a-f0-9]{64}$/.test(v||'');
 const clip=(v,n)=>String(v??'').slice(0,n);
 const n=v=>Number.isSafeInteger(v)&&v>=0?v:0;
 export const deltaEntities=['orders','orders_audit'];
+const reconciliationVersion='4';
 const counters=['processed','created','skipped','review','exported','verified'];
 export const pageCounters=['processed','created','skipped','review','verified','exported','omittedExceptions'];
 const resumable=state=>['running','paused','interrupted'].includes(state);
@@ -32,7 +33,7 @@ export function selectedProductFields(config,fields){
 }
 const markedAt=(marks,entity)=>{
  const mark=marks?.[entity];
- return mark?.scope===WOO_WINDOW_VERSION?mark.at:null;
+ return mark?.scope===WOO_WINDOW_VERSION&&mark.reconciliation===reconciliationVersion?mark.at:null;
 };
 const validTimestamp=value=>typeof value==='string'&&Number.isFinite(Date.parse(value));
 // Advance only completed, fully accounted-for modules. Interrupted, demo and
@@ -45,7 +46,7 @@ export function advanceWatermarks(previous,report,window={},config){
   const bounds=fullOrderAudit(m.entity,config)?{}:window;
   const end=bounds.modified_before||report.startedAt,old=markedAt(marks,m.entity);
   if(!validTimestamp(end)||bounds.modified_after&&(!old||Date.parse(bounds.modified_after)>Date.parse(old)))continue;
-  if(!old||Date.parse(end)>Date.parse(old))marks[m.entity]={at:end,scope:WOO_WINDOW_VERSION};
+  if(!old||Date.parse(end)>Date.parse(old))marks[m.entity]={at:end,scope:WOO_WINDOW_VERSION,reconciliation:reconciliationVersion};
  }
  return marks;
 }
@@ -74,10 +75,13 @@ async function catalogPageDigests(rows,includeFields){
  return pages;
 }
 export async function previewFingerprint(p){
- const catalog=p.catalog?[await catalogPageDigests(p.catalog.products,p.config.selected.includes('products')),await catalogPageDigests(p.catalog.collections,true)]:null;
- // An older product checkpoint may already have passed rows without variation checks.
- const config=p.config.selected.includes('product_updates')?[p.config,'all-products']:p.config;
- return fingerprint([p.origin,p.target.domain,p.target.currency,p.sourceCurrency,config,p.counts.map(r=>r.windowFingerprint===undefined?[r.entity,r.total]:[r.entity,r.total,r.windowFingerprint]),catalog]);
+ const selected=p.config.selected;
+ const catalog=p.catalog?[await catalogPageDigests(p.catalog.products,selected.includes('products')),await catalogPageDigests(p.catalog.collections,true)]:null;
+ // Earlier checkpoints may have accepted rows before the current field checks.
+ const config=selected.includes('product_updates')?[p.config,'all-products']:p.config;
+ const signature=[p.origin,p.target.domain,p.target.currency,p.sourceCurrency,config,p.counts.map(r=>r.windowFingerprint===undefined?[r.entity,r.total]:[r.entity,r.total,r.windowFingerprint]),catalog];
+ if([...deltaEntities,'media','pages','posts'].some(k=>selected.includes(k)))signature.push(reconciliationVersion);
+ return fingerprint(signature);
 }
 export function compactReport(r){
  const out={origin:r.origin,destination:r.destination,startedAt:r.startedAt,finishedAt:r.finishedAt,demo:r.demo===true,state:r.state,modules:r.modules.map(m=>{

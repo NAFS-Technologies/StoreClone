@@ -22,7 +22,10 @@ function mock(){
    return {metafieldsSet:{metafields:[{compareDigest:digest}],userErrors:[]}};
   }
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'write_customers'}]}};
-  if(q.startsWith('query HistoryCustomer'))return {customers:{nodes:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query HistoryCustomer')){
+   const nodes=[...customers.values()].filter(c=>v.q.includes('email:'+JSON.stringify(c.defaultEmailAddress?.emailAddress))||c.tags.some(tag=>v.q.includes('tag:'+JSON.stringify(tag))));
+   return {customers:{nodes,pageInfo:{hasNextPage:false}}};
+  }
   if(q.startsWith('query MergeCustomer'))return {customer:customers.get(v.id)};
   if(q.startsWith('mutation HistoryCustomerCreate')){writes++;if(fail)throw Error('lost response');const id='gid://shopify/Customer/'+writes;customers.set(id,shopifyCustomerFixture(id,v.input));return {customerCreate:{customer:{id},userErrors:[]}}}
   throw Error('Unexpected '+q);
