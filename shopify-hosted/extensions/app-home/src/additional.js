@@ -207,7 +207,8 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  const params=cutoverWindow(options.modifiedAfter,options.modifiedBefore);
  if(params.modified_after&&!['orders','orders_audit','product_updates'].includes(entity))throw Error(translate('zh'));
  // Keep dependency digests in the targeted preview, including variants and refunds.
- const request=wooRead(conn,fetcher),sourceChecks=crossCheck||entity==='product_links'?[]:undefined;
+ const orderRecords=entity==='orders'||entity==='orders_audit';
+ const request=wooRead(conn,fetcher),sourceChecks=crossCheck||orderRecords||entity==='product_links'?[]:undefined;
  const read=sourceChecks?async(...args)=>{
   const response=await request(...args);
   sourceChecks.push([args,await fingerprint(response)]);
@@ -232,8 +233,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  if(expectedTotal!=null&&expectedTotal!==counts.total)throw Error(translate('zl'));
  if(previousLastId!=null&&response.body.length&&response.body[0].id<=previousLastId)throw Error(translate('zm'));
  const sourceRecords=demo?response.body.slice(0,5):response.body;
- const orderRecords=entity==='orders'||entity==='orders_audit';
- const catalog=orderRecords||['coupons','product_links'].includes(entity)?await readDestination(query):null;
+ const catalog=orderRecords||entity==='product_links'?await readOrderCatalog(query):entity==='coupons'?await readDestination(query):null;
  const mapping=orderRecords?await orderProductMappings(conn.url,sourceRecords,catalog,read,stop):['reviews','redirects','product_updates','coupons'].includes(entity)?(mappedProducts??catalog?.productMappings??(await readDestination(query)).productMappings):null;
  const sourceCurrency=['coupons','product_updates'].includes(entity)?(await read('settings/general/woocommerce_currency')).body.value:null;
  if(entity==='product_updates'&&sourceCurrency!==shop.currencyCode)throw Error(translate('zn'));
@@ -297,8 +297,8 @@ async function historicalOrderAudit(r,tag,shop,read,query,plan){
  let normalized,reason='';
  const checks={
   order_summary_match:'',payment_ledger_match:'',refund_record_match:'',closed_at_match:'',
-  catalog_mapping_match:'',line_items_match:'',line_amounts_match:'',line_source_identity_match:'',
-  shipping_lines_match:'',discount_codes_match:'',customer_link_match:''
+  catalog_mapping_match:'',catalog_source_link_match:'',line_items_match:'',line_amounts_match:'',line_source_identity_match:'',
+  shipping_lines_match:'',discount_codes_match:'',customer_link_match:'',customer_source_link_match:''
  };
  try{normalized=await normalizeHistorical(r,tag,shop.currencyCode,read,true)}catch(e){reason=e.message}
  const match=await reconcileHistoricalOrder(query,normalized?orderMatchInput(normalized,r.id):{tag}).catch(()=>({status:'review'}));
@@ -389,15 +389,21 @@ async function auditOrderDifference(plan,p,actual,tag,query,checks,details){
  if(check('payment_ledger_match',orderTransactionsMatch(p.input,actual,true),translate('z1h')))return difference;
  if((p.expectedRefund||actual.refunds?.length)&&check('refund_record_match',orderRefundsMatch(p.input,actual),translate('z5l')))return difference;
  if(p.input.closedAt&&check('closed_at_match',Date.parse(p.input.closedAt)===Date.parse(actual.closedAt)))return difference;
- const lines=await historicalLines(plan,p.lineItems,query).catch(e=>e?.reviewReason||ORDER_VARIANT_REVIEW);
+ const lines=await historicalLines(plan,p.lineItems,query,checks).catch(e=>e?.reviewReason||ORDER_VARIANT_REVIEW);
  const mapped=Array.isArray(lines);
  if(check('catalog_mapping_match',mapped,lines))return difference;
+ if(checks?.catalog_source_link_match==='missing')difference||=ORDER_VARIANT_REVIEW;
  if(check('',auditFieldsMatch(details??orderDetailChecks(p.input,actual))))return difference;
  const comparable=mapped?lines:p.lineItems.map(line=>({...line,properties:historicalLineProperties(line)}));
  const amountsMatch=await orderAmountsMatch(actual,p.input,comparable,query,p.couponCodes,checks).catch(()=>false);
  if(mapped&&check('line_items_match',amountsMatch))return difference;
- const customer=(await historicalCustomerMatch(p,plan.origin,query,actual.customer?.id).catch(()=>null))?.id;
- check('customer_link_match',Object.hasOwn(actual,'customer')&&(actual.customer?.id??null)===customer,translate('z11'));
+ const customer=await historicalCustomerMatch(p,plan.origin,query,actual.customer?.id).catch(()=>null);
+ const linked=Object.hasOwn(actual,'customer')&&(actual.customer?.id??null)===customer?.id;
+ check('customer_link_match',linked,translate('z11'));
+ if(checks&&p.sourceCustomerId){
+  checks.customer_source_link_match=linked?customer.proof:'review';
+  if(checks.customer_source_link_match!=='matched')difference||=translate('z10');
+ }
  return difference;
 }
 function orderTotalsMatch(p,a){
@@ -443,7 +449,7 @@ function customerProof(customer,mail,tag){
  if(tag&&tags.some(t=>t!==tag))throw Error(translate('zz'));
  return tag&&tags.length?'matched':mail&&customer.defaultEmailAddress?.emailAddress?.trim().toLowerCase()===mail?'missing':'';
 }
-async function exactCustomer(query,mail,tag,phone,knownGuest){
+async function findCustomer(query,mail,tag,phone,knownGuest){
  if(!mail&&!tag&&!phone)return null;
  const {customers}=await query('query HistoryCustomer($q:String!){customers(first:10,query:$q){nodes{id tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber}} pageInfo{hasNextPage}}}',{q:[mail&&'email:'+quote(mail),phone&&'phone:'+quote(phone),tag&&'tag:'+quote(tag)].filter(Boolean).join(' OR ')});
  const [match]=customers.nodes;
@@ -451,10 +457,11 @@ async function exactCustomer(query,mail,tag,phone,knownGuest){
  if(!match)return null;
  const proof=customerProof(match,mail,tag);
  const samePhone=phone&&normalizedPhone(match.defaultPhoneNumber?.phoneNumber)===phone;
- if(proof||samePhone&&match.id===knownGuest)return match.id;
+ if(proof||samePhone&&match.id===knownGuest)return {id:match.id,proof};
  if(samePhone)throw Error(translate('zq'));
  throw Error(translate('zz'));
 }
+async function exactCustomer(...args){return (await findCustomer(...args))?.id??null;}
 export async function customerAudit(row,hash,tag,query){
  let match='review',source_link_match='',fields;
  try{
@@ -476,9 +483,9 @@ export async function customerAudit(row,hash,tag,query){
 async function historicalCustomerMatch(p,origin,query,knownGuest){
  const tag=p.sourceCustomerId?await customerSourceTag(origin,p.sourceCustomerId):undefined;
  const phone=p.input.phone||(tag?p.input.shippingAddress?.phone:undefined);
- const id=await exactCustomer(query,p.mail,tag,phone,tag?undefined:knownGuest);
- if(p.sourceCustomerId&&!id)throw Error(translate('z10'));
- return {id,tag};
+ const customer=await findCustomer(query,p.mail,tag,phone,tag?undefined:knownGuest);
+ if(p.sourceCustomerId&&!customer)throw Error(translate('z10'));
+ return {id:customer?.id??null,tag,proof:customer?.proof};
 }
 async function historicalCustomer(p,origin,query){
  const {id,tag}=await historicalCustomerMatch(p,origin,query);
@@ -558,7 +565,7 @@ async function orderProductMappings(origin,orders,catalog,read,stop){
  }
  return mappings;
 }
-async function historicalLines(plan,lines,query){
+async function historicalLines(plan,lines,query,checks){
  const cache=new Map(),unlinked=new Map(),out=[];
  for(const line of lines){
   const {sourceProductId,sourceVariationId,originalSubtotal,...input}=line;
@@ -590,6 +597,7 @@ async function historicalLines(plan,lines,query){
   out.push(input);
  }
  if(unlinked.size)await verifyUniqueVariantSkus([...unlinked.values()],query).catch(()=>{throw review(translate('z62'))});
+ if(checks&&lines.some(line=>line.sourceProductId))checks.catalog_source_link_match=unlinked.size?'missing':'matched';
  return out;
 }
 // A shop-scoped compare-and-set lock persists only a hashed record token, no PII.
@@ -736,7 +744,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
    if(await fingerprint(await read(...args))!==digest)throw Error(translate('z4k'));
   }
   if(plan.entity==='product_links'){
-   const {products,productMappings}=await readDestination(query);
+   const {products,productMappings}=await readOrderCatalog(query);
    for(const {issue,payload} of plan.records){
     if(issue||!payload)continue;
     const key=wooProductKey(plan.origin,payload.sourceId);

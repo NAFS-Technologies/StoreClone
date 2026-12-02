@@ -15,8 +15,8 @@ const FIELDS = [
   'grand_total_match', 'tax_total_match', 'current_total_match', 'current_tax_total_match',
   'total_received_match', 'total_refunded_match', 'net_payment_match', 'financial_status_match',
   'fulfillment_status_match', 'cancellation_match', 'payment_ledger_match', 'refund_record_match', 'closed_at_match',
-  'catalog_mapping_match', 'line_items_match', 'line_amounts_match', 'line_source_identity_match',
-  'shipping_lines_match', 'discount_codes_match', 'customer_link_match', 'billing_address_match',
+  'catalog_mapping_match', 'catalog_source_link_match', 'line_items_match', 'line_amounts_match', 'line_source_identity_match',
+  'shipping_lines_match', 'discount_codes_match', 'customer_link_match', 'customer_source_link_match', 'billing_address_match',
   'shipping_address_match', 'buyer_email_match', 'buyer_phone_match', 'order_note_match',
   'source_attributes_match', 'shipment_tracking_match',
 ];

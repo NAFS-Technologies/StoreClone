@@ -198,8 +198,10 @@ async function runDurablePages(first,conn,summary,config,{query,fetcher,stop,pro
   if(stop())return false;
   if(page!==start)plan=await scanAdditional(conn,{entity:first.entity,page,blogHandle:config.blogHandle,authorized:true,expectedTotal:first.total,previousLastId:await previousPage(conn,first.entity,page,summary,fetcher,config,windowProof),mappedProducts:first.mapping,windowProof,options:first.options},query,fetcher);
   if(plan.shop.myshopifyDomain!==first.shop.myshopifyDomain||plan.shop.currencyCode!==first.shop.currencyCode)throw Error(translate('z6h'));
-  if(summary.pageFingerprint&&summary.pageFingerprint!==plan.sourceFingerprint)throw Error(translate('z4k'));
+  const dependencyFingerprint=plan.sourceChecks&&await fingerprint(plan.sourceChecks);
+  if(summary.pageFingerprint&&(summary.pageFingerprint!==plan.sourceFingerprint||summary.pageDependencyFingerprint!==dependencyFingerprint))throw Error(translate('z4k'));
   summary.pageFingerprint=plan.sourceFingerprint;
+  summary.pageDependencyFingerprint=dependencyFingerprint;
   summary.nextPage=page;
   const base=summary.pageBase||Object.fromEntries(pageCounters.map(k=>[k,summary[k]||0]));
   summary.pageBase=base;await save();
@@ -211,12 +213,13 @@ async function runDurablePages(first,conn,summary,config,{query,fetcher,stop,pro
    for(const r of records){if(r.issue)summaryRecord(summary,{page,position:r.position,reason:r.issue===translate('y34')?r.issue:translate('tr')},'review');else if(r.skip)summaryRecord(summary,{page,position:r.position},'skipped');else {summary.processed++;summary.exported++;if(first.entity==='orders_audit'){if(r.payload.match==='matched')summary.verified++;else {summary.review++;addException(summary,{page,position:r.position,reason:translate('q2h')})}}}}
   }else{
    const resumeKey=await fingerprint([runId,summary.entity,page]);
-   const results=await executeAdditional(plan,{query,fetcher,confirmed:true,stop,resumeKey,progress:r=>progress({...summary,current:{page,pageProcessed:r.length,pageTotal:plan.records.length}})});
+   const results=await executeAdditional(plan,{query,fetcher,sourceConnection:conn,windowProof,confirmed:true,stop,resumeKey,progress:r=>progress({...summary,current:{page,pageProcessed:r.length,pageTotal:plan.records.length}})});
    const lock=await readHistoryLock(query);
    if(lock.pending||results.length!==plan.records.length)return false;
    for(const r of results)summaryRecord(summary,{page,position:r.position,reason:r.reason||translate('ts')},r.status);
   }
   summary.previousPageFingerprint=summary.pageFingerprint;delete summary.pageFingerprint;
+  delete summary.pageDependencyFingerprint;
   delete summary.pageBase;summary.nextPage=page+1;await save();progress({...summary});
   if(config.demo)break;
  }

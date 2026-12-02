@@ -357,7 +357,7 @@ test('the order audit requires exact provenance, variant links and customer iden
  const detail={...actual.lineItems.nodes[0],currentQuantity:1,sku:'SAMPLE-SKU',customAttributes:lineSource('5','6'),originalTotalSet:money('100.00'),discountAllocations:[],taxLines:[{priceSet:money('5.00')}]};
  const modes=[
   ['same',{},'matched'],
-  ['legacy unique SKU',{},'matched'],
+  ['legacy unique SKU',{},'review'],
   ['legacy duplicate SKU',{},'review'],
   ['current total changed',{currentTotalPriceSet:money('103.00')},'review'],
   ['current tax changed',{currentTotalTaxSet:money('3.00')},'review'],
@@ -385,6 +385,7 @@ test('the order audit requires exact provenance, variant links and customer iden
   ['removed destination line',{},'review'],
   ['stale details',{},'review'],
   ['wrong customer',{customer:{id:'gid://shopify/Customer/72'}},'review'],
+  ['customer exact email without source tag',{},'review'],
   ['conflicting customer source',{},'review'],
   ['unproved variant',{},'review'],
   ['unproved variant and wrong tax',{},'review'],
@@ -447,7 +448,10 @@ test('the order audit requires exact provenance, variant links and customer iden
     const other={id:'gid://shopify/ProductVariant/99',sku:catalogVariant.sku};
     return {productVariants:connectionPage(mode==='legacy duplicate SKU'?[catalogVariant,other]:[catalogVariant])};
    }
-   if(q.startsWith('query HistoryCustomer'))return {customers:{nodes:mode==='unproved customer'?[]:[{id:customer,defaultEmailAddress:{emailAddress:billing.email},tags:mode==='conflicting customer source'?['scwoo-'+'f'.repeat(48)]:[customerTag]}],pageInfo:{hasNextPage:false}}};
+   if(q.startsWith('query HistoryCustomer')){
+    const tags=mode==='customer exact email without source tag'?[]:mode==='conflicting customer source'?['scwoo-'+'f'.repeat(48)]:[customerTag];
+    return {customers:connectionPage(mode==='unproved customer'?[]:[{id:customer,defaultEmailAddress:{emailAddress:billing.email},tags}])};
+   }
    assert.fail('Order audit must only perform expected reads: '+q);
   };
   const {records:[record]}=await scanAdditional(conn,{entity:'orders_audit',authorized:true},query,fetcher);
@@ -462,6 +466,7 @@ test('the order audit requires exact provenance, variant links and customer iden
   const sourceLineDifference=['wrong stored WooCommerce variation','duplicate stored WooCommerce variation','wrong quantity'].includes(mode);
   const lineDifference=amountDifference||sourceLineDifference||['wrong variant','missing native variant','wrong discount code','stale details'].includes(mode);
   const staleIdentity=mode==='changed provenance';
+  const customerMismatch=['wrong customer','conflicting customer source','unproved customer','multiple issues'].includes(mode);
   const summaryDifference=['multiple issues','current total changed','current tax changed'].includes(mode);
   assert.equal(record.payload.order_summary_match,staleIdentity?'':summaryDifference?'review':'matched',mode);
   assert.equal(record.payload.destination_current_total,mode==='current total changed'?'103.00':'105.00',mode);
@@ -469,13 +474,15 @@ test('the order audit requires exact provenance, variant links and customer iden
   assert.equal(record.payload.payment_ledger_match,staleIdentity?'':mode==='multiple issues'?'review':'matched',mode);
   assert.equal(record.payload.closed_at_match,staleIdentity?'':mode==='multiple issues'?'review':'matched',mode);
   assert.equal(record.payload.catalog_mapping_match,staleIdentity?'':unmapped?'review':'matched',mode);
+  assert.equal(record.payload.catalog_source_link_match,staleIdentity||unmapped?'':legacy?'missing':'matched',mode);
   assert.equal(record.payload.line_items_match,staleIdentity||unmapped?'':lineDifference?'review':'matched',mode);
   const detailsUnavailable=staleIdentity||mode==='stale details';
   assert.equal(record.payload.line_amounts_match,detailsUnavailable?'':amountDifference?'review':'matched',mode);
   assert.equal(record.payload.line_source_identity_match,detailsUnavailable?'':sourceLineDifference?'review':'matched',mode);
   assert.equal(record.payload.shipping_lines_match,detailsUnavailable?'':mode==='wrong shipping'?'review':'matched',mode);
   assert.equal(record.payload.discount_codes_match,detailsUnavailable?'':mode==='wrong discount code'?'review':'matched',mode);
-  assert.equal(record.payload.customer_link_match,staleIdentity?'':['wrong customer','conflicting customer source','unproved customer','multiple issues'].includes(mode)?'review':'matched',mode);
+  assert.equal(record.payload.customer_link_match,staleIdentity?'':customerMismatch?'review':'matched',mode);
+  assert.equal(record.payload.customer_source_link_match,staleIdentity?'':customerMismatch?'review':mode==='customer exact email without source tag'?'missing':'matched',mode);
   assert.equal(record.payload.billing_address_match,['missing billing','multiple issues'].includes(mode)?'missing':mode==='wrong billing address'?'review':'matched');
   assert.equal(record.payload.shipping_address_match,mode==='missing shipping'?'missing':mode==='wrong shipping address'?'review':'matched');
   assert.equal(record.payload.buyer_email_match,mode==='missing buyer email'?'missing':mode==='wrong buyer email'?'review':'matched');

@@ -81,6 +81,82 @@ test('unified preview blocks inaccessible historical orders',async()=>{
  const m=target(),p=await previewFullStore(conn,{selected:['orders']},{query:m.query,fetcher:source(),authorized:true});
  assert.equal(p.counts[0].blocked,true);await assert.rejects(executeFullStore(p,conn,{confirmed:true,query:m.query}),/unblocked/);
 });
+test('historical order writes recheck Woo variant dependencies before writing and after a pause',async t=>{
+ const page=nodes=>({nodes,pageInfo:{hasNextPage:false}});
+ const money=amount=>({shopMoney:{amount,currencyCode:'BDT'}});
+ const variant={id:'gid://shopify/ProductVariant/6',sku:'SYNTHETIC-ROSE',selectedOptions:[{name:'Shade',value:'Rose'}],inventoryItem:{requiresShipping:true}};
+ const product={id:'gid://shopify/Product/5',handle:'synthetic-product',title:'Synthetic product',
+  metafield:{value:JSON.stringify([conn.url,'woo:5'])},variants:page([variant])};
+ const orders=[1,2].map(id=>({id,number:String(id),status:'pending',currency:'BDT',customer_id:0,
+  date_created_gmt:'2020-01-01T01:00:00',date_modified_gmt:'2020-01-02T01:00:00',
+  total:'1.00',total_tax:'0.00',discount_total:'0.00',shipping_total:'0.00',
+  line_items:[{product_id:5,variation_id:6,name:product.title,sku:variant.sku,quantity:1,total:'1.00',subtotal:'1.00',total_tax:'0.00'}]}));
+ for(const mode of ['drift before first write','drift while paused','unchanged while paused'])await t.test(mode,async()=>{
+  const m=target(),created=new Map();
+  let variationReads=0,resumed=false;
+  const fetcher=(url,options)=>{
+   const u=new URL(url);
+   if(!u.pathname.endsWith('/products/5/variations'))return datedSource('orders',orders)(url,options);
+   assert.equal(u.searchParams.get('_fields'),'id,sku,attributes,virtual');
+   variationReads++;
+   const drift=mode==='drift before first write'&&variationReads>1||mode==='drift while paused'&&resumed;
+   return new Response(JSON.stringify([
+    {id:6,sku:variant.sku,attributes:[{name:'Shade',option:'Rose'}],virtual:false},
+    {id:7,sku:'SYNTHETIC-SIBLING',attributes:[{name:'Shade',option:drift?'Coral':'Peach'}],virtual:false},
+   ]),{headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
+  };
+  const query=(q,v)=>{
+   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:['write_customers','write_orders','read_all_orders'].map(handle=>({handle}))}};
+   if(q.startsWith('query ProductHandles'))return {products:page([product])};
+   if(q.startsWith('query HistoryVariants'))return {product};
+   if(q.startsWith('query OrderDuplicateIdentity'))return {orders:page([...created.values()].map(r=>r.order).filter(o=>v.q.includes(o.sourceIdentifier)))};
+   if(q.startsWith('query OrderDuplicateLegacy'))return {orders:page([])};
+   if(q.startsWith('mutation HistoryOrderCreate')){
+    const input=v.order,line=input.lineItems[0];
+    assert.equal(line.variantId,variant.id);
+    const order={id:'gid://shopify/Order/'+(created.size+1),updatedAt:modifiedBefore,tags:input.tags,sourceIdentifier:input.sourceIdentifier,
+     processedAt:input.processedAt,currencyCode:'BDT',presentmentCurrencyCode:'BDT',cancelledAt:null,customer:null,
+     displayFinancialStatus:'PENDING',displayFulfillmentStatus:'UNFULFILLED',customAttributes:input.customAttributes,
+     totalPriceSet:money('1.00'),currentTotalPriceSet:money('1.00'),totalTaxSet:money('0.00'),currentTotalTaxSet:money('0.00'),
+     totalReceivedSet:money('0.00'),totalRefundedSet:money('0.00'),netPaymentSet:money('0.00'),transactions:[],transactionsCount:{count:0,precision:'EXACT'}};
+    const detail={...line,variant:{id:variant.id},currentQuantity:1,originalTotalSet:money('1.00'),discountAllocations:[],
+     customAttributes:line.properties.map(({name,value})=>({key:name,value}))};
+    created.set(order.id,{order,detail});
+    return {orderCreate:{order,userErrors:[]}};
+   }
+   if(q.startsWith('query ImportedOrderMoney'))return {order:created.get(v.id).order};
+   if(q.startsWith('query OrderLineAudit')){
+    const {order,detail}=created.get(v.id);
+    return {order:{id:order.id,updatedAt:order.updatedAt,discountCodes:[],shippingLines:page([]),lineItems:page([detail])}};
+   }
+   return m.query(q,v);
+  };
+  const run={query,fetcher,confirmed:true};
+  const preview=()=>previewFullStore(conn,{selected:['orders']},{query,fetcher,authorized:true});
+  const first=await executeFullStore(await preview(),conn,{...run,stop:()=>created.size===1});
+  assert.ok(variationReads>=2,'write confirmation must independently recheck the source variants');
+  if(mode==='drift before first write'){
+   assert.equal(first.state,'interrupted');assert.equal(created.size,0);return;
+  }
+  assert.equal(first.state,'paused');assert.equal(created.size,1);
+  const saved=(await readRunLedger(query)).value.report.modules[0];
+  assert.equal(saved.nextPage,1);
+  assert.match(saved.pageFingerprint,/^[0-9a-f]{64}$/);
+  assert.match(saved.pageDependencyFingerprint,/^[0-9a-f]{64}$/);
+  resumed=true;
+  const second=await executeFullStore(await preview(),conn,{...run,resume:true});
+  if(mode==='drift while paused'){
+   assert.equal(second.state,'interrupted');assert.equal(created.size,1);
+   const pending=(await readRunLedger(query)).value.report.modules[0];
+   assert.equal(pending.pageFingerprint,saved.pageFingerprint);
+   assert.equal(pending.pageDependencyFingerprint,saved.pageDependencyFingerprint);
+  }else{
+   assert.equal(second.state,'complete');assert.equal(created.size,2);
+   assert.equal(second.modules[0].created,2);
+   assert.equal((await readRunLedger(query)).value.report.modules[0].pageDependencyFingerprint,undefined);
+  }
+ });
+});
 test('incremental preview checks the first full source page and rejects same-count drift before writes',async()=>{
  const m=target();
  const config={selected:['customers','orders'],modifiedAfter,modifiedBefore};
