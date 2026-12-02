@@ -877,11 +877,11 @@ try{
  await page.evaluate(()=>sessionStorage.removeItem('mock-source-changed'));
  await scanVariantUpdate();
  await action('Import selected records');
- await page.getByText('1 created · 0 skipped · 0 review',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('1 updated · 0 skipped · 0 review',{exact:true}).waitFor({state:'attached'});
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{shipping:'gid://shopify/ProductVariant/87'}]);
  await scanVariantUpdate(true);
  await action('Import selected records');
- await page.getByText('1 created · 0 skipped · 0 review',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('1 updated · 0 skipped · 0 review',{exact:true}).waitFor({state:'attached'});
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{backorder:'gid://shopify/ProductVariant/87'}]);
  await page.evaluate(()=>{sessionStorage.removeItem('mock-shipping-preview');sessionStorage.setItem('mock-collection-preview','yes')});
  await page.reload();await heading('Additional WooCommerce data');
