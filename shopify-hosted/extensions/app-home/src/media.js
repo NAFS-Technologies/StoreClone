@@ -12,7 +12,7 @@ export function readyMedia(file,input){
 }
 
 export async function mediaFiles(query,names){
- const {files}=await query('query WooMediaLookup($q:String!,$first:Int!){files(first:$first,query:$q){nodes{id fileStatus alt updatedAt ... on MediaImage{image{url}} ... on Video{filename status originalSource{mimeType} sources{mimeType}}} pageInfo{hasNextPage}}}',{
+ const {files}=await query('query WooMediaLookup($q:String!,$first:Int!){files(first:$first,query:$q){nodes{id fileStatus alt updatedAt ... on MediaImage{image{url} imageOriginalSource:originalSource{url fileSize}} ... on Video{filename status originalSource{mimeType} sources{mimeType}}} pageInfo{hasNextPage}}}',{
   q:names.map(name=>'filename:'+JSON.stringify(name)).join(' OR '),first:Math.max(5,names.length+1)
  });
  if(!Array.isArray(files?.nodes)||files.pageInfo?.hasNextPage!==false)throw Error(translate('z1c'));

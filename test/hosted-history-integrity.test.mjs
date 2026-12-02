@@ -21,7 +21,7 @@ const lineSource=(product='',variation='')=>[
 function destination({exists=true,patch={}}={}){
  let stored=null,revision=0,writes=0,reads=0;
  const input=payload().input;
- const actual={id:'gid://shopify/Order/1',tags:[orderTag],updatedAt:'2026-11-29T12:00:00Z',processedAt:input.processedAt,closedAt:input.closedAt,cancelledAt:null,totalPriceSet:money('105.00'),totalTaxSet:money('5.00'),currentTotalPriceSet:money('105.00'),currentTotalTaxSet:money('5.00'),totalReceivedSet:money('105.00'),totalRefundedSet:money('0.00'),netPaymentSet:money('105.00'),displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED',transactions:input.transactions,customAttributes:input.customAttributes,customer:null,lineItems:connectionPage([{quantity:1,variant:null}]),...patch};
+ const actual={id:'gid://shopify/Order/1',tags:[orderTag],updatedAt:'2026-11-29T12:00:00Z',processedAt:input.processedAt,closedAt:input.closedAt,cancelledAt:null,currencyCode:input.currency,presentmentCurrencyCode:input.presentmentCurrency,totalPriceSet:money('105.00'),totalTaxSet:money('5.00'),currentTotalPriceSet:money('105.00'),currentTotalTaxSet:money('5.00'),totalReceivedSet:money('105.00'),totalRefundedSet:money('0.00'),netPaymentSet:money('105.00'),displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED',transactions:input.transactions,customAttributes:input.customAttributes,customer:null,lineItems:connectionPage([{quantity:1,variant:null}]),...patch};
  Object.defineProperty(actual,'transactionsCount',{enumerable:true,get:()=>({count:actual.transactions.length,precision:'EXACT'})});
  const amounts={title:'Product',quantity:1,currentQuantity:1,sku:null,customAttributes:lineSource(),originalTotalSet:money('100.00'),discountAllocations:[],taxLines:[{priceSet:money('5.00')}]};
  const query=async(q,v)=>{
@@ -50,6 +50,9 @@ test('existing historical orders verify current and original amounts, receipts, 
   {currentTotalTaxSet:money('0.00')},
   {currentTotalTaxSet:null},
   {totalTaxSet:{shopMoney:{amount:'5.00',currencyCode:'USD'}}},
+  {currencyCode:'USD'},
+  {presentmentCurrencyCode:'USD'},
+  {presentmentCurrencyCode:undefined},
   {cancelledAt:'2020-01-03T00:00:00Z'},
  ]){
   const d=destination({patch});
@@ -361,6 +364,7 @@ test('the order audit requires exact provenance, variant links and customer iden
   ['legacy duplicate SKU',{},'review'],
   ['current total changed',{currentTotalPriceSet:money('103.00')},'review'],
   ['current tax changed',{currentTotalTaxSet:money('3.00')},'review'],
+  ['presentment currency changed',{presentmentCurrencyCode:'USD'},'review'],
   ['multiple issues',{billingAddress:null,customer:{id:'gid://shopify/Customer/72'},displayFinancialStatus:'PENDING',transactions:[],closedAt:'2020-01-03T12:10:00Z'},'review'],
   ['wrong variant',{lineItems:{...actual.lineItems,nodes:[{...actual.lineItems.nodes[0],variant:{id:'gid://shopify/ProductVariant/7'}}]}},'review'],
   ['missing native variant',{lineItems:{...actual.lineItems,nodes:[{...actual.lineItems.nodes[0],variant:null}]}},'review'],
@@ -474,7 +478,7 @@ test('the order audit requires exact provenance, variant links and customer iden
   const lineDifference=amountDifference||sourceLineDifference||['wrong variant','missing native variant','wrong discount code','stale details'].includes(mode);
   const staleIdentity=mode==='changed provenance';
   const customerMismatch=['wrong customer','conflicting customer source','unproved customer','multiple issues'].includes(mode);
-  const summaryDifference=['multiple issues','current total changed','current tax changed'].includes(mode);
+  const summaryDifference=['multiple issues','current total changed','current tax changed','presentment currency changed'].includes(mode);
   assert.equal(record.payload.order_summary_match,staleIdentity?'':summaryDifference?'review':'matched',mode);
   assert.equal(record.payload.destination_current_total,mode==='current total changed'?'103.00':'105.00',mode);
   assert.equal(record.payload.destination_current_tax,mode==='current tax changed'?'3.00':'5.00',mode);
@@ -735,7 +739,10 @@ test('opt-in manual historical payment only records a fully outstanding matching
   const d=destination({patch:{...pending,sourceIdentifier:orderTag,lineItems:{nodes:[line],pageInfo:{hasNextPage:false}},...invalid}});let writes=0;
   const query=async(q,v)=>{
    if(q.startsWith('query LifecyclePermissions'))return {shop:{plan:{partnerDevelopment:!invalid?.production}},currentAppInstallation:{accessScopes:[]}};
-   if(q.startsWith('query LifecycleOrder'))return {order:d.actual};
+   if(q.startsWith('query LifecycleOrder')){
+    assert.match(q,/\bprocessedAt currencyCode presentmentCurrencyCode displayFinancialStatus\b/);
+    return {order:d.actual};
+   }
    if(q.startsWith('mutation RecordImportedPayment')){
     writes++;assert.equal(v.date,'2020-01-01T12:10:00.000Z');assert.equal(Object.hasOwn(v,'amount'),false);
     assert.doesNotMatch(q,/paymentMethodName/);

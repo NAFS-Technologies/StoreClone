@@ -154,7 +154,7 @@ export async function prepareWordPressAudit(conn, {scope, query = adminQuery, fe
   const options = {query, fetcher, stop, onProgress};
   if (scope === 'media') {
     const {counts, media, censusComplete, census} = await readWordPressMediaAudit(conn.url, shop.myshopifyDomain, options);
-    const warnings = ['The public WordPress REST API may omit private attachments. File metadata and video renditions do not establish byte identity.'];
+    const warnings = ['Public WordPress results may omit private attachments. Missing file counts use names. An equivalent file can exist under another name.'];
     if (!censusComplete) warnings.unshift(`Partial media audit. ${counts.publicAttachments} of ${census.initialCount} starting attachments were read. ${census.reason}`);
     return {
       mediaCounts: counts,

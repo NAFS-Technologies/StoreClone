@@ -11,6 +11,7 @@ import {couponAction} from './coupon-sync.js';
 import {reviewRevision} from './review-delta.js';
 import {wooRead,wooPages,wooProductKey} from './woo.js';
 import {reviewExtras,orderArchive,cutoverWindow,categoryMenu,mediaInput} from './fidelity.js';
+import {compareOriginalImage} from './image-proof.js';
 import {readWooWindow,readWooWindowPage} from './woo-window.js';
 import {sourceConfiguration} from './configuration.js';
 import {previewMappedProduct,mappedProductAction,productLinkAction,previewCustomerMerge,customerMergeAction,customerProfileMatches,readCustomerProfile,customerFieldChecks,auditFieldsMatch,addressKey,normalizedProductTitle,verifyUniqueVariantSkus} from './mapped-updates.js';
@@ -19,13 +20,13 @@ import {descriptionHtml,normalizedCatalogTitle,publicHttps} from './catalog.js';
 import {normalizeCustomer,normalizeOrder,normalizeCoupon,normalizedPhone,cents,reviewExport,refundExport,exportCsv,customerSourceTags,orderAddressName,unsupportedCustomerAddress} from './history-normalize.js';
 import {customerDistrictProjection,districtInput,customerDistrictAudit,emptyDistrictChecks,reviewDistrictChecks} from './customer-districts.js';
 
-export const modules={customers:translate('r2'),orders:translate('r3'),reviews:translate('r4'),refund_archive:translate('r5'),coupons:translate('r6'),pages:translate('r7'),posts:translate('r8'),redirects:translate('r9'),product_links:translate('z62a'),product_updates:translate('ra'),collection_merge:translate('z33'),customer_merge:translate('rb'),orders_audit:translate('rc'),category_menu:translate('rd'),media:translate('re'),configuration:translate('rf')};
-const access={customers:['write_customers'],customers_audit:['read_customers'],orders:['write_customers','write_orders','read_all_orders'],coupons:['write_discounts'],pages:['write_content'],posts:['write_content'],redirects:['write_online_store_navigation','read_products'],reviews:['read_products'],refund_archive:[],product_links:['write_products'],product_updates:['write_products'],collection_merge:['write_products'],customer_merge:['write_customers'],orders_audit:['read_orders','read_all_orders'],category_menu:['write_online_store_navigation','read_products'],media:['read_files','write_files'],configuration:[]};
+const productLinkScope=typeof STORECLONE_TARGETED_PRODUCT_LINKS==='undefined'||STORECLONE_TARGETED_PRODUCT_LINKS;
+export const modules={customers:translate('r2'),orders:translate('r3'),reviews:translate('r4'),refund_archive:translate('r5'),coupons:translate('r6'),pages:translate('r7'),posts:translate('r8'),redirects:translate('r9'),product_updates:translate('ra'),collection_merge:translate('z33'),customer_merge:translate('rb'),orders_audit:translate('rc'),category_menu:translate('rd'),media:translate('re'),configuration:translate('rf'),...(productLinkScope?{product_links:translate('z62a')}:{})};
+const access={customers:['write_customers'],customers_audit:['read_customers'],orders:['write_customers','write_orders','read_all_orders'],coupons:['write_discounts'],pages:['write_content'],posts:['write_content'],redirects:['write_online_store_navigation','read_products'],reviews:['read_products'],refund_archive:[],product_updates:['write_products'],collection_merge:['write_products'],customer_merge:['write_customers'],orders_audit:['read_orders','read_all_orders'],category_menu:['write_online_store_navigation','read_products'],media:['read_files','write_files'],configuration:[],...(productLinkScope?{product_links:['write_products']}:{})};
 export const exportOnly=k=>['reviews','refund_archive','orders_audit','customers_audit','configuration'].includes(k);
 const quote=s=>'"'+String(s).replace(/\\/g,'\\\\').replace(/"/g,'\\"')+'"';
 const CUSTOMER_REVIEW=translate('z0');
 const ORDER_VARIANT_REVIEW=translate('zc');
-const productLinkScope=typeof STORECLONE_TARGETED_PRODUCT_LINKS==='undefined'||STORECLONE_TARGETED_PRODUCT_LINKS;
 const productLinkOnly=typeof STORECLONE_TARGETED_PRODUCT_LINKS!=='undefined'&&STORECLONE_TARGETED_PRODUCT_LINKS;
 const orderAddressStatus=(expected,actual)=>expected?actual?(addressKey(expected)===addressKey(actual)?'matched':'review'):'missing':'';
 const orderDetailChecks=(input,actual)=>({
@@ -33,7 +34,7 @@ const orderDetailChecks=(input,actual)=>({
  shipping_address_match:actual?orderAddressStatus(input?.shippingAddress,actual.shippingAddress):'',
  ...orderMetadataChecks(input,actual)
 });
-const matchIssue={customers:'zz',orders:'zx',coupons:'y3a',pages:'z1i',posts:'z1i',media:'z1c',product_links:'z62'};
+const matchIssue={customers:'zz',orders:'zx',coupons:'y3a',pages:'z1i',posts:'z1i',media:'z1c',...(productLinkScope?{product_links:'z62'}:{})};
 function checked(data,key,record){
  const result=data?.[key];if(!result||result.userErrors?.length||!result[record]?.id)throw Error(translate('z1'));
  return result[record];
@@ -56,7 +57,7 @@ export async function checkHistoricalOrders(query = adminQuery) {
   if (order && !(Date.parse(order.createdAt) < cutoff)) throw Error(translate('z4'));
   return Boolean(order);
 }
-const sourcePath=entity=>({refund_archive:'orders',orders_audit:'orders',reviews:'products/reviews',redirects:'products',product_links:'products',product_updates:'products',customer_merge:'customers',category_menu:'products/categories'}[entity]||entity);
+const sourcePath=entity=>({refund_archive:'orders',orders_audit:'orders',reviews:'products/reviews',redirects:'products',product_updates:'products',customer_merge:'customers',category_menu:'products/categories',...(productLinkScope?{product_links:'products'}:{})}[entity]||entity);
 export const sourceWindow=(conn,entity,fetcher,bounds,stop)=>readWooWindow(wooRead(conn,fetcher),sourcePath(entity),bounds,pageCheck,stop);
 export async function sourcePage(conn,entity,page,fetcher,params={},perPage=100,windowProof){
  if(['pages','posts','media'].includes(entity)){
@@ -76,7 +77,7 @@ function readDependencies(conn,fetcher){
 }
 export function sourcePageFingerprint(entity, rows) {
   // WooCommerce can return different product recommendations on each read.
-  if (['redirects','product_links','product_updates'].includes(entity)) {
+  if (productLinkScope&&entity==='product_links'||entity==='redirects'||entity==='product_updates') {
     return fingerprint(rows.map(({related_ids, ...product}) => product));
   }
   return fingerprint(rows);
@@ -142,7 +143,8 @@ export async function previewContent(record,r,entity,blogId,conn,query,fetcher,r
     const native=await mediaFiles(query,inputs.map(([,input])=>input.filename));
     for(const [id,input] of inputs){
      const [file,...other]=native.filter(file=>(file.image?.url?imageFilename(file.image.url):file.filename)===input.filename);
-     if(!other.length&&readyMedia(file,input)&&file.updatedAt&&publicHttps(file.image.url).hostname==='cdn.shopify.com')files.set(id,[input.originalSource,file]);
+     if(!other.length&&readyMedia(file,input)&&file.updatedAt&&publicHttps(file.image.url).hostname==='cdn.shopify.com'&&
+       await compareOriginalImage(input.originalSource,file.imageOriginalSource,fetcher)==='matched')files.set(id,[input.originalSource,file]);
     }
    }
   }
@@ -153,7 +155,7 @@ export async function previewContent(record,r,entity,blogId,conn,query,fetcher,r
   });
   const replace=html=>html.replace(/<img data-storeclone="(\d+)">/g,(_,index)=>resolved[index]);
   body=replace(body);summary=replace(summary);
-  inlineFiles=[...files.values()].map(([,file])=>imageSnapshot(file)).sort();
+  inlineFiles=[...files.values()].map(([sourceUrl,file])=>[...imageSnapshot(file),sourceUrl]).sort();
  }
  if(unresolvedMedia){record.issue=translate('z9')+' · '+unresolvedMedia+' unresolved inline media references';return;}
  if(!title||!body||body.length>500000)throw Error(translate('za'));
@@ -167,7 +169,7 @@ function mappedProduct(mapping,origin,id){
  const result=mapping?.get(wooProductKey(origin,id));if(!result?.id)throw Error(translate('zc'));
  return result;
 }
-async function resolveBlog(query,handle){
+export async function resolveBlog(query,handle){
  if(!/^[a-z0-9][a-z0-9-]{0,254}$/.test(handle||''))throw Error(translate('zd'));
  const {blogs}=await query('query ImportBlogs{blogs(first:100){nodes{id handle} pageInfo{hasNextPage}}}');
  const found=blogs.nodes.filter(b=>b.handle===handle);
@@ -241,7 +243,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  if(expectedTotal!=null&&expectedTotal!==counts.total)throw Error(translate('zl'));
  if(previousLastId!=null&&response.body.length&&response.body[0].id<=previousLastId)throw Error(translate('zm'));
  const sourceRecords=demo?response.body.slice(0,5):response.body;
- const catalog=orderRecords||entity==='product_links'?await readOrderCatalog(query):entity==='coupons'?await readDestination(query):null;
+ const catalog=orderRecords||productLinkScope&&entity==='product_links'?await readOrderCatalog(query):entity==='coupons'?await readDestination(query):null;
  const mapping=orderRecords?await orderProductMappings(conn.url,sourceRecords,catalog,read,stop):['reviews','redirects','product_updates','coupons'].includes(entity)?(mappedProducts??catalog?.productMappings??(await readDestination(query)).productMappings):null;
  const sourceCurrency=['coupons','product_updates'].includes(entity)?(await read('settings/general/woocommerce_currency')).body.value:null;
  if(entity==='product_updates'&&sourceCurrency!==shop.currencyCode)throw Error(translate('zn'));
@@ -285,7 +287,8 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
     else record.payload=await previewCustomerMerge(p,id,query);
    }
    else if(entity==='product_updates')record.payload=await previewMappedProduct(r,conn.url,mappedProduct(mapping,conn.url,r.id),read,query,{location:options.location||'',fields:options.updateFields});
-   else if(entity==='product_links'){
+   else if(productLinkScope&&entity==='product_links'){
+    record.sourceId=r.id;
     record.label=r.name;
     const key=wooProductKey(conn.url,r.id),owned=catalog.productMappings.get(key);
     if(!owned&&catalog.productMappings.has(key))throw Error(translate('z62'));
@@ -307,7 +310,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
      const match=await contentMatch(contentIndex,record.payload.input,query,record.token);
      if(match==='review')throw Error(translate('z1i'));
      if(match==='existing')record.skip=true;
-    }else if(!await action(destinationPlan,record,query))record.skip=true;
+    }else if(!await action(destinationPlan,record,query,fetcher))record.skip=true;
    }catch(e){record.issue=e.reviewReason||translate(matchIssue[entity]);}
   }
   records.push(record);
@@ -428,11 +431,14 @@ async function auditOrderDifference(plan,p,actual,tag,query,checks,details){
  return difference;
 }
 function orderTotalsMatch(p,a){
+ const {currency}=p.input;
+ // WooCommerce supplies one currency for both native currency fields.
+ if(a.currencyCode!==currency||a.presentmentCurrencyCode!==currency)return false;
  const {expectedTotal,expectedTax,expectedReceived,expectedRefund}=p;
  const amounts=[['totalPriceSet',expectedTotal],['totalTaxSet',expectedTax],['totalReceivedSet',expectedReceived],
   ['totalRefundedSet',expectedRefund],['netPaymentSet',expectedReceived-expectedRefund]];
  if(!expectedRefund&&!a.cancelledAt)amounts.push(['currentTotalPriceSet',expectedTotal],['currentTotalTaxSet',expectedTax]);
- return amounts.every(([key,n])=>orderMoneyMatches(a[key],n,p.input.currency));
+ return amounts.every(([key,n])=>orderMoneyMatches(a[key],n,currency));
 }
 function orderMatches(p,a){
  try{return orderTotalsMatch(p,a)&&(p.cancellation?['VOIDED','PENDING','EXPIRED'].includes(a.displayFinancialStatus):a.displayFinancialStatus===p.financialStatus)&&new Date(a.processedAt).getTime()===new Date(p.input.processedAt).getTime()&&(p.input.fulfillmentStatus?a.displayFulfillmentStatus===p.input.fulfillmentStatus:p.cancellation||p.expectedRefund>0||a.displayFulfillmentStatus==='UNFULFILLED')&&p.cancellation===!!a.cancelledAt}catch{return false}
@@ -658,14 +664,14 @@ async function verifyMappingTargets(ids,scopeKeys,query){
  if(await checkMappingTargets(ids,query,(record,i)=>record?.metafield?.value!==scopeKeys[i]))throw review(translate('z4e'));
 }
 // Preview only current run's own still-draft products; never delete records.
-async function action(plan,row,query){
+async function action(plan,row,query,fetcher){
  const {entity}=plan,p=row.payload;
  if(productLinkOnly){
   if(entity!=='product_links')throw Error(translate('z2'));
   return productLinkAction(p,query);
  }
  if(entity==='collection_merge')return collectionMembershipAction(p.row,plan.origin,p.ids,query,p.missing,()=>verifyMappingTargets(p.ids,p.scopeKeys,query));
- if(entity==='product_links')return productLinkAction(p,query);
+ if(productLinkScope&&entity==='product_links')return productLinkAction(p,query);
  if(entity==='product_updates')return mappedProductAction(p,query);
  if(entity==='customer_merge'){
   const id=await exactCustomer(query,p.mail,p.sourceTag,p.phone).catch(e=>{throw review(e.message)});
@@ -681,7 +687,8 @@ async function action(plan,row,query){
  if(entity==='media'){
   const files=await mediaFiles(query,[p.filename]);
   if(files.length===1){
-   if(readyMedia(files[0],p))return null;
+   if(readyMedia(files[0],p)&&(p.contentType==='VIDEO'||
+     await compareOriginalImage(p.originalSource,files[0].imageOriginalSource,fetcher)==='matched'))return null;
    throw review(translate('z1b'));
   }
   if(files.length)throw Error(translate('z1c'));
@@ -751,7 +758,10 @@ async function action(plan,row,query){
  if(entity==='pages'||entity==='posts'){
   if(p.inlineFiles?.length){
    const files=await mediaFiles(query,p.inlineFiles.map(([, ,url])=>imageFilename(url)));
-   if(!sameJson(files.map(imageSnapshot).sort(),p.inlineFiles))throw review(translate('z1b'));
+   if(!sameJson(files.map(imageSnapshot).sort(),p.inlineFiles.map(proof=>proof.slice(0,4))))throw review(translate('z1b'));
+   for(const [id,,,,sourceUrl] of p.inlineFiles){
+    if(await compareOriginalImage(sourceUrl,files.find(file=>file.id===id).imageOriginalSource,fetcher)!=='matched')throw review(translate('z1b'));
+   }
   }
   const post=entity==='posts',field=post?'article':'page',type=post?'Article':'Page';
   const match=await contentMatch(await readContentIndex(query,entity,p.input.blogId),p.input,query,row.token);
@@ -802,7 +812,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
    if(stop())throw Error(translate('y1t'));
    if(await fingerprint(await read(...args))!==digest)throw Error(translate('z4k'));
   }
-  if(plan.entity==='product_links'){
+  if(productLinkScope&&plan.entity==='product_links'){
    const {products,productMappings}=await readOrderCatalog(query);
    for(const {issue,payload} of plan.records){
     if(issue||!payload)continue;
@@ -829,7 +839,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
  const decode={c:'created',s:'skipped',r:'review'};
  const results=cursor?[...cursor.outcomes].map((code,i)=>({position:plan.records[i].position,status:decode[code]})):[];
  const advance=status=>cursor?{...cursor,outcomes:cursor.outcomes+({created:'c',skipped:'s',review:'r'}[status])}:lock.cursor;
- const recheck={orders:'zx',pages:'z1i',posts:'z1i',customers:'z73',media:'z1b',product_links:'z62',collection_merge:'z4h'}[plan.entity];
+ const recheck={orders:'zx',pages:'z1i',posts:'z1i',customers:'z73',media:'z1b',collection_merge:'z4h',...(productLinkScope?{product_links:'z62'}:{})}[plan.entity];
  for(const row of plan.records.slice(results.length)){
   if(stop())break;
   let status='review';
@@ -842,7 +852,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
    let created,reason,attempted=false;
    try{
     try{
-     const write=await action(plan,row,query);
+     const write=await action(plan,row,query,fetcher);
      if(recheck&&(row.skip||remembered&&plan.entity!=='collection_merge')&&write)throw review(translate(recheck));
      if(write){
       let stagedUrl;

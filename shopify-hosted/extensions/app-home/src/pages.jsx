@@ -1,7 +1,7 @@
 import {translate} from './i18n.js';
 import {useEffect,useMemo,useRef,useState} from 'preact/hooks';
 import {checkHistoricalOrders} from './additional.js';
-import {migrationPath,resourceStatus,filterResources,pageRows} from './workspace.js';
+import {migrationPath,resourceStatus,filterResources,pageRows,catalogCounts} from './workspace.js';
 
 const fmt=n=>Number(n||0).toLocaleString();
 const when=x=>x?new Date(x).toLocaleString():'—';
@@ -41,7 +41,6 @@ function recordName(row,href){const thumbnail=row.input?.files?.[0]?.originalSou
 function destinationLink(kind,id,children){return id?<s-link href={'shopify:admin/'+(kind==='products'?'products':'collections')+'/'+id.split('/').at(-1)}>{children}</s-link>:null}
 function linkTo(id,path){return migrationPath(id,path)}
 function activityState(record){return record.state||'draft'}
-function countsFor(plan){return {products:plan.products.length,collections:plan.collections.length,images:plan.products.reduce((a,p)=>a+(p.input?.files?.length||0),0)+plan.collections.filter(c=>c.input?.image).length,variants:plan.products.reduce((a,p)=>a+(p.input?.variants?.length||0),0)}}
 function Filters({query,setQuery,status,setStatus,options,label=translate('t1')}){return <s-stack gap="small"><s-search-field label={label} placeholder={label} value={query} onInput={e=>setQuery(inputValue(e))}/>{options&&<s-select label="Status" value={status} onChange={e=>setStatus(inputValue(e))}><s-option value="all">{translate('r1t')}</s-option>{options.map(([v,n])=><s-option key={v} value={v}>{n}</s-option>)}</s-select>}</s-stack>}
 export function Migrations({history,beginNew,headerWarning}){
   const [query,setQuery]=useState(''),[status,setStatus]=useState('all');
@@ -98,7 +97,7 @@ export function MigrationDetail({activePlan,activeId,phase,history,record,header
   const id=record?.id||activeId;
   const p=activePlan,r=record||history.find(x=>x.id===id);
   const status=record?activityState(record):phase;
-  const counts=p?countsFor(p):r?.counts||{};
+  const counts=p?catalogCounts(p):r?.counts||{};
   const source=p?.origin||r?.source||translate('t3');
   const canReview=p&&phase==='draft';
   return <s-page heading={source} >
@@ -160,7 +159,7 @@ export function ResourceDetail({kind,handle,plan,activeId,excluded,excludedColle
 }
 export function Review({activePlan:p,activeId,permission,currency,setPermission,setCurrency,runImport,busy,error,headerWarning,blocked,restoring}){
   const confirmation=useRef(null);
-  const counts=countsFor(p),newProducts=p.products.filter(r=>r.input).length,newCollections=p.collections.filter(r=>r.input).length;
+  const counts=catalogCounts(p),newProducts=p.products.filter(r=>r.input).length,newCollections=p.collections.filter(r=>r.input).length;
   const skipped=p.products.length+p.collections.length-newProducts-newCollections,overLimit=p.products.length+p.collections.length>500;
   const cannotImport=!permission||!currency||!!busy||blocked||overLimit||(!restoring&&newProducts+newCollections===0);
   return <s-page heading={translate('qd')}>

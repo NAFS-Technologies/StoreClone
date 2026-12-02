@@ -23,12 +23,14 @@ function filename(id, extension = 'jpg') {
 function nativeFile(id, name, type = 'MediaImage', fields = {}) {
   const url = `https://cdn.shopify.com/s/files/1/files/${name}?v=1`;
   const typeFields = type === 'MediaImage' ? {image:{url}} : type === 'Video' ? {filename:name} : {url};
-  return {id:`gid://shopify/${type}/${id}`, __typename:type, fileStatus:'READY', alt:'Alt text', ...typeFields, ...fields};
+  return {id:`gid://shopify/${type}/${id}`, __typename:type, updatedAt:'2026-12-01T00:00:00Z', fileStatus:'READY', alt:'Alt text', ...typeFields, ...fields};
 }
 
-function fixture(attachments, files, {pageOverride, shopOverride, lookupOverride} = {}) {
+function fixture(attachments, files, {pageOverride, shopOverride, lookupOverride, imageOverride} = {}) {
   const pageCalls = [];
   const lookupCalls = [];
+  const imageCalls = [];
+  const filesById = new Map([...files.values()].flat().map(file=>[file.id,file]));
   const fetcher = async (target, options) => {
     const url = new URL(target);
     assert.equal(url.origin + url.pathname, source + '/wp-json/wp/v2/media');
@@ -48,7 +50,14 @@ function fixture(attachments, files, {pageOverride, shopOverride, lookupOverride
   const query = async (operation, variables) => {
     assert.doesNotMatch(operation, /\bmutation\b/);
     if (operation.startsWith('query StoreCloneWordPressMediaShop')) return {shop};
+    if (operation.startsWith('query StoreCloneWordPressImageOriginal')) {
+      assert.match(operation,/originalSource\{url fileSize\}/);
+      imageCalls.push(variables.id);
+      const file = filesById.get(variables.id);
+      return {shop:shopOverride ?? shop, node:imageOverride ? imageOverride(file) : file ?? null};
+    }
     assert.match(operation, /^query StoreCloneWordPressFiles\(/);
+    assert.doesNotMatch(operation, /imageOriginalSource/);
     const names = Object.entries(variables).filter(([key])=>/^q\d+$/.test(key)).map(([key, filter], index) => {
       assert.equal(key, 'q' + index);
       assert.equal(variables['on' + index], true);
@@ -63,7 +72,7 @@ function fixture(attachments, files, {pageOverride, shopOverride, lookupOverride
     return {shop:shopOverride ?? shop, ...Object.fromEntries(names.map((name, index) =>
       ['f' + index,{nodes:files.get(name) ?? [],pageInfo:{hasNextPage:false}}]))};
   };
-  return {fetcher, query, pageCalls, lookupCalls, loadFileIndex:async()=>null};
+  return {fetcher, query, pageCalls, lookupCalls, imageCalls, loadFileIndex:async()=>null};
 }
 
 test('uses a complete file index and clears Shopify verdicts if the index changes', async () => {
@@ -71,15 +80,72 @@ test('uses a complete file index and clears Shopify verdicts if the index change
     const files = new Map([[filename(1),[nativeFile(1,filename(1))]]]);
     const run = fixture([attachment(1),attachment(2)],files);
     const report = await readWordPressMediaAudit(source,domain,{...run,loadFileIndex:async()=>({
-      byName:files,complete:true,opaque:0,recheck:async()=>stable
+      byName:files,complete:true,opaque:0,originalNames:true,recheck:async()=>stable
     })});
     assert.equal(report.indexed,stable);
     assert.equal(report.censusComplete,stable);
     assert.equal(run.lookupCalls.length,0);
     assert.deepEqual(report.media.map(row=>row.match),stable?['metadata_matched','missing']:['review','review']);
     assert.equal(report.counts.destinationUnverified,stable?0:2);
-    if (!stable) assert.ok(report.media.every(row=>row.destination_file_id===''&&row.association_match==='unverified'));
+    if (!stable) {
+      assert.deepEqual(report.media.map(row=>row.destination_file_id),['gid://shopify/MediaImage/1','']);
+      assert.ok(report.media.every(row=>row.association_match==='unverified'));
+    }
   }
+});
+
+test('compares originals under the source filename and keeps unproven candidates out of exact matches', async () => {
+  const sourceRows = [attachment(1),attachment(2),attachment(3),attachment(4)];
+  const files = new Map(sourceRows.slice(0,3).map(row => {
+    const name = 'photo-' + row.id + '.JPG';
+    return [name, [nativeFile(row.id,name,'MediaImage',{
+      imageMimeType:'image/jpeg'
+    })]];
+  }));
+  const run = fixture(sourceRows,files,{imageOverride:file=>({...file,imageOriginalSource:{
+    url:'https://storage.example.com/original/' + file.id.split('/').at(-1) + '/opaque?signature=test', fileSize:3,
+  }})});
+  const fetcher = async (url, options) => {
+    if (options.mode !== 'cors') return run.fetcher(url, options);
+    if (url === sourceRows[2].source_url) throw TypeError('CORS');
+    return new Response(url.includes('/original/2/')?'old':'new');
+  };
+  const report = await readWordPressMediaAudit(source,domain,{
+    ...run,fetcher,loadFileIndex:async (_query, {originalNames}) => {
+      assert.equal(originalNames,true);
+      return {byName:files,complete:true,opaque:0,originalNames,recheck:async()=>true};
+    }
+  });
+  assert.deepEqual(report.media.map(row=>[row.association_match,row.byte_identity_match,row.match]),[
+    ['original_bytes_matched','matched','metadata_matched'],
+    ['original_name_candidate','different','review'],
+    ['original_name_candidate','unverified','review'],
+    ['missing','unverified','missing'],
+  ]);
+  assert.deepEqual(report.media.map(row=>row.mime_match),['matched','matched','matched','unverified']);
+  assert.equal(report.counts.metadataMatched,1);
+  assert.deepEqual(run.imageCalls,sourceRows.slice(0,3).map(row=>'gid://shopify/MediaImage/'+row.id));
+  assert.doesNotMatch(JSON.stringify(report),/signature=test|\/original\//);
+});
+
+test('keeps observed metadata when a current image changes before the signed original is fetched', async () => {
+  const rows = [attachment(1),attachment(2)];
+  const files = new Map([[filename(1),[nativeFile(1,filename(1))]],[filename(2),[nativeFile(2,filename(2))]]]);
+  const run = fixture(rows,files,{imageOverride:file=>({...file,alt:'Edited after the index read',
+    imageOriginalSource:{url:'https://storage.example.com/opaque?signature=private',fileSize:3}})});
+  let byteReads = 0;
+  const fetcher = async (url, options) => {
+    if (options.mode !== 'cors') return run.fetcher(url, options);
+    byteReads++;
+    return new Response('new');
+  };
+  const report = await readWordPressMediaAudit(source,domain,{...run,fetcher});
+  assert.equal(byteReads,0);
+  assert.deepEqual(report.media.map(row=>[row.association_match,row.byte_identity_match,row.destination_file_id]),[
+    ['destination_changed','unverified','gid://shopify/MediaImage/1'],
+    ['destination_changed','unverified','gid://shopify/MediaImage/2'],
+  ]);
+  assert.doesNotMatch(JSON.stringify(report),/signature=private/);
 });
 
 test('checks mapped images and videos and keeps duplicate, wrong-type and unrelated files distinct', async () => {
@@ -113,7 +179,7 @@ test('checks mapped images and videos and keeps duplicate, wrong-type and unrela
   const result = await readWordPressMediaAudit(source + '/', domain, run);
   assert.deepEqual(pageCalls,[1]);
   assert.equal(lookupCalls[0].length,9);
-  assert.deepEqual(result.counts,{publicAttachments:12,media:11,supported:9,unsupported:2,metadataMatched:2,missing:1,review:8,
+  assert.deepEqual(result.counts,{publicAttachments:12,media:11,supported:9,unsupported:2,metadataMatched:2,missing:0,review:9,
     destinationChecked:9,destinationUnverified:0});
   assert.deepEqual(result.media.map(row=>row.source_id),[1,2,3,4,5,6,7,8,10,11,12]);
   const row = id => result.media.find(record=>record.source_id===id);
@@ -122,7 +188,8 @@ test('checks mapped images and videos and keeps duplicate, wrong-type and unrela
   assert.equal(row(1).type_match,'matched');
   assert.equal(row(1).alt_match,'matched');
   assert.equal(row(1).playable_match,'not_applicable');
-  assert.equal(row(2).association_match,'missing');
+  assert.equal(row(2).association_match,'expected_filename_missing');
+  assert.match(row(2).reason,/legacy files were not checked/);
   assert.equal(row(3).mime_match,'matched');
   assert.equal(row(3).playable_match,'rendition_available');
   assert.equal(row(4).type_match,'matched');
@@ -155,7 +222,8 @@ test('sees every source page, batches Shopify lookups, and reports a complete ce
   assert.deepEqual(pageCalls,[1,2]);
   assert.deepEqual(lookupCalls.map(batch=>batch.length),[20,20,20,20,20,1]);
   assert.deepEqual(progress.map(p=>[p.done,p.total]),[[100,101],[101,101]]);
-  assert.equal(result.counts.missing,101);
+  assert.equal(result.counts.review,101);
+  assert.equal(result.counts.missing,0);
   assert.equal(result.censusComplete,true);
   assert.deepEqual(result.census,{initialCount:101,observedCount:101,stoppedPage:null,reason:''});
 });
@@ -181,12 +249,12 @@ test('retries one page, returning only the classified prefix when the failure pe
     assert.match(report.census.reason,reason);
     assert.doesNotMatch(report.census.reason,/private upstream exception|wordpress\.example\.com/);
     assert.deepEqual(report.media.map(row=>row.source_id),rows.slice(0,100).map(row=>row.id));
-    assert.deepEqual([report.counts.publicAttachments,report.counts.metadataMatched,report.counts.missing],[100,1,99]);
+    assert.deepEqual([report.counts.publicAttachments,report.counts.metadataMatched,report.counts.review],[100,1,99]);
     assert.equal(invalid.lookupCalls.length,5);
   }));
 });
 
-const indexedFiles = async () => ({byName:new Map(), complete:true, opaque:0, recheck:async()=>true});
+const indexedFiles = async () => ({byName:new Map(), complete:true, opaque:0, originalNames:true, recheck:async()=>true});
 
 test('continues past a stable short middle page and reports its unverified positions', async () => {
   const rows = Array.from({length:235},(_,i)=>attachment(i + 1));
@@ -276,7 +344,8 @@ test('recovers a temporary bad page and keeps a growing source within the initia
   assert.deepEqual([report.census.initialCount,report.census.observedCount,report.census.stoppedPage],[101,201,null]);
   assert.match(report.census.reason,/limited to its starting range/);
   assert.equal(report.media.at(-1).source_id,101);
-  assert.equal(report.counts.missing,101);
+  assert.equal(report.counts.review,101);
+  assert.equal(report.counts.missing,0);
   assert.deepEqual(audit.lookupCalls.map(batch=>batch.length),[20,20,20,20,20,1]);
 });
 
@@ -296,7 +365,7 @@ test('shrinks the actual GraphQL document after a throttle and completes the sca
   const report=await readWordPressMediaAudit(source,domain,audit);
   assert.deepEqual(audit.lookupCalls.map(batch=>batch.length),[5,2,2,1]);
   assert.equal(report.censusComplete,true);
-  assert.deepEqual([report.counts.destinationChecked,report.counts.destinationUnverified,report.counts.missing],[5,0,5]);
+  assert.deepEqual([report.counts.destinationChecked,report.counts.destinationUnverified,report.counts.review],[5,0,5]);
 });
 
 test('preserves successful full and smaller batches when a second throttle stops the scan', async () => {
@@ -313,7 +382,7 @@ test('preserves successful full and smaller batches when a second throttle stops
   assert.deepEqual([report.census.initialCount,report.census.observedCount,report.census.stoppedPage],[101,101,1]);
   assert.match(report.census.reason,/Shopify rate limits stopped the file lookups/);
   assert.doesNotMatch(report.census.reason,/private Shopify throttle detail/);
-  assert.deepEqual(report.counts,{publicAttachments:100,media:100,supported:100,unsupported:0,metadataMatched:2,missing:23,review:75,
+  assert.deepEqual(report.counts,{publicAttachments:100,media:100,supported:100,unsupported:0,metadataMatched:2,missing:0,review:98,
     destinationChecked:25,destinationUnverified:75});
   assert.deepEqual(progress,[{phase:'wordpress_media',done:100,total:101,destinationChecked:25,destinationUnverified:75}]);
   assert.deepEqual(report.media.filter(row=>row.match==='metadata_matched').map(row=>row.source_id),[1,21]);

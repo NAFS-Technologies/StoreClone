@@ -44,7 +44,8 @@ function variantMatches(v,a){
   (!('cost' in v)||sameMoney(v.cost,a.inventoryItem?.unitCost?.amount??null))&&
   (!('requiresShipping' in v)||v.requiresShipping===a.inventoryItem?.requiresShipping);
 }
-export async function previewMappedProduct(source,origin,mapping,read,query,{location='',fields={title:true,descriptionHtml:true,vendor:true,productType:true,seo:true,prices:true,cost:true},linkExisting=false}={}){
+export async function previewMappedProduct(source,origin,mapping,read,query,{location='',fields={title:true,descriptionHtml:true,vendor:true,productType:true,seo:true,prices:true,cost:true},linkExisting:allowLink=false}={}){
+ const linkExisting=(typeof STORECLONE_TARGETED_PRODUCT_LINKS==='undefined'||STORECLONE_TARGETED_PRODUCT_LINKS)&&allowLink;
  if(!['simple','variable'].includes(source.type)||source.downloadable||!text(source.name))throw Error(translate('z7l'));
  if(!mapping?.id)throw Error(translate('z63'));
  const {product:dest}=await query(PRODUCT,{id:mapping.id});

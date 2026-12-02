@@ -20,7 +20,7 @@ function source(rows){
 function mock({failWrite=false,allow=true}={}){
  let stored=null,revision=0,writes=0,variables;
  const bag=amount=>({shopMoney:{amount,currencyCode:'BDT'}});
- const orderRecord=()=>({id:'gid://shopify/Order/1',tags:variables.order.tags,email:variables.order.email,customAttributes:variables.order.customAttributes,updatedAt:'2026-11-29T12:00:00Z',processedAt:variables.order.processedAt,closedAt:variables.order.closedAt,cancelledAt:null,totalPriceSet:bag('105.00'),totalTaxSet:bag('5.00'),currentTotalPriceSet:bag('105.00'),currentTotalTaxSet:bag('5.00'),totalReceivedSet:bag('105.00'),totalRefundedSet:bag('0.00'),netPaymentSet:bag('105.00'),displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED',transactions:variables.order.transactions,transactionsCount:{count:variables.order.transactions.length,precision:'EXACT'},customer:null,lineItems:{nodes:[{quantity:1,requiresShipping:true,variant:{id:'gid://shopify/ProductVariant/1'}}],pageInfo:{hasNextPage:false}}});
+ const orderRecord=()=>({id:'gid://shopify/Order/1',tags:variables.order.tags,email:variables.order.email,customAttributes:variables.order.customAttributes,updatedAt:'2026-11-29T12:00:00Z',processedAt:variables.order.processedAt,closedAt:variables.order.closedAt,cancelledAt:null,currencyCode:variables.order.currency,presentmentCurrencyCode:variables.order.presentmentCurrency,totalPriceSet:bag('105.00'),totalTaxSet:bag('5.00'),currentTotalPriceSet:bag('105.00'),currentTotalTaxSet:bag('5.00'),totalReceivedSet:bag('105.00'),totalRefundedSet:bag('0.00'),netPaymentSet:bag('105.00'),displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED',transactions:variables.order.transactions,transactionsCount:{count:variables.order.transactions.length,precision:'EXACT'},customer:null,lineItems:{nodes:[{quantity:1,requiresShipping:true,variant:{id:'gid://shopify/ProductVariant/1'}}],pageInfo:{hasNextPage:false}}});
  const query=async(q,v)=>{
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{id:'gid://shopify/AppInstallation/1',accessScopes:allow?['write_customers','write_orders','read_all_orders','write_discounts'].map(handle=>({handle})):[]}};
   if((q.startsWith('query ReadAppField')&&v.key==='history_pending_v1'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:stored?{value:JSON.stringify(stored),compareDigest:'r'+revision}:null}};
@@ -125,12 +125,13 @@ test('targeted customer audit checks each field and exports only hashed IDs and 
   await assert.rejects(executeAdditional({entity:'customers_audit',shop},{confirmed:true,query}),/confirmation/);
  }
 });
-test('WordPress media import requires a ready image with the exact filename and alt text',async()=>{
+test('WordPress media import reuses only an exact ready image original',async()=>{
  const m=mock(),filename='storeclone-asset.png',id='gid://shopify/MediaImage/1';
  const payload={filename,originalSource:conn.url+'/asset.png',contentType:'IMAGE',alt:'Asset',duplicateResolutionMode:'RAISE_ERROR'};
  const plan={entity:'media',shop,records:[{position:1,token:'a'.repeat(64),payload}]};
- const image={id,fileStatus:'READY',image:{url:'https://cdn.shopify.com/files/'+filename},alt:payload.alt};
- let nodes=[{...image,fileStatus:'PROCESSING'}],uploads=0,reads=0;
+ const original='https://cdn.shopify.com/original/'+filename+'?signed=source';
+ const image={id,fileStatus:'READY',image:{url:'https://cdn.shopify.com/files/'+filename},alt:payload.alt,imageOriginalSource:{url:original,fileSize:3}};
+ let nodes=[{...image,fileStatus:'PROCESSING'}],uploads=0,reads=0,sourceBytes='old';
  const query=async(q,v)=>{
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'write_files'},{handle:'read_files'}]}};
   if(q.startsWith('query WooMediaLookup')){assert.equal(v.q,'filename:"'+filename+'"');return {files:{nodes,pageInfo:{hasNextPage:false}}};}
@@ -138,10 +139,12 @@ test('WordPress media import requires a ready image with the exact filename and 
   if(q.startsWith('query StoreCloneSharedImageStatus')){reads++;assert.equal(v.id,id);nodes=[image];return {node:image};}
   return m.query(q,v);
  };
- const run=()=>executeAdditional(plan,{query,confirmed:true});
+ const run=()=>executeAdditional(plan,{query,confirmed:true,fetcher:async url=>new Response(url===original?'old':sourceBytes)});
  assert.equal((await run())[0].status,'review');assert.equal(uploads,0);
  nodes=[];assert.equal((await run())[0].status,'created');assert.equal(reads,1);
  assert.equal((await run())[0].status,'skipped');
+ sourceBytes='new';assert.equal((await run())[0].status,'review');
+ sourceBytes='old';
  nodes=[{...image,alt:'Changed'}];assert.equal((await run())[0].status,'review');
  nodes=[{...image,image:{url:'https://cdn.shopify.com/files/other.png'}}];assert.equal((await run())[0].status,'review');
  nodes=[];assert.equal((await run())[0].status,'review');

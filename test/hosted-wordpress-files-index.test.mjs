@@ -19,6 +19,7 @@ function fixture(files, override) {
   const calls = [];
   const request = async (document, variables) => {
     assert.match(document,/^query StoreCloneWordPressFile(?:Upper|Index)\(/);
+    assert.doesNotMatch(document,/imageOriginalSource/);
     assert.match(variables.filter,/^filename:storeclone-\*/);
     const bound = document.startsWith('query StoreCloneWordPressFileUpper');
     const id = node => BigInt(node.id.split('/').at(-1));
@@ -60,9 +61,10 @@ test('indexes exact deterministic filenames, including duplicates across a mixed
   assert.equal(result.byName.size,52);
   assert.deepEqual(result.byName.get(name(50)),[initial[49],alternate]);
   assert.deepEqual(result.byName.get(name(53)),[chosen]);
-  assert.deepEqual(result.byName.get(name(54)),[originalOnly]);
+  assert.equal(result.byName.has(name(54)),false);
   assert.equal(result.byName.has(name(51)),false);
-  assert.equal(result.byName.has(name(55)),false);
+  assert.equal(result.byName.get(name(55))[0].id,mismatchedURLs.id);
+  assert.equal(result.byName.get(name(55))[0].imageOriginalSource,undefined);
   assert.equal(result.byName.has(name(56)),false);
   assert.equal(result.byName.has('storeclone-manual.jpg'),false);
   assert.deepEqual(progress.map(p=>p.done),[50,56]);
@@ -73,6 +75,16 @@ test('indexes exact deterministic filenames, including duplicates across a mixed
     'filename:storeclone-* AND id:<=55',
     'filename:storeclone-*'
   ]);
+});
+
+test('detects edits to an interior page in the final snapshot recheck', async () => {
+  const files = Array.from({length:120},(_,i)=>file(i+1));
+  const {request} = fixture(files);
+  const result = await readWordPressFileIndex(request);
+  assert.equal(result.complete,true);
+  files[74] = {...files[74],alt:'Edited in the middle of the collection'};
+  assert.equal(await result.recheck(),false);
+  assert.equal(result.complete,false);
 });
 
 test('withholds completeness when the top bound or first page changes, including an initially empty census', async () => {
@@ -92,6 +104,19 @@ test('withholds completeness when the top bound or first page changes, including
   assert.equal(beforeSourceScan.complete,true);
   assert.equal(await beforeSourceScan.recheck(),false);
   assert.equal(beforeSourceScan.complete,false);
+});
+
+test('can complete exactly at the Files cap when there is no continuation', async () => {
+  const total = 25000;
+  let indexed = 0;
+  const result = await readWordPressFileIndex((document,{filter,first})=>{
+    if (document.startsWith('query StoreCloneWordPressFileUpper')) return page([file(total)],true);
+    const lower = Number(/id:>=(\d+)/.exec(filter)?.[1] ?? 1);
+    const count = Math.min(first,total - lower + 1);
+    return page(Array.from({length:count},(_,i)=>file(lower+i,'storeclone-manual.jpg')),lower+count<=total);
+  },{onProgress:({done})=>{indexed=done;}});
+  assert.equal(indexed,total);
+  assert.equal(result.complete,true);
 });
 
 test('stops claiming completeness after rate limits, malformed pages, explicit stop, or the Files cap', async () => {

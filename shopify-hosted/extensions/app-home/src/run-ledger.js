@@ -2,6 +2,8 @@ import {translate} from './i18n.js';
 import {fingerprint,utf8} from './values.js';
 import {readAppField,writeAppField} from './app-storage.js';
 import {WOO_WINDOW_VERSION} from './woo-window.js';
+import {catalogFields} from './catalog.js';
+export {defaultFields} from './catalog.js';
 export {fingerprint} from './values.js';
 // Shopify app-installation owned checkpoint: no credentials, raw records or
 // consent flags. A fresh preview and explicit authorization are always required.
@@ -9,7 +11,6 @@ import {cutoverWindow,fullOrderAudit} from './fidelity.js';
 const KEY='full_run_v2',MAX_BYTES=95000,LEASE=30*60*1000;
 const statuses=new Set(['running','paused','interrupted','complete','review','pending','demo_excluded']);
 export const orderedModules=['products','collections','product_updates','customers','customer_merge','orders','coupons','media','pages','posts','category_menu','redirects','reviews','refund_archive','configuration','orders_audit'];
-export const defaultFields={images:true,description:true,vendor:true,tags:true,collections:true,metadata:true};
 const allowedEntities=new Set([...orderedModules,'collection_merge']);
 const safeId=v=>typeof v==='string'&&/^[a-f0-9-]{16,80}$/.test(v);
 const hash=v=>/^[a-f0-9]{64}$/.test(v||'');
@@ -58,7 +59,7 @@ const keyPattern=/(?:ck_|cs_)[a-f0-9]{40}/i;
 function resumeSettings(c){
  const fx=Number(c.fx??1),stock=c.stock||'',blogHandle=c.blogHandle||'';
  if(!Number.isFinite(fx)||fx<=0||fx>1e6||stock&&!/^gid:\/\/shopify\/Location\/\d+$/.test(stock)||blogHandle&&!/^[a-z0-9][a-z0-9-]{0,254}$/.test(blogHandle))throw Error(translate('z4q'));
- return {selected:[...new Set((c.selected||[]).filter(k=>allowedEntities.has(k)))],fx,stock,blogHandle,window:cutoverWindow(c.window?.modified_after,c.window?.modified_before),...(c.cutover===true?{cutover:true}:{}),...(c.preserveCustomerDistricts===true?{preserveCustomerDistricts:true}:{}),...Object.fromEntries(['demo','bulk','addVariants','fillImages','mergeCollections'].map(k=>[k,c[k]===true])),fields:Object.fromEntries(Object.keys(defaultFields).map(k=>[k,c.fields?.[k]!==false])),updateFields:selectedProductFields(c)};
+ return {selected:[...new Set((c.selected||[]).filter(k=>allowedEntities.has(k)))],fx,stock,blogHandle,window:cutoverWindow(c.window?.modified_after,c.window?.modified_before),...(c.cutover===true?{cutover:true}:{}),...(c.preserveCustomerDistricts===true?{preserveCustomerDistricts:true}:{}),...Object.fromEntries(['demo','bulk','addVariants','fillImages','mergeCollections'].map(k=>[k,c[k]===true])),fields:catalogFields(c.fields),updateFields:selectedProductFields(c)};
 }
 export async function customerSourceTag(origin,id){return 'scwoo-'+(await fingerprint([origin,'customers',id])).slice(0,48)}
 async function catalogPageDigests(rows,includeFields){

@@ -1,7 +1,7 @@
 import {render} from 'preact';
 import {useEffect,useRef,useState} from 'preact/hooks';
 import {WooConnect} from '../../app-home/src/WooConnect.jsx';
-import {applyProductLinks,parseProductLinkIds,previewProductLinks} from './targeted-product-links.js';
+import {applyProductLinks,parseProductLinkIds,parseProductLinkPage,previewProductLinks} from './targeted-product-links.js';
 
 const reviewReasons=new Map([
  ['source_unavailable','This ID was unavailable in WooCommerce.'],
@@ -26,7 +26,10 @@ function TargetedProductLinks(){
  const [source,setSource]=useState('');
  const [session,setSession]=useState(null);
  const [connection,setConnection]=useState(null);
+ const [scope,setScope]=useState('ids');
  const [input,setInput]=useState('');
+ const [page,setPage]=useState('1');
+ const [sample,setSample]=useState(false);
  const [inputError,setInputError]=useState('');
  const [plan,setPlan]=useState(null);
  const [selected,setSelected]=useState(new Set());
@@ -82,11 +85,11 @@ function TargetedProductLinks(){
  function preview(){
   if(running.current)return;
   reset();
-  let productIds;
-  try{productIds=parseProductLinkIds(input)}
-  catch(cause){setInputError(cause?.message||'Enter 1 to 25 WooCommerce product IDs.');return;}
+  let selection;
+  try{selection=scope==='ids'?{productIds:parseProductLinkIds(input)}:{page:parseProductLinkPage(page),sample}}
+  catch(cause){setInputError(cause.message);return;}
   return run('preview',async options=>{
-   const next=await previewProductLinks(connection,{...options,productIds});
+   const next=await previewProductLinks(connection,{...options,...selection});
    if(active.current&&!stop.current)setPlan(next);
   });
  }
@@ -119,9 +122,17 @@ function TargetedProductLinks(){
    {!connection?<WooConnect disabled={!!busy} source={source} setSource={setSource}
     session={session} setSession={setSession} onConnect={setConnection}/>:<>
     <s-text>Source {plan?.origin??connection.url}</s-text>
-    <s-text-area label="WooCommerce product IDs" rows={3} value={input} error={inputError} disabled={!!busy}
+    <s-select label="Products to preview" value={scope} disabled={!!busy} onChange={event=>{setScope(event.currentTarget.value);reset()}}>
+     <s-option value="ids">Exact product IDs</s-option>
+     <s-option value="page">Source page</s-option>
+    </s-select>
+    {scope==='ids'?<s-text-area label="WooCommerce product IDs" rows={3} value={input} error={inputError} disabled={!!busy}
      details="Enter 1 to 25 product IDs separated by commas, spaces, or line breaks."
-     onInput={event=>{setInput(event.currentTarget.value);reset()}}/>
+     onInput={event=>{setInput(event.currentTarget.value);reset()}}/>:<>
+     <s-number-field label="WooCommerce source page" min={1} max={10000} value={page} error={inputError} disabled={!!busy}
+      details="Each page contains up to 100 products." onInput={event=>{setPage(event.currentTarget.value);reset()}}/>
+     <s-checkbox label="Sample five products" checked={sample} disabled={!!busy} onChange={event=>{setSample(event.currentTarget.checked);reset()}}/>
+    </>}
     {busy&&<s-stack direction="inline" gap="small" alignItems="center">
      <s-spinner accessibilityLabel={busy==='preview'?'Preparing product preview':'Saving product links'}/>
      <s-text>{progress}</s-text>
@@ -129,6 +140,7 @@ function TargetedProductLinks(){
     </s-stack>}
     {plan&&<>
      <s-text>Destination {plan.shop.myshopifyDomain}</s-text>
+     {plan.sourcePage&&<s-text>Source page {plan.sourcePage} of {Math.max(1,plan.pages)}</s-text>}
      <s-text type="strong">{ready.length} ready · {linked} already linked · {review} need review</s-text>
      {ready.length>1&&<s-checkbox label="Select all ready products" checked={selected.size===ready.length}
       indeterminate={selected.size>0&&selected.size<ready.length} onChange={event=>{

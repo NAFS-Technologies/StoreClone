@@ -38,14 +38,20 @@ test('WordPress drafts reuse proven Shopify Files images and hold changed depend
   const shop={myshopifyDomain:'target.myshopify.com',currencyCode:'BDT'};
   const sourceUrl=origin+'/wp-content/uploads/photo.webp',filename='storeclone-'+(await fingerprint([origin,'media',71])).slice(0,32)+'.webp';
   const cdn='https://cdn.shopify.com/s/files/1/001/files/'+filename+'?v=10';
+  const signedUrl='https://cdn.shopify.com/original/'+filename+'?signed=source';
   const asset={id:71,media_type:'image',mime_type:'image/webp',source_url:sourceUrl,alt_text:'Catalog image'};
-  const ready={id:'gid://shopify/MediaImage/71',fileStatus:'READY',alt:asset.alt_text,updatedAt:'2026-12-01T00:00:00Z',image:{url:cdn}};
+  const ready={id:'gid://shopify/MediaImage/71',fileStatus:'READY',alt:asset.alt_text,updatedAt:'2026-12-01T00:00:00Z',image:{url:cdn},imageOriginalSource:{url:signedUrl,fileSize:3}};
   const src='<img class="wp-image-71" src="/wp-content/uploads/photo.webp" alt="Lavishta &amp; texture" onerror="bad()">';
   const original='<p>Before '+src+'</p><p>After '+src+'</p>';
   const input='<p>Before <img src="'+cdn+'" alt="Lavishta &amp; texture"></p><p>After <img src="'+cdn+'" alt="Lavishta &amp; texture"></p>';
   const source={id:1,slug:'guide',title:{rendered:'Guide &amp; care'},status:'publish',content:{rendered:original}};
-  let file=ready,wpImage=asset,wpPage=source,native=null,lock=null,digest=0,writes=0,fileReads=0;
-  const fetcher=async url=>{
+  let file=ready,wpImage=asset,wpPage=source,native=null,lock=null,digest=0,writes=0,fileReads=0,sourceBytes='old';
+  const fetcher=async (url,options)=>{
+    if(url===signedUrl || url===wpImage.source_url){
+      assert.equal(options.credentials,'omit');
+      assert.equal(options.redirect,'error');
+      return new Response(url===signedUrl?'old':sourceBytes);
+    }
     const path=new URL(url);
     const media=path.pathname.endsWith('/media');
     if(media){assert.equal(path.searchParams.get('include'),'71');fileReads++}
@@ -86,6 +92,12 @@ test('WordPress drafts reuse proven Shopify Files images and hold changed depend
   assert.equal(lock,null);
   assert.equal(writes,0);
   wpImage=asset;
+  sourceBytes='new';
+  assert.match((await scan()).records[0].issue,/2 unresolved inline media references/);
+  assert.equal((await run(preview))[0].status,'review');
+  assert.equal(lock.pending,null);
+  assert.equal(writes,0);
+  sourceBytes='old';
   file={...ready,updatedAt:'2026-12-01T01:00:00Z'};
   assert.equal((await run(preview))[0].status,'review');
   assert.equal(writes,0);

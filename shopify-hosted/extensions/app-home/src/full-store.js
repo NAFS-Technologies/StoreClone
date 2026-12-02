@@ -4,11 +4,12 @@ import {reviewManifest} from './review-delta.js';
 import {openRunLedger,readRunLedger,fingerprint,selectedProductFields,orderedModules,defaultFields,deltaEntities,pageCounters} from './run-ledger.js';
 import {cutoverWindow,fullOrderAudit} from './fidelity.js';
 import {auditProduct,auditCollection} from './catalog-audit.js';
+import {catalogFields} from './catalog.js';
 import {developmentRepairs} from './order-lifecycle.js';
 import {prepareWooImport,wooRead} from './woo.js';
 import {adminQuery,readDestination,importCatalog,wooDuplicateMatch} from './admin.js';
 import {readState,beginSession,unfinished,releaseFullRunBatch} from './state.js';
-import {scanAdditional,executeAdditional,additionalCsv,exportOnly,modules,sourcePage,sourcePageFingerprint,sourceWindow,pageCheck,verifyAccess,readHistoryLock} from './additional.js';
+import {scanAdditional,executeAdditional,additionalCsv,exportOnly,modules,sourcePage,sourcePageFingerprint,sourceWindow,pageCheck,verifyAccess,readHistoryLock,resolveBlog} from './additional.js';
 
 export const storeModules={products:translate('z3t'),collections:translate('tp'),...modules};
 export {orderedModules,defaultFields};
@@ -40,7 +41,7 @@ export function fullStoreConfig(input){
  if(input.stock&&!/^gid:\/\/shopify\/Location\/\d+$/.test(input.stock))throw Error(translate('z3w'));
  if(selected.includes('posts')&&!/^[a-z0-9][a-z0-9-]{0,254}$/.test(input.blogHandle||''))throw Error(translate('z3x'));
  const window=cutoverWindow(input.modifiedAfter,input.modifiedBefore);
- const fields=Object.fromEntries(Object.keys(defaultFields).map(k=>[k,input.fields?.[k]!==false]));
+ const fields=catalogFields(input.fields);
  const config={selected,fx,window,...(input.cutover===true?{cutover:true}:{}),stock:input.stock||'',blogHandle:selected.includes('posts')?input.blogHandle:'',addVariants:input.addVariants===true,fillImages:input.fillImages===true&&fields.images};
  for(const key of ['mergeCollections','bulk','demo','terminalOrders'])config[key]=input[key]===true;
  for(const key of ['updateCoupons','preserveCustomerDistricts'])if(input[key]===true)config[key]=true;
@@ -94,10 +95,7 @@ export async function previewFullStore(conn,input,{query=adminQuery,fetcher=fetc
   try{
    await verifyAccess(query,entity);
    if(['orders','product_updates'].includes(entity)&&sourceCurrency!==target.currency)throw Error(translate('z45'));
-   if(entity==='posts'){
-    const {blogs}=await query('query FullStoreBlogs{blogs(first:100){nodes{id handle} pageInfo{hasNextPage}}}');
-    if(blogs.pageInfo.hasNextPage||blogs.nodes.filter(b=>b.handle===config.blogHandle).length!==1)throw Error(translate('z46'));
-   }
+   if(entity==='posts')await resolveBlog(query,config.blogHandle);
    const source=entity==='configuration'?{total:null}:await previewSourcePage(conn,entity,fetcher,config,await readWindow(entity));
    if(entity==='category_menu'&&source.total>250)throw Error(translate('y31'));
    counts.push({entity,...source,export:exportOnly(entity)});

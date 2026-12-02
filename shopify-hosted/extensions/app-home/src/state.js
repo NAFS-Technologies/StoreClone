@@ -1,13 +1,13 @@
 import {translate} from './i18n.js';
 import {fingerprint,utf8} from './values.js';
 import {readAppField,writeAppField} from './app-storage.js';
+import {catalogFields} from './catalog.js';
 // App-installation-owned data. Never persist REST credentials, customer records,
 // source bodies, descriptions, price payloads or authorization/consent flags.
 const KEY='workspace_v1',MAX_BYTES=110000;
 export const MAX_BATCH=500;
 const states=new Set(['pending','started','created','verified','skipped','review','retryable','archived','archive_started']);
 const keyOf=(kind,handle)=>kind+':'+handle;
-const fieldsList=['images','description','vendor','tags','collections','metadata'];
 const clip=(v,n=120)=>String(v??'').trim().slice(0,n);
 const gid=(v,kind)=>typeof v==='string'&&new RegExp('^gid://shopify/'+kind+'/\\d+$').test(v);
 const size=v=>utf8(JSON.stringify(v)).byteLength;
@@ -18,7 +18,7 @@ export function safeSettings(value={}){
  const platform=value.platform==='woocommerce'?'woocommerce':'shopify';
  const pct=Number(value.percentage),fx=Number(value.fx??1),markup=Number(value.markup??0);
  if(!Number.isInteger(pct)||pct<1||pct>100||!Number.isFinite(fx)||fx<=0||fx>1e6||!Number.isFinite(markup)||markup< -99||markup>1000)throw Error(translate('z88'));
- const settings={platform,source:url.href,percentage:pct,fx,markup,demo:value.demo===true,stock:gid(value.stock,'Location')?value.stock:'',fields:Object.fromEntries(fieldsList.map(k=>[k,value.fields?.[k]!==false])),vendor:clip(value.vendor),type:clip(value.type),suggestions:value.suggestions===true,collectionOnly:value.collectionOnly===true};
+ const settings={platform,source:url.href,percentage:pct,fx,markup,demo:value.demo===true,stock:gid(value.stock,'Location')?value.stock:'',fields:catalogFields(value.fields),vendor:clip(value.vendor),type:clip(value.type),suggestions:value.suggestions===true,collectionOnly:value.collectionOnly===true};
  if(secretPattern.test(JSON.stringify(settings)))throw Error(translate('z89'));
  return settings;
 }

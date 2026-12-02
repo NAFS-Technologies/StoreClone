@@ -31,13 +31,13 @@ Open **Products → More actions → StoreClone catalog audit** to compare curre
 
 For older WooCommerce imports, the catalog CSV can show provisional comparisons when handle, title and unique variant evidence agree. Verify the source link before using these records in a sync.
 
-Open **Products → More actions → StoreClone link products by Woo ID** to preview up to 25 exact WooCommerce product IDs, including IDs reported by the order audit. Choose verified matches and confirm the source identity for each selected Shopify product. StoreClone rechecks WooCommerce products and variations and the native Shopify ownership before saving the identity. Prices, inventory, and historical orders stay intact.
+Open **Products → More actions → StoreClone link products by Woo ID** to preview up to 25 exact WooCommerce product IDs or one source catalog page. Use the IDs reported by the order audit for a focused preview, or sample five products from a source page. Choose verified matches and confirm the source identity for each selected Shopify product. StoreClone rechecks WooCommerce products and variations and the native Shopify ownership before saving the identity.
 
 Select **Shopify storefront** as the source platform for a comparison to a public Shopify source. The report separates exact source links, legacy candidates, and the source catalog outside the observed import footprint. It can check members of corresponding collections. Public data leaves exact stock, hidden records, native video and image byte identity unverified.
 
 For WooCommerce, **Include product redirects** verifies stored Shopify paths and targets for current mapped product permalinks. Public redirect delivery and historical plugin rules are outside the comparison.
 
-Use **Audit data** in the same action to check public WordPress pages and posts or public images and videos independently. Enter the Shopify blog handle to verify article placement. The media report checks file association, metadata, and available video renditions. Private WordPress records and media byte identity are outside these reports.
+Use **Audit data** in the same action to check public WordPress pages and posts or public images and videos independently. Enter the Shopify blog handle to verify article placement. The media report checks file association, metadata, available video renditions and image bytes when both originals are readable. An original filename can identify a candidate, which needs byte verification. Private attachments and video byte identity remain unverified.
 
 If a storefront feed or file lookup stops partway, the report retains completed checks and flags the outstanding records. A capped product feed limits collection membership comparisons to observed product links. Full membership and publication require complete source evidence.
 
@@ -73,7 +73,7 @@ WordPress video imports require a direct MP4, MOV or WebM URL on the source orig
 
 New WordPress pages and articles keep a hashed source identity in Shopify. StoreClone looks for it across pages or blogs before comparing handles and titles. Source renames, blog moves, and conflicting identities go to review. Earlier imports without markers can still match on the original handle and content. A renamed record from an earlier import may require manual identity review.
 
-Before saving a WordPress page or article, StoreClone rereads the source content and the attachment metadata used in its preview. A change stops confirmation and requires a fresh preview. Each inline image is checked independently so an unsupported reference cannot hide a verified image.
+Before saving a WordPress page or article, StoreClone rereads the source content and the attachment metadata used in its preview. A change stops confirmation and requires a fresh preview. StoreClone verifies each reused inline image against Shopify's signed original at preview and confirmation. Images with different or unreadable originals go to review. Source image responses must allow credential-free reads from `https://extensions.shopifycdn.com`.
 
 Shopify can change a customer's default address when an order is created with an attached customer. StoreClone verifies the customer, creates the order with its historical addresses, and then links the customer. The import checks that the customer's saved addresses, default address, and contact details are preserved. Conflicting customer identities go to review. An already-imported order can still reconcile after a later profile change. Unknown historical marketing consent is left unspecified.
 

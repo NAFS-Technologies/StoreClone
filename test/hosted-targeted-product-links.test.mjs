@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
-import {applyProductLinks,parseProductLinkIds,previewProductLinks} from '../shopify-hosted/extensions/targeted-product-links/src/targeted-product-links.js';
+import {applyProductLinks,parseProductLinkIds,parseProductLinkPage,previewProductLinks} from '../shopify-hosted/extensions/targeted-product-links/src/targeted-product-links.js';
 
 const origin='https://link-fixture.example.com';
 const conn=connection(origin,'ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
@@ -12,13 +12,13 @@ const page=nodes=>({nodes,pageInfo:{hasNextPage:false}});
 const marker=id=>JSON.stringify([origin,'woo:'+id]);
 const selectedStatuses=report=>report.results.map(({sourceId,status})=>[sourceId,status]);
 
-function fixture(){
+function fixture({more=0}={}){
  const simple=id=>({id,type:'simple',status:'publish',slug:'fixture-'+id,name:'Product '+id,sku:'LINK-'+id});
  const variation={id:111,sku:'LINK-11',global_unique_id:'036000291452',attributes:[{id:1,name:'Color',option:'Rose'}]};
  const variations=[variation];
  const parents=[{...simple(11),type:'variable',variations:[111],attributes:[{id:1,name:'Color',variation:true}]},simple(22),
-  {...simple(77),type:'grouped'}];
- const destinations=parents.slice(0,2).map(source=>({
+  {...simple(77),type:'grouped'},...Array.from({length:more},(_,i)=>simple(i+100))];
+ const destinations=parents.filter(source=>source.type!=='grouped').map(source=>({
   id:gid('Product',source.id),handle:source.slug,title:source.name,updatedAt:'before',status:'DRAFT',metafield:null,
   options:[{id:gid('ProductOption',source.id),name:source.id===11?'Color':'Title'}],
   variants:page([{id:gid('ProductVariant',source.id),sku:source.sku,price:'8.00',barcode:source.id===11?variation.global_unique_id:null,
@@ -26,7 +26,7 @@ function fixture(){
  }));
  const [first,second]=destinations;
  const state={shop:{...shop},scopes:['write_products'],unsolicited:false,skuCollision:false};
- const includes=[],mutations=[],links=[],reads=[];
+ const includes=[],pagesRead=[],mutations=[],links=[],reads=[];
  let lock=null,revision=0;
  const fetcher=async(input,options)=>{
   const url=new URL(input),params=url.searchParams;
@@ -34,23 +34,33 @@ function fixture(){
   assert.equal(options.method,'GET');
   assert.equal(options.redirect,'error');
   assert.equal(options.credentials,'omit');
-  assert.equal(params.get('page'),'1');
-  let rows;
+  const requestedPage=Number(params.get('page'));
+  let rows,total;
   if(url.pathname==='/wp-json/wc/v3/products'){
    assert.equal(params.get('per_page'),'100');
    assert.equal(params.get('orderby'),'id');
    assert.equal(params.get('order'),'asc');
    const include=params.get('include');
-   assert.match(include,/^\d+(?:,\d+)*$/);
-   const ids=include.split(',').map(Number);
-   includes.push(ids);
-   rows=parents.filter(row=>ids.includes(row.id));
-   if(state.unsolicited)rows.push(simple(88));
+   if(include===null){
+    pagesRead.push(requestedPage);
+    const offset=(requestedPage-1)*100;
+    rows=parents.slice(offset,offset+100);
+    total=parents.length;
+   }else{
+    assert.equal(requestedPage,1);
+    assert.match(include,/^\d+(?:,\d+)*$/);
+    const ids=include.split(',').map(Number);
+    includes.push(ids);
+    rows=parents.filter(row=>ids.includes(row.id));
+    if(state.unsolicited)rows.push(simple(88));
+   }
   }else{
+   assert.equal(requestedPage,1);
    assert.equal(url.pathname,'/wp-json/wc/v3/products/11/variations');
    rows=variations;
   }
-  return new Response(JSON.stringify(rows),{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':String(Number(!!rows.length))}});
+  total??=rows.length;
+  return new Response(JSON.stringify(rows),{headers:{'X-WP-Total':String(total),'X-WP-TotalPages':String(Math.ceil(total/100))}});
  };
  const query=async(document,variables)=>{
   if(document.startsWith('mutation '))mutations.push(document.match(/^mutation (\w+)/)[1]);
@@ -95,8 +105,9 @@ function fixture(){
   assert.fail('Unexpected Shopify operation '+document);
  };
  const preview=(productIds=[11,22,77,99],options={})=>previewProductLinks(conn,{productIds,fetcher,query,...options});
+ const previewPage=(page,options={})=>previewProductLinks(conn,{page,fetcher,query,...options});
  const apply=(plan,sourceIds=[11],options={})=>applyProductLinks(plan,conn,{sourceIds,confirmed:true,fetcher,query,...options});
- return {preview,apply,state,parents,variation,variations,first,second,includes,mutations,links,reads};
+ return {preview,previewPage,apply,state,parents,variation,variations,first,second,includes,pagesRead,mutations,links,reads};
 }
 
 test('product-link IDs accept a bounded unique set of positive ASCII safe integers',()=>{
@@ -211,5 +222,47 @@ test('product link preview reports when multiple WooCommerce products resolve to
  assert.deepEqual(preview.rows.map(row=>[row.sourceId,row.status,row.reason]),
   [[22,'review','target_conflict'],[44,'review','target_conflict']]);
  await assert.rejects(f.apply(preview,[22]),/Choose verified products/);
+ assert.deepEqual(f.mutations,[]);
+});
+
+test('source-page product linking requires an exact page and confirms only selected ready products',async()=>{
+ for(const value of [' 1 ',10000])assert.equal(parseProductLinkPage(value),Number(value));
+ for(const value of [0,'0',10001,'1e2','10.5','১',''])assert.throws(()=>parseProductLinkPage(value),/source page/);
+ const f=fixture({more:125});
+ await assert.rejects(f.preview([11],{page:1}),/Choose WooCommerce product IDs or a source page/);
+ const preview=await f.previewPage(2);
+ const ids=preview.rows.map(({sourceId})=>sourceId);
+ assert.deepEqual([preview.sourcePage,preview.pages,ids.length],[2,2,28]);
+ assert.deepEqual([ids[0],ids.at(-1)],[197,224]);
+ assert.deepEqual(f.pagesRead,[2]);
+ assert.deepEqual(f.includes,[]);
+ assert.ok(preview.rows.every(row=>row.status==='ready'));
+ await assert.rejects(f.apply(preview,[ids[0]],{confirmed:false}),/Confirm/);
+ await assert.rejects(f.apply(preview,[11]),/Choose verified products/);
+ assert.deepEqual(f.mutations,[]);
+
+ const selected=ids.slice(0,26);
+ assert.deepEqual(selectedStatuses(await f.apply(preview,selected)),selected.map(id=>[id,'linked']));
+ assert.deepEqual(f.links.map(link=>link.value),selected.map(marker));
+ assert.deepEqual(f.pagesRead,[2,2]);
+ assert.deepEqual(f.includes,[]);
+});
+
+test('a five-product source-page sample still verifies the whole page and Shopify destination',async()=>{
+ const f=fixture({more:102});
+ const full=await f.previewPage(1);
+ const sample=await f.previewPage(1,{sample:true});
+ assert.equal(full.rows.length,100);
+ assert.deepEqual(sample.rows.map(row=>row.sourceId),[11,22,77,100,101]);
+ assert.deepEqual(sample.rows.map(row=>row.status),['ready','ready','review','ready','ready']);
+ await assert.rejects(f.apply(sample,[102]),/Choose verified products/);
+
+ f.state.shop={...shop,myshopifyDomain:'other-shop.myshopify.com'};
+ await assert.rejects(f.apply(sample,[11]),/changed since preview/);
+ f.state.shop={...shop};
+ f.parents[5].name='Changed beyond the sample';
+ await assert.rejects(f.apply(sample,[11]),/Source page changed/);
+ assert.deepEqual(f.pagesRead,[1,1,1]);
+ assert.deepEqual(f.includes,[]);
  assert.deepEqual(f.mutations,[]);
 });

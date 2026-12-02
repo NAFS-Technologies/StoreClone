@@ -27,6 +27,7 @@ function fixture({pages = [], posts = [], media = [], files = [], nativePages = 
   alterFetch = result => result, alterQuery = result => result} = {}) {
   const queries = [], requests = [];
   const fetcher = async (value, options) => {
+    if (options.mode === 'cors') return new Response('original');
     const url = new URL(value), kind = url.pathname.split('/').at(-1), page = Number(url.searchParams.get('page'));
     requests.push({kind, page});
     assert.equal(url.origin, new URL(conn.url).origin);
@@ -146,7 +147,8 @@ test('verifies ready inline file identity and distinguishes wrong alt text from 
   const filename = 'storeclone-' + (await fingerprint([conn.url, 'media', 71])).slice(0, 32) + '.webp';
   const image = {id: 71, media_type: 'image', mime_type: 'image/webp', source_url: original, alt_text: 'File alt'};
   const cdn = 'https://cdn.shopify.com/s/files/1/'+filename+'?v=7';
-  const file = {id: gid('MediaImage', 71), fileStatus: 'READY', alt: 'File alt', updatedAt: '2026-11-29T08:00:00Z', image: {url: cdn}};
+  const file = {id: gid('MediaImage', 71), fileStatus: 'READY', alt: 'File alt', updatedAt: '2026-11-29T08:00:00Z', image: {url: cdn},
+    imageOriginalSource: {url:'https://cdn.shopify.com/original/'+filename+'?signed=source', fileSize:8}};
   const img = '<img class="wp-image-71" src="'+original+'" alt="Inline &amp; alt">';
   const expected = '<p>Before <img src="'+cdn+'" alt="Inline &amp; alt"></p>';
   const source = {pages: [wp(1, 'photo', {content: {rendered: '<p>Before '+img+'</p>'}})], media: [image]};

@@ -430,7 +430,7 @@ test('the hosted reviewer exports missing billing and variant checks without wri
   assert.equal(changed.order_summary_match,'review');
 
   const presentation = await checkSummary({presentmentCurrencyCode:'USD'});
-  assert.equal(presentation.order_summary_match,'matched');
+  assert.equal(presentation.order_summary_match,'review');
   assert.equal(presentation.currency_match,'matched');
   assert.equal(presentation.presentment_currency_match,'review');
   const adjusted = await checkSummary({currentTotalPriceSet:money('6.00')});
