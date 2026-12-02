@@ -438,6 +438,7 @@ test('targeted audit verifies Bangladesh district metadata separately from nativ
  const cases=[
   ['tag and both roles match',()=>{},['matched','matched']],
   ['no private metadata',(_,profile)=>{profile.wooDistricts=null},['missing','missing']],
+  ['existing metadata cannot verify an omitted source billing phone',subject=>{subject.billing.phone='invalid billing phone'},['review','matched']],
   ['shipping role absent',(_,profile)=>{profile.wooDistricts.jsonValue.addresses.pop()},['matched','missing']],
   ['changed native billing address',(_,profile)=>{profile.addressesV2.nodes[0].address1='Changed address'},['review','matched']],
   ['duplicate native shipping address',(_,profile)=>{
@@ -496,6 +497,10 @@ test('cohort district backfill evidence only qualifies exact owned profiles with
  const shipping={...billing,address_1:'Private Backfill Shipping',state:'BD-04'};
  const scenarios=[
   {label:'unique projected addresses and explicit null',outcome:'eligible'},
+  {label:'invalid source billing phone omitted',invalidPhoneRole:'billing',
+   metadata:['review','missing'],projection:['review','matched'],outcome:'address_review'},
+  {label:'invalid source shipping phone omitted',invalidPhoneRole:'shipping',
+   metadata:['missing','review'],projection:['matched','review'],outcome:'address_review'},
   {label:'native shipping projection missing',arrange:p=>{p.addressesV2.nodes.pop()},
    projection:['matched','missing'],outcome:'address_missing'},
   {label:'duplicate billing projection, shipping missing',arrange:p=>{
@@ -534,6 +539,13 @@ test('cohort district backfill evidence only qualifies exact owned profiles with
    firstName:row.first_name,lastName:row.last_name,wooDistricts:null,
    addressesV2:{nodes,pageInfo:{hasNextPage:false}}
   };
+  const role=scenarios[i].invalidPhoneRole;
+  if(role){
+   const index=role==='billing'?0:1;
+   const priorKey=addressKey(normalizeCustomer(row,marker).roles[index]);
+   row[role]={...row[role],phone:'invalid source phone'};
+   assert.equal(addressKey(normalizeCustomer(row,marker).roles[index]),priorKey);
+  }
   scenarios[i].arrange?.(profile,value);
   return profile;
  }));
@@ -550,8 +562,8 @@ test('cohort district backfill evidence only qualifies exact owned profiles with
   fetcher:async url=>customerResponse(url,rows)
  });
  assert.deepEqual(profilesRead,profiles.filter((_,i)=>!scenarios[i].hold).map(profile=>profile.id));
- assert.deepEqual(result.counts,{source:12,destination:11,matched:1,missing:1,review:10});
- assert.deepEqual(result.districtBackfill,{eligible:1,address_missing:1,address_review:2,metadata_present:1,metadata_unverified:1});
+ assert.deepEqual(result.counts,{source:14,destination:13,matched:1,missing:1,review:12});
+ assert.deepEqual(result.districtBackfill,{eligible:1,address_missing:1,address_review:4,metadata_present:1,metadata_unverified:1});
  const [header,...lines]=result.files[0].csv.trimEnd().split('\r\n');
  const columns=header.split(',');
  assert.deepEqual(columns.slice(-5),districtCsvColumns);
@@ -570,7 +582,7 @@ test('cohort district backfill evidence only qualifies exact owned profiles with
   assert.deepEqual([record.billing_district_address_match,record.shipping_district_address_match],scenario.projection??(scenario.outcome?['matched','matched']:['','']),scenario.label);
   assert.equal(record.district_metadata_backfill,scenario.outcome??'',scenario.label);
  }
- assert.doesNotMatch(result.files[0].csv,/example\.test|Private Backfill|gid:\/\/|BD-13|BD-04|"1207"/);
+ assert.doesNotMatch(result.files[0].csv,/example\.test|Private Backfill|invalid source phone|gid:\/\/|BD-13|BD-04|"1207"/);
 });
 
 const expectedPostcodeFields='id,billing.country,billing.state,billing.postcode,shipping.country,shipping.state,shipping.postcode';

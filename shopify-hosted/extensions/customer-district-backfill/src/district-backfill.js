@@ -34,7 +34,7 @@ async function districtProof(entry,profile,roles){
   const addresses=[],nativeIds=[];
   for(const role of roles){
     const binding=normalized.districts.addresses.find(([name])=>name===role);
-    const evidence=districtAddressEvidence(profile,entry.payload.roles[ROLES.indexOf(role)],index);
+    const evidence=districtAddressEvidence(profile,entry,role,index);
     if(!binding||evidence.status!=='matched')return null;
     addresses.push(binding);
     nativeIds.push(evidence.id);

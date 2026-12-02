@@ -173,6 +173,25 @@ test('district backfill holds selected rows after source, exact address, ownersh
  }
 });
 
+test('district backfill holds a newly omitted source phone before save and on replay',async()=>{
+ for(const saved of [false,true]){
+  const d=await fixture(),plan=await d.preview(),customer=d.state.rows[0];
+  assert.deepEqual(plan.eligible[0].roles,['billing','shipping']);
+  if(saved)assert.deepEqual((await d.execute(plan)).results,[{sourceId:41,status:'verified'}]);
+  const previousCount=d.writes.length;
+  const tag=await customerSourceTag(conn.url,customer.id);
+  const priorKey=addressKey(normalizeCustomer(customer,tag).roles[0]);
+  customer.billing.phone='invalid source phone';
+  assert.equal(addressKey(normalizeCustomer(customer,tag).roles[0]),priorKey);
+
+  const refreshed=await d.preview();
+  assert.deepEqual(refreshed.eligible.map(row=>row.sourceId),[42]);
+  if(!saved)assert.deepEqual(refreshed.counts,{eligible:1,held:1});
+  assert.deepEqual((await d.execute(plan)).results,[{sourceId:41,status:'review',reason:'profile_changed'}]);
+  assert.equal(d.writes.length,previousCount);
+ }
+});
+
 test('district backfill reconciles an ambiguous mutation by native readback without a second write',async()=>{
  for(const [writeMode,status] of [['lost-after','verified'],['lost-before','review'],['mismatch','review']]){
   const d=await fixture(),plan=await d.preview();

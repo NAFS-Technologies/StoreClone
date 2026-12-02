@@ -520,7 +520,7 @@ export async function customerAudit(row,hash,tag,query){
     source_link_match=proof;
     // Shopify customer addresses are untyped. Check each source role's address book membership.
     fields={...customerFieldChecks(p,c,...p.roles),...unmapped};
-    districts=await customerDistrictAudit(p,c,fields,proof==='matched');
+    districts=await customerDistrictAudit(p,c,fields,proof==='matched',unmapped);
     if(proof==='matched'&&auditFieldsMatch(fields))match='matched';
    }
   }

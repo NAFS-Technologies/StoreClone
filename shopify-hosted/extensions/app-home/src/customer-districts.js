@@ -57,7 +57,7 @@ export function reviewDistrictChecks(billing,shipping){
  };
 }
 
-export async function customerDistrictAudit(payload,profile,native,sourceMatched){
+export async function customerDistrictAudit(payload,profile,native,sourceMatched,unmapped){
  const checks={...emptyDistrictChecks};
  const expected=await customerDistrictProjection(payload).catch(()=>null);
  const [billing,shipping]=payload.roles;
@@ -67,7 +67,7 @@ export async function customerDistrictAudit(payload,profile,native,sourceMatched
   if(!source||!unsupportedCustomerAddress(source)||native[`${role}_address_match`]==='matched')continue;
   const key=`${role}_district_metadata_match`;
   checks[key]='review';
-  if(!expected||!sourceMatched||!known)continue;
+  if(!expected||!sourceMatched||!known||unmapped?.[`${role}_address_match`])continue;
   if(actual==null){checks[key]='missing';continue}
   if(actual.version!==1||!Array.isArray(actual.addresses))continue;
   const saved=actual.addresses.filter(binding=>Array.isArray(binding)&&binding[0]===role);

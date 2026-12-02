@@ -13,8 +13,9 @@ const EMPTY_BACKFILL={billing_district_address_match:'',shipping_district_addres
 const EMPTY_FIELDS={...customerFieldChecks(),...emptyDistrictChecks};
 const HEADER=['source_customer_hash','match','source_link_match',...Object.keys(EMPTY_FIELDS),...Object.keys(EMPTY_BACKFILL)].join(',')+'\r\n';
 
-export function districtAddressEvidence(profile,source,index=customerAddressIndex(profile)){
-  if(!source||!index)return {status:'review'};
+export function districtAddressEvidence(profile,entry,role,index){
+  const source=entry.payload.roles[role==='billing'?0:1];
+  if(!source||!index||entry.unmapped[`${role}_address_match`])return {status:'review'};
   const {provinceCode,...native}=source;
   const key=addressKey(native),id=index.get(key);
   if(!index.has(key))return {status:'missing'};
@@ -23,14 +24,17 @@ export function districtAddressEvidence(profile,source,index=customerAddressInde
   return {status:'review'};
 }
 
-function districtBackfillEvidence(payload,profile,checks){
+function districtBackfillEvidence(entry,profile,checks){
   const roles=['billing','shipping'];
-  const missing=roles.filter(role=>checks[`${role}_district_metadata_match`]==='missing');
+  const missing=roles.filter(role=>{
+    const metadata=checks[`${role}_district_metadata_match`];
+    return metadata==='missing'||metadata==='review'&&profile.wooDistricts===null&&entry.unmapped[`${role}_address_match`];
+  });
   if(!missing.length)return EMPTY_BACKFILL;
   const fields={...EMPTY_BACKFILL};
   const index=customerAddressIndex(profile);
   const results=missing.map(role=>{
-    const {status}=districtAddressEvidence(profile,payload.roles[roles.indexOf(role)],index);
+    const {status}=districtAddressEvidence(profile,entry,role,index);
     fields[`${role}_district_address_match`]=status;
     return status;
   });
@@ -84,8 +88,8 @@ async function readProfiles(rows,revisions,query,stop,progress,includeBackfillDa
       else if(row.email&&emailKey(c.defaultEmailAddress?.emailAddress)===row.email)row.proof='missing';
       if(row.proof){
         row.checks={...customerFieldChecks(row.payload,c,...row.payload.roles),...row.unmapped};
-        Object.assign(row.checks,await customerDistrictAudit(row.payload,c,row.checks,row.proof==='matched'));
-        row.backfill=districtBackfillEvidence(row.payload,c,row.checks);
+        Object.assign(row.checks,await customerDistrictAudit(row.payload,c,row.checks,row.proof==='matched',row.unmapped));
+        row.backfill=districtBackfillEvidence(row,c,row.checks);
         if(includeBackfillData&&row.backfill.district_metadata_backfill==='eligible')row.profile=c;
         if(c.addressesV2?.pageInfo?.hasNextPage!==false)row.checks.addresses_match='review';
       }
