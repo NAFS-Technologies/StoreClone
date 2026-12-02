@@ -28,6 +28,10 @@ const wooResponse=(rows,total=rows.length,perPage=100)=>new Response(JSON.string
 const initialPage=url=>new URL(url).searchParams.get('order')==='desc';
 const customerResponse=(url,rows)=>initialPage(url)?wooResponse(rows.slice(-1),rows.length,1):wooResponse(rows);
 const customer=(id,email,number)=>({id,email,billing:{country:'BD',phone:number}});
+const districtCsvColumns=[
+ 'billing_district_metadata_match','shipping_district_metadata_match',
+ 'billing_district_address_match','shipping_district_address_match','district_metadata_backfill'
+];
 
 test('customer CSV holds shared identity groups and preserves matching Shopify profiles',async()=>{
   const rows=[
@@ -248,17 +252,17 @@ test('cohort field audit reports private customer differences, missing matches a
  assert.deepEqual(result.counts,{source:11,destination:9,matched:1,missing:1,review:9});
  assert.ok(result.files.length>1&&result.files.every(file=>/^storeclone-customer-audit-\d+\.csv$/.test(file.name)&&file.bytes===Buffer.byteLength(file.csv)&&file.bytes<=680));
  for(const {csv} of result.files){
-  assert.deepEqual(csv.split('\r\n')[0].split(',').slice(-2),['billing_district_metadata_match','shipping_district_metadata_match']);
+  assert.deepEqual(csv.split('\r\n')[0].split(',').slice(-5),districtCsvColumns);
  }
  const statusRows=result.files.flatMap(file=>file.csv.trim().split('\r\n').slice(1)).map(line=>line.replaceAll('"','').split(','));
  const status=Object.fromEntries(await Promise.all(statusRows.map(async row=>{
   for(const {id} of rows)if(row[0]===await fingerprint([conn.url,'customers',id]))return [id,row.slice(1)];
   assert.fail('unexpected customer hash');
  })));
- assert.deepEqual(status[1],['matched','matched','matched','matched','matched','','matched','matched','matched','','']);
+ assert.deepEqual(status[1],['matched','matched','matched','matched','matched','','matched','matched','matched',...Array(5).fill('')]);
  assert.deepEqual(status[2].slice(0,4),['review','matched','review','matched']);
  assert.deepEqual(status[3].slice(0,4),['review','missing','matched','matched']);
- assert.deepEqual(status[8].slice(-5),['review','review','review','','']);
+ assert.deepEqual(status[8].slice(6),['review','review','review',...Array(5).fill('')]);
  assert.equal(status[11][6],'review');
  for(const id of [5,6,7,9,10])assert.deepEqual(status[id].slice(0,3),['review','','']);
  assert.doesNotMatch(result.files.map(file=>file.csv).join(''),/example\.test|Private |gid:\/\/|fixture-secret/);
@@ -398,7 +402,89 @@ test('targeted audit verifies Bangladesh district metadata separately from nativ
  });
  assert.deepEqual(bulk.counts,{source:2,destination:1,matched:0,missing:1,review:1});
  const values=bulk.files[0].csv.trimEnd().split('\r\n').slice(1).map(line=>line.replaceAll('"','').split(','));
- assert.deepEqual(values.map(fields=>fields.slice(-2)),[['review','review'],['','']]);
+ assert.deepEqual(values.map(fields=>fields.slice(-5)),[['review','review','','',''],Array(5).fill('')]);
+});
+
+test('cohort district backfill evidence only qualifies exact owned profiles with verified empty metadata',async()=>{
+ const billing={address_1:'Private Backfill Billing',city:'Dhaka',postcode:'1207',country:'BD',state:'BD-13'};
+ const shipping={...billing,address_1:'Private Backfill Shipping',state:'BD-04'};
+ const scenarios=[
+  {label:'unique projected addresses and explicit null',outcome:'eligible'},
+  {label:'native shipping projection missing',arrange:p=>{p.addressesV2.nodes.pop()},
+   projection:['matched','missing'],outcome:'address_missing'},
+  {label:'duplicate billing projection, shipping missing',arrange:p=>{
+   p.addressesV2.nodes[1]={...p.addressesV2.nodes[0],id:'gid://shopify/MailingAddress/997'};
+  },projection:['review','missing'],outcome:'address_review'},
+  {label:'untyped address ID',arrange:p=>{p.addressesV2.nodes[0].id='gid://shopify/Customer/356'},
+   projection:['review','matched'],outcome:'address_review'},
+  {label:'only shipping metadata absent',arrange:(p,value)=>{p.wooDistricts={jsonValue:{...value,addresses:value.addresses.slice(0,1)}}},
+   metadata:['matched','missing'],projection:['','matched'],outcome:'metadata_present'},
+  {label:'the metafield alias was not returned',arrange:p=>{delete p.wooDistricts},outcome:'metadata_unverified'},
+  {label:'existing exact metadata',arrange:(p,value)=>{p.wooDistricts={jsonValue:value}},metadata:['matched','matched']},
+  {label:'existing conflicting metadata',arrange:(p,value)=>{
+   value.addresses[0][1]='BD-12';
+   p.wooDistricts={jsonValue:value};
+  },metadata:['review','matched']},
+  {label:'already equivalent native districts',arrange:p=>{
+   p.addressesV2.nodes[0].provinceCode='BD-13';
+   p.addressesV2.nodes[1].provinceCode='BD-04';
+  },metadata:['',''],match:'matched'},
+  {label:'legacy email match lacks WooCommerce ownership',arrange:p=>{p.tags=[]},metadata:['review','review']},
+  {label:'another WooCommerce identity owns profile',arrange:p=>{p.tags=['scwoo-'+'a'.repeat(48)]},metadata:['review','review'],hold:true},
+  {label:'no Shopify customer',metadata:['',''],match:'missing',hold:true}
+ ];
+ const rows=scenarios.map((_,i)=>({...customer(701+i,`backfill-${i}@example.test`),first_name:'Private Backfill',last_name:'Fixture',billing,shipping}));
+ const profiles=await Promise.all(rows.map(async (row,i)=>{
+  const marker=await tag(row.id);
+  const nodes=normalizeCustomer(row,marker).addresses.map(({countryCode,provinceCode,...address},j)=>({
+   ...address,id:'gid://shopify/MailingAddress/'+(1000+i*10+j),countryCodeV2:countryCode
+  }));
+  const value={version:1,addresses:[
+   ['billing','BD-13',await fingerprint(addressKey(nodes[0]))],
+   ['shipping','BD-04',await fingerprint(addressKey(nodes[1]))]
+  ]};
+  const profile={
+   ...destination(1201+i,row.email,null,[marker]),updatedAt:'2020-01-01T12:00:00Z',
+   firstName:row.first_name,lastName:row.last_name,wooDistricts:null,
+   addressesV2:{nodes,pageInfo:{hasNextPage:false}}
+  };
+  scenarios[i].arrange?.(profile,value);
+  return profile;
+ }));
+ const indexed=profiles.filter((_,i)=>scenarios[i].match!=='missing');
+ const readShop=shopQuery(indexed),profilesRead=[];
+ const result=await prepareCustomerAuditCsv(conn,{
+  query:(document,variables)=>{
+   assert.match(document,/^query /);
+   if(!document.startsWith('query WooCustomerAuditProfiles'))return readShop(document,variables);
+   profilesRead.push(...variables.ids);
+   assert.match(document,/wooDistricts:metafield\(namespace:"\$app",key:"woo_address_districts"\)\{jsonValue\}/);
+   return {nodes:variables.ids.map(id=>indexed.find(profile=>profile.id===id))};
+  },
+  fetcher:async url=>customerResponse(url,rows)
+ });
+ assert.deepEqual(profilesRead,profiles.filter((_,i)=>!scenarios[i].hold).map(profile=>profile.id));
+ assert.deepEqual(result.counts,{source:12,destination:11,matched:1,missing:1,review:10});
+ assert.deepEqual(result.districtBackfill,{eligible:1,address_missing:1,address_review:2,metadata_present:1,metadata_unverified:1});
+ const [header,...lines]=result.files[0].csv.trimEnd().split('\r\n');
+ const columns=header.split(',');
+ assert.deepEqual(columns.slice(-5),districtCsvColumns);
+ assert.equal(lines.length,scenarios.length);
+ for(const [i,line] of lines.entries()){
+  const scenario=scenarios[i];
+  const values=line.replaceAll('"','').split(',');
+  assert.equal(values.length,columns.length,scenario.label);
+  const record=Object.fromEntries(columns.map((name,index)=>[name,values[index]]));
+  const match=scenario.match??'review';
+  assert.equal(record.match,match,scenario.label);
+  const nativeStatus=scenario.hold?'':match==='matched'?'matched':'review';
+  assert.equal(record.billing_address_match,nativeStatus,scenario.label);
+  assert.equal(record.shipping_address_match,nativeStatus,scenario.label);
+  assert.deepEqual([record.billing_district_metadata_match,record.shipping_district_metadata_match],scenario.metadata??['missing','missing'],scenario.label);
+  assert.deepEqual([record.billing_district_address_match,record.shipping_district_address_match],scenario.projection??(scenario.outcome?['matched','matched']:['','']),scenario.label);
+  assert.equal(record.district_metadata_backfill,scenario.outcome??'',scenario.label);
+ }
+ assert.doesNotMatch(result.files[0].csv,/example\.test|Private Backfill|gid:\/\/|BD-13|BD-04|"1207"/);
 });
 
 const expectedPostcodeFields='id,billing.country,billing.state,billing.postcode,shipping.country,shipping.state,shipping.postcode';

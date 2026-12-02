@@ -28,6 +28,7 @@ function CustomerAudit(){
  const running=useRef(false);
  const pageMode=scope==='page',missingMode=scope==='missing',postcodeMode=scope==='postcodes',pageNumber=Number(page);
  const validPage=Number.isSafeInteger(pageNumber)&&pageNumber>=1&&pageNumber<=10000;
+ const districtBackfill=report?.districtBackfill;
  const file=report?.files?.[part];
  const href=useMemo(()=>file?csvDownloadUrl(file.csv):'', [file]);
  useEffect(()=>{
@@ -136,6 +137,14 @@ function CustomerAudit(){
        </>}
       </>:<s-text>{report.counts.matched} matched · {report.counts.missing} missing · {report.counts.review} review</s-text>}
      </>}
+     {districtBackfill&&Object.values(districtBackfill).some(Boolean)&&<s-stack gap="small">
+      <s-text type="strong">District metadata preview</s-text>
+      <s-text>Customers eligible for district metadata · {districtBackfill.eligible}</s-text>
+      {!!districtBackfill.address_missing&&<s-text>{districtBackfill.address_missing} lack an exact address match</s-text>}
+      {!!districtBackfill.address_review&&<s-text>{districtBackfill.address_review} have ambiguous address matches</s-text>}
+      {!!districtBackfill.metadata_present&&<s-text>{districtBackfill.metadata_present} have existing metadata to review</s-text>}
+      {!!districtBackfill.metadata_unverified&&<s-text>{districtBackfill.metadata_unverified} have unverified metadata</s-text>}
+     </s-stack>}
      {file&&<>
       {report.files.length>1&&<s-select label={missingMode?'Customer CSV file':'Audit CSV file'} value={String(part)} onChange={event=>setPart(Number(event.currentTarget.value))}>
        {report.files.map((row,index)=><s-option key={row.name} value={String(index)}>File {index+1} · {row.rows} customers</s-option>)}

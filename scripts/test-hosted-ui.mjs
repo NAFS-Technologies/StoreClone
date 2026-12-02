@@ -145,7 +145,8 @@ try{
    const isLinkFixture=()=>location.pathname==='/additional';
    const isCollectionFixture=()=>isLinkFixture()&&sessionStorage.getItem('mock-collection-preview')==='yes';
    const isOrderAuditFixture=()=>orderAction||isLinkFixture()&&sessionStorage.getItem('mock-order-audit')==='yes';
-   const customerAuditProfile={id:'gid://shopify/Customer/101',updatedAt:'2026-12-01T00:00:00Z',firstName:'Test',lastName:'Changed',tags:[customerAuditTag],defaultEmailAddress:{emailAddress:'fixture@example.com'},addressesV2:{nodes:[],pageInfo:{hasNextPage:false}}};
+   const customerAuditProfile={id:'gid://shopify/Customer/101',updatedAt:'2026-12-01T00:00:00Z',firstName:'Test',lastName:'Changed',tags:[customerAuditTag],defaultEmailAddress:{emailAddress:'fixture@example.com'},
+    addressesV2:closedPage([{id:'gid://shopify/MailingAddress/101',address1:'District Fixture Road',city:'Dhaka',countryCodeV2:'BD',zip:'1207'}]),wooDistricts:null};
    const isCutover=()=>location.pathname==='/cutover';
    let wordpressPage=null;
    const money=amount=>({shopMoney:{amount,currencyCode:'USD'}});
@@ -394,7 +395,8 @@ try{
      }
      if(url.includes('/wp-json/wc/v3/customers')){
        const params=new URL(url).searchParams,per=Number(params.get('per_page')),page=Number(params.get('page'));
-       const rows=[{id:1,email:'fixture@example.com',first_name:'Test',last_name:'Person',billing:{},shipping:{}}];
+       const billing=customerAction?{address_1:'District Fixture Road',city:'Dhaka',country:'BD',state:'BD-13',postcode:'1207'}:{};
+       const rows=[{id:1,email:'fixture@example.com',first_name:'Test',last_name:'Person',billing,shipping:{}}];
        if(customerAction&&sessionStorage.getItem('mock-postcode-coverage')==='yes'){
         const fields=params.get('_fields');
         if(fields==='id'&&params.get('order')==='desc')return new Response(JSON.stringify([{id:2}]),{headers:{'X-WP-Total':'2','X-WP-TotalPages':'2'}});
@@ -696,11 +698,14 @@ try{
  await action('Continue to data selection');
  await action('Audit all customers');
  await page.getByText('0 matched · 0 missing · 1 review',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('Customers eligible for district metadata · 1',{exact:true}).waitFor({state:'attached'});
  const bulkAuditDownload=page.locator('s-button[download="storeclone-customer-audit-1.csv"]');
  const bulkAuditCsv=decodeURIComponent((await bulkAuditDownload.getAttribute('href')).split(',').slice(1).join(','));
  assert.match(bulkAuditCsv,/source_customer_hash,match,source_link_match/);
  assert.match(bulkAuditCsv,/"review","matched","matched","review","matched"/);
- assert.doesNotMatch(bulkAuditCsv,/fixture@example\.com|Changed|Customer\/101/);
+ assert.match(bulkAuditCsv,/billing_district_address_match,shipping_district_address_match,district_metadata_backfill/);
+ assert.match(bulkAuditCsv,/"matched","","eligible"\r\n$/);
+ assert.doesNotMatch(bulkAuditCsv,/fixture@example\.com|Changed|Customer\/101|District Fixture Road/);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await field('Audit scope','page');
  await bulkAuditDownload.waitFor({state:'detached'});
@@ -717,7 +722,7 @@ try{
  assert.equal(customerAudit.last_name_match,'review');
  assert.equal(customerAudit.email_match,'matched');
  assert.equal(customerAudit.source_link_match,'matched');
- assert.equal(customerAudit.billing_district_metadata_match,'');
+ assert.equal(customerAudit.billing_district_metadata_match,'missing');
  assert.equal(customerAudit.shipping_district_metadata_match,'');
  assert.doesNotMatch(customerAuditCsv,/fixture@example\.com|Changed|Customer\/101/);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);

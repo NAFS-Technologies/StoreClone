@@ -2,15 +2,40 @@ import {adminQuery} from '../../app-home/src/admin.js';
 import {customerAudit,pageCheck,sourcePage,verifyAccess} from '../../app-home/src/additional.js';
 import {checkStop,customerCohort,customerIndex,emailKey,IDENTITIES,incomplete,MAX_BYTES,phoneKey,tagKey} from '../../app-home/src/customer-bulk.js';
 import {customerSourceTags,normalizeCustomer} from '../../app-home/src/history-normalize.js';
-import {customerDistrictAudit,emptyDistrictChecks,reviewDistrictChecks} from '../../app-home/src/customer-districts.js';
+import {addressKey,customerAddressIndex,customerDistrictAudit,emptyDistrictChecks,reviewDistrictChecks} from '../../app-home/src/customer-districts.js';
 import {translate} from '../../app-home/src/i18n.js';
 import {auditFieldsMatch,customerFieldChecks} from '../../app-home/src/mapped-updates.js';
 import {fingerprint,utf8} from '../../app-home/src/values.js';
 
 const AUDIT_IDENTITIES='query WooBulkCustomerIdentities($q:String){customers(first:250,sortKey:ID,query:$q){nodes{id updatedAt tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} defaultAddress{phone countryCodeV2}} pageInfo{hasNextPage}}}';
 const PROFILES='query WooCustomerAuditProfiles($ids:[ID!]!){nodes(ids:$ids){... on Customer{id updatedAt firstName lastName tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} addressesV2(first:5){nodes{id firstName lastName company address1 address2 city provinceCode province countryCodeV2 zip phone} pageInfo{hasNextPage}} wooDistricts:metafield(namespace:"$app",key:"woo_address_districts"){jsonValue}}}}';
+const EMPTY_BACKFILL={billing_district_address_match:'',shipping_district_address_match:'',district_metadata_backfill:''};
 const EMPTY_FIELDS={...customerFieldChecks(),...emptyDistrictChecks};
-const HEADER=['source_customer_hash','match','source_link_match',...Object.keys(EMPTY_FIELDS)].join(',')+'\r\n';
+const HEADER=['source_customer_hash','match','source_link_match',...Object.keys(EMPTY_FIELDS),...Object.keys(EMPTY_BACKFILL)].join(',')+'\r\n';
+
+function districtBackfillEvidence(payload,profile,checks){
+  const roles=['billing','shipping'];
+  const missing=roles.filter(role=>checks[`${role}_district_metadata_match`]==='missing');
+  if(!missing.length)return EMPTY_BACKFILL;
+  const fields={...EMPTY_BACKFILL};
+  const index=customerAddressIndex(profile);
+  const results=missing.map(role=>{
+    const {provinceCode,...native}=payload.roles[roles.indexOf(role)];
+    const key=addressKey(native),id=index?.get(key);
+    let status='review';
+    if(index&&!index.has(key))status='missing';
+    else if(typeof id==='string'&&id.startsWith('gid://shopify/MailingAddress/')&&
+      profile.addressesV2.nodes.filter(address=>address.id===id).length===1)status='matched';
+    fields[`${role}_district_address_match`]=status;
+    return status;
+  });
+  if(profile.wooDistricts===undefined)fields.district_metadata_backfill='metadata_unverified';
+  else if(profile.wooDistricts!==null)fields.district_metadata_backfill='metadata_present';
+  else if(results.includes('review'))fields.district_metadata_backfill='address_review';
+  else if(results.includes('missing'))fields.district_metadata_backfill='address_missing';
+  else fields.district_metadata_backfill='eligible';
+  return fields;
+}
 
 export async function readCustomerAuditPage(conn,{page=1,demo=false,query=adminQuery,fetcher=fetch,progress=()=>{},stop=()=>false}={}){
   if(!Number.isSafeInteger(page)||page<1||page>10000)throw Error(translate('zg'));
@@ -50,6 +75,7 @@ async function readProfiles(rows,revisions,query,stop,progress){
       if(row.proof){
         row.checks=customerFieldChecks(row.payload,c,...row.payload.roles);
         Object.assign(row.checks,await customerDistrictAudit(row.payload,c,row.checks,row.proof==='matched'));
+        row.backfill=districtBackfillEvidence(row.payload,c,row.checks);
         if(c.addressesV2?.pageInfo?.hasNextPage!==false)row.checks.addresses_match='review';
       }
     }
@@ -95,6 +121,7 @@ export async function prepareCustomerAuditCsv(conn,{query=adminQuery,fetcher=fet
   const latestShop=await verifyAccess(query,'customers_audit');
   if(latestShop.myshopifyDomain!==shop.myshopifyDomain)throw Error(translate('z6h'));
   const counts={source:candidates.length,destination:count,matched:0,missing:0,review:0};
+  const districtBackfill={eligible:0,address_missing:0,address_review:0,metadata_present:0,metadata_unverified:0};
   const files=[];
   let lines=[],bytes=headerBytes;
   const flush=()=>{
@@ -107,7 +134,10 @@ export async function prepareCustomerAuditCsv(conn,{query=adminQuery,fetcher=fet
     const match=row.target===undefined&&row.payload?'missing':row.proof==='matched'&&auditFieldsMatch(row.checks)?'matched':'review';
     counts[match]++;
     const checks=row.checks||(match==='review'&&row.payload?{...EMPTY_FIELDS,...reviewDistrictChecks(...row.payload.roles)}:EMPTY_FIELDS);
-    const line=[row.hash,match,row.proof,...Object.values(checks)].map(value=>'"'+(value||'')+'"').join(',')+'\r\n';
+    const backfill=row.backfill||EMPTY_BACKFILL;
+    const status=backfill.district_metadata_backfill;
+    if(status)districtBackfill[status]++;
+    const line=[row.hash,match,row.proof,...Object.values(checks),...Object.values(backfill)].map(value=>'"'+(value||'')+'"').join(',')+'\r\n';
     const size=utf8(line).length;
     if(headerBytes+size>maxBytes)throw incomplete();
     if(bytes+size>maxBytes)flush();
@@ -115,5 +145,5 @@ export async function prepareCustomerAuditCsv(conn,{query=adminQuery,fetcher=fet
   }
   checkStop(stop);
   flush();
-  return {shop,counts,files};
+  return {shop,counts,districtBackfill,files};
 }

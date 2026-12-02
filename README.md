@@ -23,6 +23,8 @@ Open **Customers → More actions → StoreClone customer audit** in Shopify Adm
 
 In a customer migration, **Keep Bangladesh district metadata** allows new profiles to retain valid WooCommerce billing and shipping district codes in an app-owned Shopify customer metafield. StoreClone compares the saved codes and their companion native addresses before releasing the write claim. These records stay in address review because Shopify checkout uses the native address. The customer audit reports native address matches and district metadata matches separately.
 
+The full customer audit previews existing profiles that could receive district metadata. Eligibility requires a verified source link, an explicitly absent metafield, and one exact native address for each missing district role. The CSV records each address check and backfill status.
+
 Open **Products → More actions → StoreClone catalog audit** to compare current WooCommerce products and variants with their Shopify records. Choose a Shopify location to verify available quantities. Select **Include collections and their members** to check WooCommerce categories, brands and Shopify collection membership. The CSV includes field results, unmatched records and duplicate identifier evidence.
 
 For older WooCommerce imports, the catalog CSV can show provisional comparisons when handle, title and unique variant evidence agree. Verify the source link before using these records in a sync.
