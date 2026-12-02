@@ -26,3 +26,8 @@ name = "StoreClone source identity"
 type = "json"
 access.admin = "merchant_read"
 
+[customer.metafields.app.woo_address_districts]
+name = "WooCommerce address districts"
+type = "json"
+access.admin = "merchant_read"
+

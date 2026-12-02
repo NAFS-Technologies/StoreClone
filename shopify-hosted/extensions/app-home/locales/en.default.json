@@ -97,7 +97,6 @@
 "z3r":"Reconcile additional data","z3s":"Review catalog checkpoints",
 "z3t":"Products, variants, images and inventory","z3u":"Select at least one module.",
 "z3w":"Select a Shopify stock location.","z3x":"Choose a blog handle or exclude posts.",
-"z3y":"Source count unreliable. Expose WooCommerce pagination headers.",
 "z40":" unavailable; using regular pagination","z41":"Stock location is not active.",
 "z42":"Source currency unverified.","z43":"Mapped product absent from source. Kept in Shopify.",
 "z45":"Orders and mapped updates require matching currencies.","z46":"Destination blog not found.",
@@ -355,7 +354,7 @@
 "t9":" at multiplier ","ta":"No records processed.",
 "tb":"Migration paused","tc":"Migration needs review",
 "td":"Migration completed","te":"Source records",
-"tf":"unlisted exceptions","tg":"Connect source",
+"tf":"unlisted exceptions",
 "th":"Demo: five records","ti":"Scan source page",
 "tj":"Scan selected data","tk":"Import selected records",
 "tl":"Resume full migration","tm":"Run demo migration",
@@ -366,5 +365,7 @@
 "tv":"Destination order missing","tw":"Matched financial totals/status",
 "tx":"Adjusted price out of range","ty":"Wildcard variant.",
 "tz":"Review gallery.","t10":"WooCommerce returned HTTP ",
-"t11":"Preparing products","t12":" and destination "
+"t11":"Preparing products","t12":" and destination ",
+"bd1":"Keep Bangladesh district metadata",
+"bd2":"District in metadata. Review the native address."
 }

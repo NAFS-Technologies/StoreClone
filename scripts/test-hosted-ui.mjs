@@ -684,6 +684,7 @@ try{
  const customersLink=page.locator('s-page s-link[slot="secondary-actions"]').filter({hasText:'Open Customers for customer audits'});
  assert.equal(await customersLink.getAttribute('href'),'shopify:admin/customers');
  assert.equal(await page.locator('s-option[value="customers_audit"]').count(),0);
+ assert.equal(await page.locator('s-checkbox[label="Keep Bangladesh district metadata"]').evaluate(el=>el.checked),false);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await page.goto(base+'/customer-audit');
  await page.locator('s-admin-action[heading="StoreClone customer audit"]').waitFor({state:'attached'});
@@ -716,6 +717,8 @@ try{
  assert.equal(customerAudit.last_name_match,'review');
  assert.equal(customerAudit.email_match,'matched');
  assert.equal(customerAudit.source_link_match,'matched');
+ assert.equal(customerAudit.billing_district_metadata_match,'');
+ assert.equal(customerAudit.shipping_district_metadata_match,'');
  assert.doesNotMatch(customerAuditCsv,/fixture@example\.com|Changed|Customer\/101/);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await field('Audit scope','missing');

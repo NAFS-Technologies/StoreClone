@@ -72,6 +72,44 @@ test('unified count preview and confirmed native migration retain no customer pa
  assert.equal(result.state,'complete');assert.equal(result.modules[0].created,1);assert.equal(m.writes,1);
  assert.ok(!JSON.stringify(checkpoints).includes(c.email));assert.ok(!JSON.stringify(checkpoints).includes(conn.secret));
 });
+test('unified customer sync preserves opt-in districts, records native review and replays without creation',async()=>{
+ const m=target(),id='gid://shopify/Customer/1';
+ const row={...c,billing:{...c.billing,state:'BD-13'}},fetcher=datedSource('customers',[row]);
+ let profile,creates=0;
+ const query=(document,v)=>{
+  if(document.startsWith('query HistoryCustomer'))return {customers:{nodes:profile?[profile]:[],pageInfo:{hasNextPage:false}}};
+  if(document.startsWith('query MergeCustomer'))return {customer:profile};
+  if(document.startsWith('mutation HistoryCustomerCreate')){
+   creates++;
+   assert.equal(v.input.addresses[0].provinceCode,undefined);
+   const metadata=JSON.parse(v.input.metafields[0].value);
+   assert.deepEqual(metadata.addresses[0].slice(0,2),['billing','BD-13']);
+   profile=shopifyCustomerFixture(id,v.input);
+   profile.addressesV2.nodes[0].id='gid://shopify/MailingAddress/1';
+   profile.defaultAddress=profile.addressesV2.nodes[0];
+   profile.wooDistricts={jsonValue:metadata};
+   return {customerCreate:{customer:{id},userErrors:[]}};
+  }
+  return m.query(document,v);
+ };
+ const options={query,fetcher,authorized:true};
+ const input={selected:['customers'],preserveCustomerDistricts:true,modifiedAfter,modifiedBefore};
+ const preview=await previewFullStore(conn,input,options);
+ assert.equal(creates,0);
+ assert.equal(preview.config.preserveCustomerDistricts,true);
+ assert.match(preview.warnings.join(' '),/District in metadata/);
+ const execute=plan=>executeFullStore(plan,conn,{...options,confirmed:true});
+ const result=await execute(preview);
+ assert.equal(result.state,'review');
+ assert.equal(result.modules[0].review,1);
+ const {value}=await readRunLedger(query);
+ assert.equal(value.settings.preserveCustomerDistricts,true);
+ assert.match(value.report.modules[0].exceptions[0].reason,/District in metadata/);
+ assert.doesNotMatch(JSON.stringify(value),/person@example\.com|BD-13|MailingAddress/);
+ const replay=await execute(await previewFullStore(conn,input,options));
+ assert.equal(replay.modules[0].review,1);
+ assert.equal(creates,1);
+});
 test('unified migration stops before writes if source count changes after preview',async()=>{
  const m=target(),p=await previewFullStore(conn,{selected:['customers']},{query:m.query,fetcher:source(),authorized:true});
  const result=await executeFullStore(p,conn,{confirmed:true,query:m.query,fetcher:source({count:2})});

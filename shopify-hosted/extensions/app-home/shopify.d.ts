@@ -181,6 +181,12 @@ declare module './src/mapped-updates.js' {
 }
 
 //@ts-ignore
+declare module './src/customer-districts.js' {
+  const shopify: import('@shopify/ui-extensions/admin.app.home.render').Api;
+  const globalThis: { shopify: typeof shopify };
+}
+
+//@ts-ignore
 declare module './src/saved-woo.js' {
   const shopify: import('@shopify/ui-extensions/admin.app.home.render').Api;
   const globalThis: { shopify: typeof shopify };

@@ -41,15 +41,17 @@ for(const name of ['shopify.app.toml','shopify.app.gear-and-go.toml']){
  for(const scope of ["write_customers","write_orders","read_all_orders","write_discounts","write_content","write_online_store_navigation"])assert.ok(app.includes(scope),scope+" missing");
  assert.match(app,/\[product\.metafields\.app\.storeclone_source_identity\]/);
  assert.match(app,/\[collection\.metafields\.app\.storeclone_source_identity\]/);
- assert.equal((app.match(/access\.admin\s*=\s*"merchant_read"/g)||[]).length,2);
+ assert.match(app,/\[customer\.metafields\.app\.woo_address_districts\]/);
+ assert.equal((app.match(/access\.admin\s*=\s*"merchant_read"/g)||[]).length,3);
 }
-// Reuse a smaller identifier alphabet so Brotli can encode more repeated names.
+// Use small alphabets for local names and private properties to improve Brotli compression.
 const identifierAlphabet='aeriotnslcudpmhgbfy';
-function bundleIdentifier(index){
+const propertyAlphabet='aeiourtnslcdpmhgbfyz';
+function bundleIdentifier(index,alphabet=identifierAlphabet){
  let name='';
  do{
-  name+=identifierAlphabet[index%identifierAlphabet.length];
-  index=Math.floor(index/identifierAlphabet.length)-1;
+  name+=alphabet[index%alphabet.length];
+  index=Math.floor(index/alphabet.length)-1;
  }while(index>=0);
  return name;
 }
@@ -66,7 +68,9 @@ const privateProperties=[
  'existingId destinationHandle needsReview emptySource mergeMembers missingSourceProducts sourceCurrency',
  'crossCheck sourceConnection sourceFingerprint firstSourceFingerprint lastSourceId resumeKey payload sourceChecks issue',
  'changeCount variantIds patches scalar defaultId identityOnly extraMembers multipleAddresses',
- 'warnings inlineFiles pageProcessed pageTotal linkExisting maxBytes'
+ 'warnings inlineFiles pageProcessed pageTotal maxBytes districts roles windowFingerprint',
+ 'identity amounts savedWindowAfter clearBlock hasPrevious authorized collectTitles onFallback sourceBarcode',
+ 'issues dependencies'
 ].join(' ').split(' ');
 // Each request sends one operation without an operationName. Keep original
 // names in the debug map while using anonymous operations in the bundle.
@@ -132,7 +136,7 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
   ecma:2022,toplevel:true,compress,format:{quote_style:2},
   mangle:{
    nth_identifier:{get:bundleIdentifier},
-   properties:{regex:new RegExp('^(?:'+privateProperties.join('|')+')$')}
+   properties:{nth_identifier:{get:index=>bundleIdentifier(index,propertyAlphabet)},regex:new RegExp('^(?:'+privateProperties.join('|')+')$')}
   },
   sourceMap:{content:optimized.map,filename}
  });

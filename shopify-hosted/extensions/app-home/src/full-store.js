@@ -3,6 +3,7 @@ import {reviewManifest} from './review-delta.js';
 import {openRunLedger,readRunLedger,fingerprint,selectedProductFields,orderedModules,defaultFields,deltaEntities,pageCounters} from './run-ledger.js';
 import {cutoverWindow,fullOrderAudit} from './fidelity.js';
 import {auditProduct,auditCollection} from './catalog-audit.js';
+import {developmentRepairs} from './order-lifecycle.js';
 import {prepareWooImport,wooRead} from './woo.js';
 import {adminQuery,readDestination,importCatalog,wooDuplicateMatch} from './admin.js';
 import {readState,beginSession,unfinished,releaseFullRunBatch} from './state.js';
@@ -25,8 +26,9 @@ export function additionalOptions(entity,c,auditExisting=false){
  if(entity==='collection_merge')options.categorySlug=c.categorySlug;
  if(entity==='reviews')Object.assign(options,{reviewerIdentity:c.reviewerIdentity,reviewBaseline:c.reviewBaseline});
  if(entity==='coupons'&&c.updateCoupons)options.updateCoupons=true;
+ if(entity==='customers'&&c.preserveCustomerDistricts)options.preserveCustomerDistricts=true;
  if(entity==='orders')options.terminalOrders=c.terminalOrders;
- if(entity==='orders')for(const k of ['recordManualPayments','recordLifecycle'])if(c[k])options[k]=true;
+ if(developmentRepairs&&entity==='orders')for(const k of ['recordManualPayments','recordLifecycle'])if(c[k])options[k]=true;
  if(entity==='orders'&&auditExisting)options.auditExisting=true;
  return options;
 }
@@ -40,7 +42,8 @@ export function fullStoreConfig(input){
  const fields=Object.fromEntries(Object.keys(defaultFields).map(k=>[k,input.fields?.[k]!==false]));
  const config={selected,fx,window,...(input.cutover===true?{cutover:true}:{}),stock:input.stock||'',blogHandle:selected.includes('posts')?input.blogHandle:'',addVariants:input.addVariants===true,fillImages:input.fillImages===true&&fields.images};
  for(const key of ['mergeCollections','bulk','demo','terminalOrders'])config[key]=input[key]===true;
- for(const key of ['recordManualPayments','recordLifecycle','updateCoupons'])if(input[key]===true)config[key]=true;
+ for(const key of ['updateCoupons','preserveCustomerDistricts'])if(input[key]===true)config[key]=true;
+ if(developmentRepairs)for(const key of ['recordManualPayments','recordLifecycle'])if(input[key]===true)config[key]=true;
  if(selected.includes('reviews')&&input.reviewBaseline)config.reviewBaseline=input.reviewBaseline;
  return {...config,reviewerIdentity:input.reviewerIdentity===true,fields,updateFields:selectedProductFields(input,fields)};
 }
@@ -104,6 +107,7 @@ export async function previewFullStore(conn,input,{query=adminQuery,fetcher=fetc
  if(selected.has('media'))warnings.push(translate('z4b'));
  if(config.window.modified_after)warnings.push(translate('z4c'));
  if(config.terminalOrders)warnings.push(translate('z4d'));
+ if(selected.has('customers')&&config.preserveCustomerDistricts)warnings.push(translate('bd2'));
  return {origin:conn.url,target,sourceCurrency,config,counts,catalog,warnings};
 }
 function newModule(entity,total){

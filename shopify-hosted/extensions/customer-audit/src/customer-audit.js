@@ -1,14 +1,15 @@
 import {adminQuery} from '../../app-home/src/admin.js';
 import {customerAudit,pageCheck,sourcePage,verifyAccess} from '../../app-home/src/additional.js';
 import {checkStop,customerCohort,customerIndex,emailKey,IDENTITIES,incomplete,MAX_BYTES,phoneKey,tagKey} from '../../app-home/src/customer-bulk.js';
-import {customerAddress,customerSourceTags,normalizeCustomer} from '../../app-home/src/history-normalize.js';
+import {customerSourceTags,normalizeCustomer} from '../../app-home/src/history-normalize.js';
+import {customerDistrictAudit,emptyDistrictChecks,reviewDistrictChecks} from '../../app-home/src/customer-districts.js';
 import {translate} from '../../app-home/src/i18n.js';
 import {auditFieldsMatch,customerFieldChecks} from '../../app-home/src/mapped-updates.js';
 import {fingerprint,utf8} from '../../app-home/src/values.js';
 
 const AUDIT_IDENTITIES='query WooBulkCustomerIdentities($q:String){customers(first:250,sortKey:ID,query:$q){nodes{id updatedAt tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} defaultAddress{phone countryCodeV2}} pageInfo{hasNextPage}}}';
-const PROFILES='query WooCustomerAuditProfiles($ids:[ID!]!){nodes(ids:$ids){... on Customer{id updatedAt firstName lastName tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} addressesV2(first:5){nodes{firstName lastName company address1 address2 city provinceCode province countryCodeV2 zip phone} pageInfo{hasNextPage}}}}}';
-const EMPTY_FIELDS=customerFieldChecks();
+const PROFILES='query WooCustomerAuditProfiles($ids:[ID!]!){nodes(ids:$ids){... on Customer{id updatedAt firstName lastName tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} addressesV2(first:5){nodes{id firstName lastName company address1 address2 city provinceCode province countryCodeV2 zip phone} pageInfo{hasNextPage}} wooDistricts:metafield(namespace:"$app",key:"woo_address_districts"){jsonValue}}}}';
+const EMPTY_FIELDS={...customerFieldChecks(),...emptyDistrictChecks};
 const HEADER=['source_customer_hash','match','source_link_match',...Object.keys(EMPTY_FIELDS)].join(',')+'\r\n';
 
 export async function readCustomerAuditPage(conn,{page=1,demo=false,query=adminQuery,fetcher=fetch,progress=()=>{},stop=()=>false}={}){
@@ -47,7 +48,8 @@ async function readProfiles(rows,revisions,query,stop,progress){
       if(tags.length)row.proof='matched';
       else if(row.email&&emailKey(c.defaultEmailAddress?.emailAddress)===row.email)row.proof='missing';
       if(row.proof){
-        row.checks=customerFieldChecks(row.payload,c,...row.roles);
+        row.checks=customerFieldChecks(row.payload,c,...row.payload.roles);
+        Object.assign(row.checks,await customerDistrictAudit(row.payload,c,row.checks,row.proof==='matched'));
         if(c.addressesV2?.pageInfo?.hasNextPage!==false)row.checks.addresses_match='review';
       }
     }
@@ -71,7 +73,7 @@ export async function prepareCustomerAuditCsv(conn,{query=adminQuery,fetcher=fet
       for(const id of ids)frequency.set(id,(frequency.get(id)||0)+1);
       let payload;
       try{payload=normalizeCustomer(row,tag)}catch{/* Invalid contact data remains on hold. */}
-      candidates.push({ids,email,stableTag,hash,payload,roles:payload&&[customerAddress(row.billing),customerAddress(row.shipping)]});
+      candidates.push({ids,email,stableTag,hash,payload});
     }
     sourceProgress(candidates.length,total);
   }
@@ -104,7 +106,8 @@ export async function prepareCustomerAuditCsv(conn,{query=adminQuery,fetcher=fet
     checkStop(stop);
     const match=row.target===undefined&&row.payload?'missing':row.proof==='matched'&&auditFieldsMatch(row.checks)?'matched':'review';
     counts[match]++;
-    const line=[row.hash,match,row.proof,...Object.values(row.checks||EMPTY_FIELDS)].map(value=>'"'+(value||'')+'"').join(',')+'\r\n';
+    const checks=row.checks||(match==='review'&&row.payload?{...EMPTY_FIELDS,...reviewDistrictChecks(...row.payload.roles)}:EMPTY_FIELDS);
+    const line=[row.hash,match,row.proof,...Object.values(checks)].map(value=>'"'+(value||'')+'"').join(',')+'\r\n';
     const size=utf8(line).length;
     if(headerBytes+size>maxBytes)throw incomplete();
     if(bytes+size>maxBytes)flush();

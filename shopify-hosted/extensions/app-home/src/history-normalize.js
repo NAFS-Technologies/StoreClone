@@ -24,7 +24,11 @@ function address(a){
   if(!/^[A-Z]{2}$/.test(a.country))throw Error(translate('z56'));
   return omitEmpty({firstName:text(a.first_name),lastName:text(a.last_name),company:text(a.company),address1:text(a.address_1),address2:text(a.address_2),city:text(a.city),countryCode:a.country,provinceCode:text(a.state,30),zip:text(a.postcode,30),phone:normalizedPhone(a.phone,a.country)});
 }
-export {address as customerAddress};
+function customerAddress(source){
+ const input=address(source);
+ if(!input&&source?.country==='BD'&&text(source.state))throw Error(translate('z73'));
+ return input;
+}
 export function orderAddressName(input){
   if(!input?.firstName||input.lastName)return input;
   // Shopify drops an order address without a last name. Preserve the full displayed name.
@@ -39,9 +43,9 @@ function orderAddress(source){
 export function normalizeCustomer(c,tag){
   const mail=email(c.email),phone=normalizedPhone(c.billing?.phone,c.billing?.country);
   if(!mail&&!phone)throw Error(translate('z57'));
-  const billing=address(c.billing),shipping=address(c.shipping);
+  const billing=customerAddress(c.billing),shipping=customerAddress(c.shipping);
   const addresses=[billing,shipping].filter(Boolean).filter((value,index,rows)=>rows.findIndex(row=>sameJson(row,value))===index);
-  return {input:omitEmpty({email:mail,firstName:text(c.first_name),lastName:text(c.last_name),phone,tags:[tag,'storeclone-woocommerce']}),addresses};
+  return {input:omitEmpty({email:mail,firstName:text(c.first_name),lastName:text(c.last_name),phone,tags:[tag,'storeclone-woocommerce']}),addresses,roles:[billing,shipping]};
 }
 export function shipmentHistory(o){
  const raw=rows(o.meta_data).find(m=>m.key==='_wc_shipment_tracking_items')?.value;

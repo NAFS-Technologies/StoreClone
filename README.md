@@ -21,6 +21,8 @@ Full migration has connection, selection, review and activity steps. Export batc
 
 Open **Customers → More actions → StoreClone customer audit** in Shopify Admin. Unlock an existing saved connection within the action or enter the read-only source keys. Audit all WooCommerce customers or select records from one source page. Audit CSVs contain source hashes and field match statuses. The **Missing customers** task prepares a separate Shopify import CSV for eligible customers and includes customer contact details.
 
+In a customer migration, **Keep Bangladesh district metadata** allows new profiles to retain valid WooCommerce billing and shipping district codes in an app-owned Shopify customer metafield. StoreClone compares the saved codes and their companion native addresses before releasing the write claim. These records stay in address review because Shopify checkout uses the native address. The customer audit reports native address matches and district metadata matches separately.
+
 Open **Products → More actions → StoreClone catalog audit** to compare current WooCommerce products and variants with their Shopify records. Choose a Shopify location to verify available quantities. Select **Include collections and their members** to check WooCommerce categories, brands and Shopify collection membership. The CSV includes field results, unmatched records and duplicate identifier evidence.
 
 For older WooCommerce imports, the catalog CSV can show provisional comparisons when handle, title and unique variant evidence agree. Verify the source link before using these records in a sync.

@@ -4,7 +4,9 @@ import {sourceSeo,metadata} from './fidelity.js';
 import {wooInventoryPolicy,wooPages,wooProductKey} from './woo.js';
 import {linkSourceIdentity} from './admin.js';
 import {customerSourceTags,customerSourceConflict,unsupportedCustomerAddress} from './history-normalize.js';
+import {addressKey,customerAddressIndex,customerDistrictsMatch} from './customer-districts.js';
 import {list,text,sameJson as same} from './values.js';
+export {addressKey};
 const money=x=>typeof x==='string'&&/^\d+(\.\d{1,4})?$/.test(x)&&Number.isFinite(Number(x))&&Number(x)<=999999999?Number(x).toFixed(2):null;
 const sameMoney=(a,b)=>a==null||b==null?a===b:Number(a)===Number(b);
 const scalarValue=(p,k,value)=>k==='seo'?Object.fromEntries(Object.keys(value).map(key=>[key,p.seo?.[key]??''])):p[k];
@@ -262,25 +264,23 @@ export async function mappedProductAction(payload,query){
   return actual;
  };
 }
-const CUSTOMER='query MergeCustomer($id:ID!){customer(id:$id){id updatedAt firstName lastName tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} defaultAddress{id} addressesV2(first:100){nodes{id firstName lastName company address1 address2 city provinceCode province countryCodeV2 zip phone} pageInfo{hasNextPage}}}}';
+const CUSTOMER='query MergeCustomer($id:ID!){customer(id:$id){id updatedAt firstName lastName tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} defaultAddress{id} addressesV2(first:100){nodes{id firstName lastName company address1 address2 city provinceCode province countryCodeV2 zip phone} pageInfo{hasNextPage}} wooDistricts:metafield(namespace:"$app",key:"woo_address_districts"){jsonValue}}}';
 export async function readCustomerProfile(id,query){return (await query(CUSTOMER,{id})).customer;}
-export const addressKey=a=>JSON.stringify(['firstName','lastName','company','address1','address2','city','provinceCode','countryCode','zip','phone'].map(k=>text(k==='countryCode'?a.countryCode||a.countryCodeV2:k==='provinceCode'?a.provinceCode||a.province:a[k]).replace(/\s+/g,' ').toLowerCase()));
-const addressKeys=c=>c.addressesV2?.pageInfo?.hasNextPage===false?new Set(c.addressesV2.nodes.map(addressKey)):null;
 function missingAddresses(p,c){
  if(!p?.length)return [];
- const known=addressKeys(c);
+ const known=customerAddressIndex(c);
  if(!known)throw Error(translate('z6w'));
  return p.filter(a=>{
   const k=addressKey(a);
   if(known.has(k))return false;
   if(unsupportedCustomerAddress(a))throw Error(translate('z73'));
-  known.add(k);
+  known.set(k,null);
   return true;
  });
 }
 export function customerFieldChecks({input={},addresses=[]}={},c={},billing,shipping){
  const status=(expected,actual)=>!expected?'':!actual?'missing':expected===actual?'matched':'review';
- const known=addresses.length&&addressKeys(c);
+ const known=addresses.length&&customerAddressIndex(c);
  const addressStatus=expected=>!expected.length?'':!known?'review':expected.every(a=>known.has(addressKey(a)))?'matched':
   known.size||expected.some(unsupportedCustomerAddress)?'review':'missing';
  return {
@@ -294,11 +294,11 @@ export const auditFieldsMatch=checks=>Object.values(checks).every(value=>!value|
 export async function customerProfileMatches(p,id,query,created=false){
  const c=await readCustomerProfile(id,query);
  const {firstName,lastName,email,phone,tags}=p.input,tag=tags?.[0];
- if(c?.id!==id||customerSourceConflict(c.tags,tag)||(created||!email)&&!customerSourceTags(c.tags).includes(tag))return false;
- const known=p.addresses?.length?addressKeys(c):null;
+ if(c?.id!==id||customerSourceConflict(c.tags,tag)||(created||!email||p.districts)&&!customerSourceTags(c.tags).includes(tag))return false;
+ const known=p.addresses?.length?customerAddressIndex(c):null;
  return (!firstName||firstName===text(c.firstName))&&(!lastName||lastName===text(c.lastName))&&
   (!email||email===text(c.defaultEmailAddress?.emailAddress).toLowerCase())&&(!phone||phone===text(c.defaultPhoneNumber?.phoneNumber))&&
-  (!p.addresses?.length||p.addresses.every(a=>known?.has(addressKey(a))));
+  (p.districts?customerDistrictsMatch(p,c,known,created):!p.addresses?.length||p.addresses.every(a=>known?.has(addressKey(a))));
 }
 export async function previewCustomerMerge(p,id,query){
  if(!id)return null;

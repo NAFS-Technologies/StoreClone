@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {prepareMissingCustomerCsv} from '../shopify-hosted/extensions/app-home/src/customer-bulk.js';
 import {prepareCustomerAuditCsv,readCustomerAuditPage} from '../shopify-hosted/extensions/customer-audit/src/customer-audit.js';
 import {prepareBangladeshPostcodeCoverage} from '../shopify-hosted/extensions/customer-audit/src/postcode-audit.js';
+import {normalizeCustomer} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
+import {addressKey} from '../shopify-hosted/extensions/app-home/src/mapped-updates.js';
 import {fingerprint} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
 
 const conn={url:'https://merchant.example',key:'fixture-key',secret:'fixture-secret'};
@@ -41,6 +43,7 @@ test('customer CSV holds shared identity groups and preserves matching Shopify p
     customer(14,'invalid contact'),
     {...customer(15,'multi-district@example.test'),first_name:'District',last_name:'Example',
       billing:{country:'BD',address_1:'District street',state:'BD-13'},shipping:{country:'BD',address_1:'Second street'}},
+    {...customer(16,'incomplete-district@example.test'),first_name:'District',last_name:'Example',billing:{country:'BD',state:'BD-13'}},
   ];
   const seen=[];
   const result=await prepareMissingCustomerCsv(conn,{
@@ -48,10 +51,10 @@ test('customer CSV holds shared identity groups and preserves matching Shopify p
     fetcher:async(url,options)=>{assert.match(url,/\/wp-json\/wc\/v3\/customers\?/);assert.equal(options.credentials,'omit');return customerResponse(url,rows)},
     progress:(read,total)=>seen.push([read,total]),maxBytes:520,
   });
-  assert.deepEqual(seen,[[15,15]]);
-  assert.deepEqual(result.counts,{source:15,destination:2,existing:2,conflicts:3,multipleAddresses:2,invalid:6,eligible:2});
+  assert.deepEqual(seen,[[16,16]]);
+  assert.deepEqual(result.counts,{source:16,destination:2,existing:2,conflicts:3,multipleAddresses:2,invalid:7,eligible:2});
   assert.deepEqual(result.eligibility,{
-    nativeEligible:7,normalizationHold:1,districtHold:2,
+    nativeEligible:7,normalizationHold:2,districtHold:2,
     csvOnly:{multipleAddresses:1,missingNames:2,urlNames:1,formulaText:1}
   });
   assert.equal(result.files.length,2);
@@ -60,7 +63,7 @@ test('customer CSV holds shared identity groups and preserves matching Shopify p
   assert.match(text,/First Name,Last Name,Email,Phone,Accepts Email Marketing,Accepts SMS Marketing/);
   assert.match(text,/"মিনা","দাস","ready@example.test","\+8801733333333","no","no"/);
   assert.match(text,new RegExp(await tag(7)));
-  assert.doesNotMatch(text,/"(?:existing@|duplicate-|other@|addresses@|invalid@|changed@|first-only@|nameless@|link@|district@|multi-district@)|fixture-secret/);
+  assert.doesNotMatch(text,/"(?:existing@|duplicate-|other@|addresses@|invalid@|changed@|first-only@|nameless@|link@|district@|multi-district@|incomplete-district@)|fixture-secret/);
 });
 
 test('customer CSV rejects incomplete inventory and a repeated source ID',async()=>{
@@ -244,15 +247,18 @@ test('cohort field audit reports private customer differences, missing matches a
  assert.deepEqual(reads,[[1,2,3,7,8,10,11].map(id=>`gid://shopify/Customer/${id}`)]);
  assert.deepEqual(result.counts,{source:11,destination:9,matched:1,missing:1,review:9});
  assert.ok(result.files.length>1&&result.files.every(file=>/^storeclone-customer-audit-\d+\.csv$/.test(file.name)&&file.bytes===Buffer.byteLength(file.csv)&&file.bytes<=680));
+ for(const {csv} of result.files){
+  assert.deepEqual(csv.split('\r\n')[0].split(',').slice(-2),['billing_district_metadata_match','shipping_district_metadata_match']);
+ }
  const statusRows=result.files.flatMap(file=>file.csv.trim().split('\r\n').slice(1)).map(line=>line.replaceAll('"','').split(','));
  const status=Object.fromEntries(await Promise.all(statusRows.map(async row=>{
   for(const {id} of rows)if(row[0]===await fingerprint([conn.url,'customers',id]))return [id,row.slice(1)];
   assert.fail('unexpected customer hash');
  })));
- assert.deepEqual(status[1],['matched','matched','matched','matched','matched','','matched','matched','matched']);
+ assert.deepEqual(status[1],['matched','matched','matched','matched','matched','','matched','matched','matched','','']);
  assert.deepEqual(status[2].slice(0,4),['review','matched','review','matched']);
  assert.deepEqual(status[3].slice(0,4),['review','missing','matched','matched']);
- assert.deepEqual(status[8].slice(-3),['review','review','review']);
+ assert.deepEqual(status[8].slice(-5),['review','review','review','','']);
  assert.equal(status[11][6],'review');
  for(const id of [5,6,7,9,10])assert.deepEqual(status[id].slice(0,3),['review','','']);
  assert.doesNotMatch(result.files.map(file=>file.csv).join(''),/example\.test|Private |gid:\/\/|fixture-secret/);
@@ -322,6 +328,77 @@ test('targeted audit validates the full source page and checks only the five sam
   }
   return response;
  }}),/Destination changed/);
+});
+
+test('targeted audit verifies Bangladesh district metadata separately from native address fields',async()=>{
+ const billing={address_1:'Private District Billing',city:'Dhaka',postcode:'1207',country:'BD',state:'BD-13'};
+ const shipping={...billing,address_1:'Private District Shipping',state:'BD-04'};
+ const row={...customer(601,'district-fixture@example.test'),first_name:'Private Fixture',last_name:'Customer',billing,shipping};
+ const marker=await tag(row.id);
+ const native=normalizeCustomer(row,marker).addresses.map(({countryCode,provinceCode,...fields},index)=>({
+  ...fields,id:'gid://shopify/MailingAddress/'+(801+index),countryCodeV2:countryCode
+ }));
+ const districtValue={version:1,addresses:[
+  ['billing','BD-13',await fingerprint(addressKey(native[0]))],
+  ['shipping','BD-04',await fingerprint(addressKey(native[1]))]
+ ]};
+ const exact={...destination(901,row.email,null,[marker]),firstName:row.first_name,lastName:row.last_name,
+  addressesV2:{nodes:native,pageInfo:{hasNextPage:false}},wooDistricts:{jsonValue:districtValue}
+ };
+ const cases=[
+  ['tag and both roles match',()=>{},['matched','matched']],
+  ['no private metadata',(_,profile)=>{profile.wooDistricts=null},['missing','missing']],
+  ['shipping role absent',(_,profile)=>{profile.wooDistricts.jsonValue.addresses.pop()},['matched','missing']],
+  ['changed native billing address',(_,profile)=>{profile.addressesV2.nodes[0].address1='Changed address'},['review','matched']],
+  ['duplicate native shipping address',(_,profile)=>{
+   profile.addressesV2.nodes.push({...profile.addressesV2.nodes[1],id:'gid://shopify/MailingAddress/803'});
+  },['matched','review']],
+  ['bad metadata digest',(_,profile)=>{profile.wooDistricts.jsonValue.addresses[0][2]='c'.repeat(64)},['review','matched']],
+  ['duplicate metadata role',(_,profile)=>{profile.wooDistricts.jsonValue.addresses.push(profile.wooDistricts.jsonValue.addresses[1])},['matched','review']],
+  ['email matches without a source tag',(_,profile)=>{profile.tags=[]},['review','review']],
+  ['existing source tag conflicts',(_,profile)=>{profile.tags=['scwoo-'+'f'.repeat(48)]},['review','review'],false,'conflict'],
+  ['missing destination',()=>{},['',''],false,'missing'],
+  ['source roles conflict on the same native address',subject=>{subject.shipping={...subject.billing,state:'BD-04'}},['review','review']],
+  ['native districts already exact',(_,profile)=>{
+   profile.wooDistricts=null;
+   profile.addressesV2.nodes[0].provinceCode='BD-13';
+   profile.addressesV2.nodes[1].provinceCode='BD-04';
+  },['',''],true]
+ ];
+ for(const [label,arrange,metadata,nativeMatches=false,identity='candidate'] of cases){
+  const subject=structuredClone(row),profile=structuredClone(exact);
+  arrange(subject,profile);
+  let profileReads=0;
+  const query=(document,variables)=>{
+   if(document.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'read_customers'}]}};
+   if(document.startsWith('query HistoryCustomer'))return {customers:{nodes:identity==='missing'?[]:[profile],pageInfo:{hasNextPage:false}}};
+   assert.match(document,/^query MergeCustomer/);
+   assert.match(document,/wooDistricts:metafield\(namespace:"\$app",key:"woo_address_districts"\)\{jsonValue\}/);
+   assert.equal(variables.id,profile.id);
+   profileReads++;
+   return {customer:profile};
+  };
+  const {records:[record]}=await readCustomerAuditPage(conn,{query,fetcher:async url=>customerResponse(url,[subject])});
+  assert.equal(profileReads,identity==='candidate'?1:0,label);
+  assert.equal(record.match,identity==='missing'?'missing':nativeMatches?'matched':'review',label);
+  const nativeStatus=identity!=='candidate'?'':nativeMatches?'matched':'review';
+  for(const role of ['billing','shipping'])assert.equal(record[`${role}_address_match`],nativeStatus,label);
+  assert.deepEqual([record.billing_district_metadata_match,record.shipping_district_metadata_match],metadata,label);
+  assert.doesNotMatch(JSON.stringify(record),/example\.test|Private District|Private Fixture|gid:\/\/|BD-13|BD-04/);
+ }
+ const conflicted={...exact,tags:['scwoo-'+'f'.repeat(48)]};
+ const rows=[row,{...row,id:602,email:'missing-district-fixture@example.test'}];
+ const query=shopQuery([conflicted]);
+ const bulk=await prepareCustomerAuditCsv(conn,{
+  query:(document,variables)=>{
+   assert.doesNotMatch(document,/^query WooCustomerAuditProfiles/);
+   return query(document,variables);
+  },
+  fetcher:async url=>customerResponse(url,rows)
+ });
+ assert.deepEqual(bulk.counts,{source:2,destination:1,matched:0,missing:1,review:1});
+ const values=bulk.files[0].csv.trimEnd().split('\r\n').slice(1).map(line=>line.replaceAll('"','').split(','));
+ assert.deepEqual(values.map(fields=>fields.slice(-2)),[['review','review'],['','']]);
 });
 
 const expectedPostcodeFields='id,billing.country,billing.state,billing.postcode,shipping.country,shipping.state,shipping.postcode';

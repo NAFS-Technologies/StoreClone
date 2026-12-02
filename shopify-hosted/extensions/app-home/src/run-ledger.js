@@ -70,7 +70,7 @@ const keyPattern=/(?:ck_|cs_)[a-f0-9]{40}/i;
 function resumeSettings(c){
  const fx=Number(c.fx??1),stock=c.stock||'',blogHandle=c.blogHandle||'';
  if(!Number.isFinite(fx)||fx<=0||fx>1e6||stock&&!/^gid:\/\/shopify\/Location\/\d+$/.test(stock)||blogHandle&&!/^[a-z0-9][a-z0-9-]{0,254}$/.test(blogHandle))throw Error(translate('z4q'));
- return {selected:[...new Set((c.selected||[]).filter(k=>allowedEntities.has(k)))],fx,stock,blogHandle,window:cutoverWindow(c.window?.modified_after,c.window?.modified_before),...(c.cutover===true?{cutover:true}:{}),...Object.fromEntries(['demo','bulk','addVariants','fillImages','mergeCollections'].map(k=>[k,c[k]===true])),fields:Object.fromEntries(Object.keys(defaultFields).map(k=>[k,c.fields?.[k]!==false])),updateFields:selectedProductFields(c)};
+ return {selected:[...new Set((c.selected||[]).filter(k=>allowedEntities.has(k)))],fx,stock,blogHandle,window:cutoverWindow(c.window?.modified_after,c.window?.modified_before),...(c.cutover===true?{cutover:true}:{}),...(c.preserveCustomerDistricts===true?{preserveCustomerDistricts:true}:{}),...Object.fromEntries(['demo','bulk','addVariants','fillImages','mergeCollections'].map(k=>[k,c[k]===true])),fields:Object.fromEntries(Object.keys(defaultFields).map(k=>[k,c.fields?.[k]!==false])),updateFields:selectedProductFields(c)};
 }
 export async function customerSourceTag(origin,id){return 'scwoo-'+(await fingerprint([origin,'customers',id])).slice(0,48)}
 async function catalogPageDigests(rows,includeFields){
@@ -92,7 +92,7 @@ export function compactReport(r){
  const out={origin:r.origin,destination:r.destination,startedAt:r.startedAt,finishedAt:r.finishedAt,demo:r.demo===true,state:r.state,modules:r.modules.map(m=>{
   const row={entity:m.entity,total:m.total??null,state:m.state};
   for(const k of [...counters,'mapped','auditMissing','nextPage','omittedExceptions'])row[k]=n(m[k]);
-  row.exceptions=(m.exceptions||[]).slice(0,25).map(x=>({...(x.handle?{handle:clip(x.handle,255)}:{}),...(x.page?{page:n(x.page)}:{}),...(x.position?{position:n(x.position)}:{}),reason:[translate('z0'),translate('z1e'),translate('z43'),translate('y34'),translate('y3a'),translate('z73')].includes(x.reason)?x.reason:'Review source and destination.'}));
+  row.exceptions=(m.exceptions||[]).slice(0,25).map(x=>({...(x.handle?{handle:clip(x.handle,255)}:{}),...(x.page?{page:n(x.page)}:{}),...(x.position?{position:n(x.position)}:{}),reason:[translate('z0'),translate('z1e'),translate('z43'),translate('y34'),translate('y3a'),translate('z73'),translate('bd2')].includes(x.reason)?x.reason:'Review source and destination.'}));
   row.omittedExceptions+=Math.max(0,(m.exceptions||[]).length-row.exceptions.length);
   if(m.pageBase)row.pageBase=Object.fromEntries(pageCounters.map(k=>[k,n(m.pageBase[k])]));
   for(const k of ['pageFingerprint','previousPageFingerprint','pageDependencyFingerprint'])if(m[k]!==undefined){if(!hash(m[k]))throw Error(translate('z4r'));row[k]=m[k]}

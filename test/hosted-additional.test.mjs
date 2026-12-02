@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 import {scanAdditional,executeAdditional,executeAdditionalSeries,additionalCsv,clearHistoryLock,customerAudit} from '../shopify-hosted/extensions/app-home/src/additional.js';
 import {normalizeCustomer,normalizeOrder,reviewExport,refundExport,exportCsv} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
+import {addressKey} from '../shopify-hosted/extensions/app-home/src/mapped-updates.js';
 import {shopifyCustomerFixture} from './helpers/shopify-customer-fixture.mjs';
 import {customerSourceTag,fingerprint} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
 
@@ -115,7 +116,7 @@ test('targeted customer audit checks each field and exports only hashed IDs and 
   assert.deepEqual(output,{
    source_customer_hash:hash,match,source_link_match:link,
    first_name_match:fields[0],last_name_match:fields[1],email_match:fields[2],phone_match:fields[3],addresses_match:fields[4],
-   billing_address_match:fields[5],shipping_address_match:fields[6]
+   billing_address_match:fields[5],shipping_address_match:fields[6],billing_district_metadata_match:'',shipping_district_metadata_match:''
   });
   assert.match(hash,new RegExp('^'+tag.slice(6)+'[a-f0-9]{16}$'));
   const csv=exportCsv([output]);
@@ -268,6 +269,133 @@ test('a Bangladesh district that Shopify drops holds customer creation and merge
  };
  const merge=await scanAdditional(conn,{entity:'customer_merge',authorized:true,crossCheck:true},query,fetcher);
  assert.match(merge.records[0].issue,/customer field differences/i);
+});
+const districtCustomer={
+ ...customer,billing:{...customer.billing,state:'BD-13',postcode:'1207'},
+ shipping:{...customer.billing,address_1:'Private shipping fixture',state:'bd-01',postcode:'1200'}
+};
+const districtScope={entity:'customers',authorized:true,crossCheck:true,options:{preserveCustomerDistricts:true}};
+function districtDestination(mutateProfile=()=>{}){
+ const m=mock(),writes=[];
+ const query=async(q,v)=>{
+  if(q.startsWith('mutation ')&&!q.startsWith('mutation WriteAppField'))writes.push(q.match(/^mutation (\w+)/)?.[1]);
+  if(!q.startsWith('query MergeCustomer'))return m.query(q,v);
+  assert.match(q,/wooDistricts:metafield\(namespace:"\$app",key:"woo_address_districts"\)\{jsonValue\}/);
+  const input=m.variables.input;
+  const profile=shopifyCustomerFixture(v.id,input);
+  const nodes=profile.addressesV2.nodes;
+  nodes.forEach((row,index)=>{row.id=`gid://shopify/MailingAddress/${170+index}?model_name=CustomerAddress`});
+  profile.defaultAddress={id:nodes[0].id};
+  profile.wooDistricts={jsonValue:JSON.parse(input.metafields[0].value)};
+  mutateProfile(profile);
+  return {customer:profile};
+ };
+ return {m,query,writes};
+}
+test('opt-in Bangladesh districts use one create request, record review and never write on replay',async()=>{
+ const {m,query,writes}=districtDestination();
+ const fetcher=source([districtCustomer]);
+ const scan=()=>scanAdditional(conn,districtScope,query,fetcher);
+ const preview=await scan(),row=preview.records[0];
+ assert.equal(row.issue,undefined);
+ assert.deepEqual(writes,[]);
+ const expectedTag=await customerSourceTag(conn.url,districtCustomer.id);
+ const native=normalizeCustomer(districtCustomer,expectedTag).addresses.map(({provinceCode,...rest})=>rest);
+ const value={version:1,addresses:[
+  ['billing','BD-13',await fingerprint(addressKey(native[0]))],
+  ['shipping','BD-01',await fingerprint(addressKey(native[1]))]
+ ]};
+ assert.deepEqual(row.payload.addresses,native);
+ const execute=(plan,options={})=>executeAdditional(plan,{query,fetcher,sourceConnection:conn,confirmed:true,...options});
+ await assert.rejects(execute(preview,{fetcher:source([{...districtCustomer,billing:{...districtCustomer.billing,state:'BD-12'}}])}),/source.*changed/i);
+ assert.deepEqual(writes,[]);
+ assert.equal(m.stored,null);
+ const [created]=await execute(preview,{resumeKey:'f'.repeat(64)});
+ assert.deepEqual(writes,['HistoryCustomerCreate']);
+ assert.deepEqual(m.variables.input.addresses,native);
+ assert.deepEqual(m.variables.input.metafields,[{namespace:'$app',key:'woo_address_districts',type:'json',value:JSON.stringify(value)}]);
+ assert.doesNotMatch(m.variables.input.metafields[0].value,/123 Demo|Private shipping fixture|"1207"|test@example/);
+ assert.equal(created.status,'review');
+ assert.equal(created.id,'gid://shopify/Customer/1');
+ assert.match(created.reason,/district/i);
+ assert.match(created.reason,/native/i);
+ assert.match(created.reason,/metadata|metafield/i);
+ assert.equal(m.stored.pending,null);
+ assert.equal(m.stored.cursor.outcomes,'r');
+ assert.ok(m.stored.recent.includes(row.token));
+ const [replayed]=await execute(preview);
+ assert.deepEqual(replayed,{position:1,status:'review',reason:created.reason});
+ const fresh=await scan();
+ assert.equal(fresh.records[0].issue,created.reason);
+ assert.deepEqual((await execute(fresh))[0],{position:1,status:'review',reason:created.reason});
+ assert.ok(m.stored.recent.includes(row.token));
+ assert.deepEqual(writes,['HistoryCustomerCreate']);
+});
+test('opt-in Bangladesh districts hold invalid codes and conflicts on the same native address',async()=>{
+ for(const fixture of [
+  {...districtCustomer,billing:{...districtCustomer.billing,state:'BD-65'}},
+  {...districtCustomer,shipping:{...districtCustomer.billing,state:'BD-01'}}
+ ]){
+  const {m,query,writes}=districtDestination();
+  const fetcher=source([fixture]);
+  const preview=await scanAdditional(conn,districtScope,query,fetcher);
+  assert.match(preview.records[0].issue,/customer field differences/i);
+  const [result]=await executeAdditional(preview,{query,fetcher,sourceConnection:conn,confirmed:true});
+  assert.equal(result.status,'review');
+  assert.deepEqual(writes,[]);
+  assert.equal(m.stored,null);
+ }
+});
+test('opt-in Bangladesh districts hold a raw district whose address has no usable street',async()=>{
+ for(const shipping of [{},districtCustomer.shipping]){
+  const {m,query,writes}=districtDestination();
+  const fixture={...districtCustomer,billing:{...districtCustomer.billing,address_1:' '},shipping};
+  const fetcher=source([fixture]);
+  const preview=await scanAdditional(conn,districtScope,query,fetcher);
+  assert.match(preview.records[0].issue,/district|customer field differences/i);
+  const [result]=await executeAdditional(preview,{query,fetcher,sourceConnection:conn,confirmed:true});
+  assert.equal(result.status,'review');
+  assert.deepEqual(writes,[]);
+  assert.equal(m.stored,null);
+ }
+});
+test('opt-in Bangladesh districts hold an existing profile that has native addresses and no district metadata',async()=>{
+ const {m,query:otherQuery,writes}=districtDestination();
+ const id='gid://shopify/Customer/46',tag=await customerSourceTag(conn.url,districtCustomer.id);
+ const normalized=normalizeCustomer(districtCustomer,tag);
+ const addresses=normalized.addresses.map(({provinceCode,...native})=>native);
+ const profile=shopifyCustomerFixture(id,{...normalized.input,addresses});
+ profile.addressesV2.nodes.forEach((row,index)=>{row.id='gid://shopify/MailingAddress/'+(200+index)});
+ profile.wooDistricts=null;
+ const query=(document,variables)=>{
+  if(document.startsWith('query HistoryCustomer'))return {customers:{nodes:[profile],pageInfo:{hasNextPage:false}}};
+  if(document.startsWith('query MergeCustomer'))return {customer:profile};
+  return otherQuery(document,variables);
+ };
+ const fetcher=source([districtCustomer]);
+ const preview=await scanAdditional(conn,districtScope,query,fetcher);
+ assert.match(preview.records[0].issue,/customer field differences/i);
+ const [result]=await executeAdditional(preview,{query,fetcher,sourceConnection:conn,confirmed:true});
+ assert.equal(result.status,'review');
+ assert.deepEqual(writes,[]);
+ assert.equal(m.stored,null);
+});
+test('opt-in Bangladesh districts retain the pending claim when metadata or native binding cannot be verified',async()=>{
+ for(const mutate of [
+  profile=>{profile.wooDistricts=null},
+  profile=>{profile.wooDistricts.jsonValue.addresses[1][2]='f'.repeat(64)},
+  profile=>{profile.defaultAddress.id=profile.addressesV2.nodes[1].id}
+ ]){
+  const {m,query,writes}=districtDestination(mutate);
+  const fetcher=source([districtCustomer]);
+  const preview=await scanAdditional(conn,districtScope,query,fetcher);
+  const execute=()=>executeAdditional(preview,{query,fetcher,sourceConnection:conn,confirmed:true});
+  assert.deepEqual(await execute(),[{position:1,status:'review'}]);
+  assert.equal(m.stored.pending.token,preview.records[0].token);
+  assert.deepEqual(m.stored.recent,[]);
+  await assert.rejects(execute(),/reconciliation/);
+  assert.deepEqual(writes,['HistoryCustomerCreate']);
+ }
 });
 test('customer merges hold a phone assigned elsewhere at preview and again at confirmation',async()=>{
  const m=mock(),id='gid://shopify/Customer/44',phone='+12025550161';

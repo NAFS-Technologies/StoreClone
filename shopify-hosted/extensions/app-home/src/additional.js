@@ -16,7 +16,8 @@ import {sourceConfiguration} from './configuration.js';
 import {previewMappedProduct,mappedProductAction,productLinkAction,previewCustomerMerge,customerMergeAction,customerProfileMatches,readCustomerProfile,customerFieldChecks,auditFieldsMatch,addressKey,normalizedProductTitle,verifyUniqueVariantSkus} from './mapped-updates.js';
 import {adminQuery,readDestination,readOrderCatalog,readMappedCollectionMembers,collectionMembershipAction} from './admin.js';
 import {descriptionHtml,normalizedCatalogTitle,publicHttps} from './catalog.js';
-import {normalizeCustomer,normalizeOrder,normalizeCoupon,normalizedPhone,cents,reviewExport,refundExport,exportCsv,customerAddress,customerSourceTags,orderAddressName,unsupportedCustomerAddress} from './history-normalize.js';
+import {normalizeCustomer,normalizeOrder,normalizeCoupon,normalizedPhone,cents,reviewExport,refundExport,exportCsv,customerSourceTags,orderAddressName,unsupportedCustomerAddress} from './history-normalize.js';
+import {customerDistrictProjection,districtInput,customerDistrictAudit,emptyDistrictChecks,reviewDistrictChecks} from './customer-districts.js';
 
 export const modules={customers:translate('r2'),orders:translate('r3'),reviews:translate('r4'),refund_archive:translate('r5'),coupons:translate('r6'),pages:translate('r7'),posts:translate('r8'),redirects:translate('r9'),product_links:translate('z62a'),product_updates:translate('ra'),collection_merge:translate('z33'),customer_merge:translate('rb'),orders_audit:translate('rc'),category_menu:translate('rd'),media:translate('re'),configuration:translate('rf')};
 const access={customers:['write_customers'],customers_audit:['read_customers'],orders:['write_customers','write_orders','read_all_orders'],coupons:['write_discounts'],pages:['write_content'],posts:['write_content'],redirects:['write_online_store_navigation','read_products'],reviews:['read_products'],refund_archive:[],product_links:['write_products'],product_updates:['write_products'],collection_merge:['write_products'],customer_merge:['write_customers'],orders_audit:['read_orders','read_all_orders'],category_menu:['write_online_store_navigation','read_products'],media:['read_files','write_files'],configuration:[]};
@@ -248,7 +249,10 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
   const token=options.modifiedAfter||['product_updates','customer_merge'].includes(entity)?await fingerprint([baseToken,r.date_modified_gmt||'',options]):baseToken,tag='scwoo-'+baseToken.slice(0,48);
   const record={token,position:records.length+1,revision:await fingerprint([r.id,r.date_modified_gmt||'',r.date_created_gmt||'',r.modified_gmt||''])};
   try{
-   if(entity==='customers')record.payload=normalizeCustomer(r,tag);
+   if(entity==='customers'){
+    const customer=normalizeCustomer(r,tag);
+    record.payload=options.preserveCustomerDistricts===true?await customerDistrictProjection(customer):customer;
+   }
    else if(entity==='orders'){record.payload=await normalizeHistorical(r,tag,shop.currencyCode,read,options.terminalOrders===true);record.sourceId=r.id;}
    else if(entity==='coupons'){record.payload=normalizeCoupon(r,shop.currencyCode,sourceCurrency,{productIds:list(r.product_ids).map(id=>mappedProduct(mapping,conn.url,id).id),collectionIds:list(r.product_categories).map(id=>{const c=catalog?.collectionMappings?.get(JSON.stringify([conn.url,'woo:category:'+id]));if(!c?.id)throw Error(translate('zo'));return c.id})});record.payload.input.tags=[...(record.payload.input.tags||[]),tag];record.payload.sourceTag=tag;record.payload.currency=shop.currencyCode;}
    else if(entity==='reviews'){
@@ -463,22 +467,24 @@ async function findCustomer(query,mail,tag,phone,knownGuest){
 }
 async function exactCustomer(...args){return (await findCustomer(...args))?.id??null;}
 export async function customerAudit(row,hash,tag,query){
- let match='review',source_link_match='',fields;
+ let match='review',source_link_match='',fields,districts=emptyDistrictChecks;
  try{
   const p=normalizeCustomer(row,tag),{email,phone}=p.input;
+  districts=reviewDistrictChecks(...p.roles);
   const id=await exactCustomer(query,email,tag,phone);
-  if(!id)match='missing';
+  if(!id){match='missing';districts=emptyDistrictChecks;}
   else {
    const c=await readCustomerProfile(id,query),proof=c?.id===id&&customerProof(c,email,tag);
    if(proof){
     source_link_match=proof;
     // Shopify customer addresses are untyped. Check each source role's address book membership.
-    fields=customerFieldChecks(p,c,customerAddress(row.billing),customerAddress(row.shipping));
+    fields=customerFieldChecks(p,c,...p.roles);
+    districts=await customerDistrictAudit(p,c,fields,proof==='matched');
     if(proof==='matched'&&auditFieldsMatch(fields))match='matched';
    }
   }
  }catch{}
- return {source_customer_hash:hash,match,source_link_match,...(fields||customerFieldChecks())};
+ return {source_customer_hash:hash,match,source_link_match,...(fields||customerFieldChecks()),...districts};
 }
 async function historicalCustomerMatch(p,origin,query,knownGuest){
  const tag=p.sourceCustomerId?await customerSourceTag(origin,p.sourceCustomerId):undefined;
@@ -657,16 +663,21 @@ async function action(plan,row,query){
   return stagedUrl=>createReadyMedia(p,query,stagedUrl);
  }
  if(entity==='customers'){
+  const districtReview=p.districts&&translate('bd2');
   const id=await exactCustomer(query,p.input.email,p.input.tags?.[0],p.input.phone);
   if(id){
-   if(await customerProfileMatches(p,id,query).catch(()=>false))return null;
+   if(await customerProfileMatches(p,id,query).catch(()=>false)){
+    if(districtReview)throw review(districtReview);
+    return null;
+   }
    throw review(translate('z73'));
   }
   if(p.addresses.some(unsupportedCustomerAddress))throw review(translate('z73'));
   return async()=>{
-   const created=checked(await query('mutation HistoryCustomerCreate($input:CustomerInput!){customerCreate(input:$input){customer{id} userErrors{field}}}',{input:{...p.input,addresses:p.addresses}}),'customerCreate','customer');
+   const input={...p.input,addresses:p.addresses,...(p.districts?{metafields:[districtInput(p.districts)]}:{})};
+   const created=checked(await query('mutation HistoryCustomerCreate($input:CustomerInput!){customerCreate(input:$input){customer{id} userErrors{field}}}',{input}),'customerCreate','customer');
    if(!await customerProfileMatches(p,created.id,query,true))throw Error(translate('z73'));
-   return created;
+   return districtReview?{...created,reviewReason:districtReview}:created;
   };
  }
  if(entity==='orders'){
@@ -814,7 +825,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
      reason=e.reviewReason;
     }
     const next=advance(status);
-    const recent=status==='review'?lock.recent:[...lock.recent.filter(t=>t!==row.token),row.token].slice(-500);
+    const recent=status==='review'&&!created?.id?lock.recent:[...lock.recent.filter(t=>t!==row.token),row.token].slice(-500);
     lock=await writeLock(query,lock,null,recent,next,created&&paceOrders?Date.now():lock.orderAt);if(cursor)cursor=next;
    }catch(e){
     if(!attempted&&status==='review')throw e;
@@ -824,7 +835,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
    results.push({position:row.position,status,...(created?.id?{id:created.id}:{}),...(reason?{reason}:{})});progress([...results]);continue;
   }
   if(cursor){const next=advance(status);lock=await writeLock(query,lock,null,lock.recent,next);cursor=next}
-  results.push({position:row.position,status,...([CUSTOMER_REVIEW,translate('z73')].includes(row.issue)?{reason:row.issue}:{})});progress([...results]);
+  results.push({position:row.position,status,...([CUSTOMER_REVIEW,translate('z73'),translate('bd2')].includes(row.issue)?{reason:row.issue}:{})});progress([...results]);
  }
  return results;
 }
