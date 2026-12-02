@@ -49,6 +49,8 @@ Select **Previously imported StoreClone orders** to check tagged orders without 
 
 Select **Order contact recovery preview** for a read-only check of missing buyer phone and shipping on previously imported orders. StoreClone checks the source link, buyer, totals, and payment ledger before counting candidates. Shipping also requires a matching completed date on a closed, fulfilled order. The CSV records status and order identifiers and omits phone and address values. Shopify's order update API has no billing address field.
 
+Open **Orders → More actions → StoreClone order contact recovery** to confirm individual missing phone and shipping fields from a fresh preview. StoreClone rereads the selected source and checks Shopify before each change. It verifies the order, payment ledger, line items, and linked customer after each write and stops on an uncertain result. Keep selected orders free of concurrent edits during the save. Shopify can emit order update events that trigger automations.
+
 Open **Discounts → More actions → StoreClone discount audit** to compare WooCommerce coupons, including usage, scope and expiry. The CSV contains store-bound coupon hashes and field verdicts.
 
 ## Supported data

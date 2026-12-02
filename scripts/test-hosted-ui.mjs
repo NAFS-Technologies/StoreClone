@@ -17,6 +17,8 @@ const targetedLinkSource=readFileSync('shopify-hosted/extensions/targeted-produc
 const targetedLinkOperationNames=JSON.parse(readFileSync('shopify-hosted/extensions/targeted-product-links/dist/targeted-product-links.js.map','utf8')).x_storeclone_operations;
 const orderSource=readFileSync('shopify-hosted/extensions/order-audit/dist/order-audit.js');
 const orderOperationNames=JSON.parse(readFileSync('shopify-hosted/extensions/order-audit/dist/order-audit.js.map','utf8')).x_storeclone_operations;
+const recoverySource=readFileSync('shopify-hosted/extensions/order-contact-recovery/dist/order-contact-recovery.js');
+const recoveryOperationNames=JSON.parse(readFileSync('shopify-hosted/extensions/order-contact-recovery/dist/order-contact-recovery.js.map','utf8')).x_storeclone_operations;
 const discountSource=readFileSync('shopify-hosted/extensions/discount-audit/dist/discount-audit.js');
 const discountOperationNames=JSON.parse(readFileSync('shopify-hosted/extensions/discount-audit/dist/discount-audit.js.map','utf8')).x_storeclone_operations;
 assert.ok(Object.keys(operationNames).length>70);
@@ -32,7 +34,8 @@ const discountCases=[{id:301,code:'synthetic-exact-coupon',amount:'7.00'},{id:30
 const mediaFilename=(id,extension)=>'storeclone-'+createHash('sha256').update(JSON.stringify(['https://source.example.com','media',id])).digest('hex').slice(0,32)+'.'+extension;
 const inlineFilename=mediaFilename(21,'webp'),videoFilename=mediaFilename(22,'mp4');
 const bundles={'/bundle.js':source,'/customer-audit.js':customerSource,'/customer-district-backfill.js':districtSource,
- '/catalog-audit.js':catalogSource,'/targeted-product-links.js':targetedLinkSource,'/order-audit.js':orderSource,'/discount-audit.js':discountSource};
+ '/catalog-audit.js':catalogSource,'/targeted-product-links.js':targetedLinkSource,'/order-audit.js':orderSource,
+ '/order-contact-recovery.js':recoverySource,'/discount-audit.js':discountSource};
 const server=createServer((req,res)=>{
  if(Object.hasOwn(bundles,req.url)){
   res.writeHead(200,{'Content-Type':'text/javascript'});
@@ -49,7 +52,7 @@ try{
  browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})});
  const page=await browser.newPage();
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
- await page.addInitScript(({messages,auditTag,customerAuditTag,secondCustomerAuditTag,districtValue,discountCases,operationNames,customerOperationNames,districtOperationNames,catalogOperationNames,targetedLinkOperationNames,orderOperationNames,discountOperationNames,inlineFilename,videoFilename})=>{
+ await page.addInitScript(({messages,auditTag,customerAuditTag,secondCustomerAuditTag,districtValue,discountCases,operationNames,customerOperationNames,districtOperationNames,catalogOperationNames,targetedLinkOperationNames,orderOperationNames,recoveryOperationNames,discountOperationNames,inlineFilename,videoFilename})=>{
    // This tests the compiled Preact flow with mocked Shopify host services, not
    // the visual appearance of the real extension-native Admin renderer.
    const writes=[];let saved=null,digest=null,rev=0,history=null,historyDigest=null,historyRev=0,fullRun=null,fullDigest=null,fullRev=0,customer=null;
@@ -58,9 +61,11 @@ try{
    const catalogAction=location.pathname==='/catalog-audit';
    const targetedLinkAction=location.pathname==='/targeted-product-links';
    const orderAction=location.pathname==='/order-audit';
+   const recoveryAction=location.pathname==='/order-contact-recovery';
+   const orderPage=orderAction||recoveryAction;
    const discountAction=location.pathname==='/discount-audit';
-   const nativeAudit=customerAction||catalogAction||orderAction||discountAction;
-   const storagePrefix=discountAction?'mock-discount-audit-storage:':orderAction?'mock-order-audit-storage:':catalogAction?'mock-catalog-audit-storage:':
+   const nativeAudit=customerAction||catalogAction||orderPage||discountAction;
+   const storagePrefix=recoveryAction?'mock-order-contact-recovery-storage:':discountAction?'mock-discount-audit-storage:':orderAction?'mock-order-audit-storage:':catalogAction?'mock-catalog-audit-storage:':
     districtAction?'mock-district-backfill-storage:':targetedLinkAction?'mock-targeted-product-links-storage:':customerAction?'mock-audit-storage:':'mock-storage:';
    window.__writes=writes;
    const catalogReads=[],catalogSourceReads=[],wooStamps=[];
@@ -81,7 +86,7 @@ try{
    window.__targetedLinks=targetedLinks;
    window.shopify={i18n:{translate(key){if(typeof messages[key]!=='string')throw Error('Missing translation: '+key);return messages[key]}},auth:{idToken:async()=>['header',btoa(JSON.stringify({sub:'fixture-shopify-staff'})),'signature'].join('.')},storage:{get:async k=>JSON.parse(localStorage.getItem(storagePrefix+k)),set:async(k,v)=>localStorage.setItem(storagePrefix+k,JSON.stringify(v)),delete:async k=>localStorage.removeItem(storagePrefix+k)},loading(){},toast:{show(){}},resourcePicker:async()=>undefined,close(){window.__closed=true}};
    window.shopify.extend=(target,init)=>{
-     const requested=discountAction?'admin.discount-index.action.render':orderAction?'admin.order-index.action.render':
+     const requested=discountAction?'admin.discount-index.action.render':orderPage?'admin.order-index.action.render':
       catalogAction||targetedLinkAction?'admin.product-index.action.render':customerAction||districtAction?'admin.customer-index.action.render':'admin.app.home.render';
      if(target!==requested)throw Error('Unexpected Shopify extension target '+target);
      return init();
@@ -162,7 +167,7 @@ try{
    }}));
    const isLinkFixture=()=>location.pathname==='/additional';
    const isCollectionFixture=()=>isLinkFixture()&&sessionStorage.getItem('mock-collection-preview')==='yes';
-   const isOrderAuditFixture=()=>orderAction||isLinkFixture()&&sessionStorage.getItem('mock-order-audit')==='yes';
+   const isOrderAuditFixture=()=>orderPage||isLinkFixture()&&sessionStorage.getItem('mock-order-audit')==='yes';
    const customerAuditProfile={id:'gid://shopify/Customer/101',updatedAt:'2026-12-01T00:00:00Z',firstName:'Test',lastName:'Changed',tags:[customerAuditTag],defaultEmailAddress:{emailAddress:'fixture@example.com'},
     addressesV2:closedPage([{id:'gid://shopify/MailingAddress/101',address1:'District Fixture Road',city:'Dhaka',countryCodeV2:'BD',zip:'1207'}]),wooDistricts:null};
    const districtProfiles=[
@@ -181,7 +186,7 @@ try{
    const indexedOrder={...auditIdentity,name:'#73',updatedAt:orderUpdated,processedAt:'2020-01-01T12:00:00Z',
     totalPriceSet:indexedTotal,currentTotalPriceSet:indexedTotal};
    const importedOrderReference={...indexedOrder,tags:['storeclone-woocommerce',auditTag],customAttributes:[{key:'WooCommerce order number',value:'73'}]};
-   const contactPreview=()=>orderAction&&sessionStorage.getItem('mock-order-contact-preview')==='yes';
+   const contactPreview=()=>recoveryAction||orderAction&&sessionStorage.getItem('mock-order-contact-preview')==='yes';
    const historicalScopes=['read_orders','read_all_orders','read_products','read_customers'].map(handle=>({handle}));
    const orderCatalogProduct={...legacy,metafield:orderAction?catalogProduct.metafield:legacy.metafield};
    const extraProduct={id:'gid://shopify/Product/88',handle:'new-member',metafield:{value:JSON.stringify(['https://source.example.com','woo:88'])}};
@@ -198,7 +203,7 @@ try{
      const url=String(input);
      if(url.startsWith('shopify:admin/')){
        const {query:document,variables}=JSON.parse(opts.body);let data;
-       const name=(discountAction?discountOperationNames:orderAction?orderOperationNames:catalogAction?catalogOperationNames:
+       const name=(recoveryAction?recoveryOperationNames:discountAction?discountOperationNames:orderAction?orderOperationNames:catalogAction?catalogOperationNames:
         targetedLinkAction?targetedLinkOperationNames:districtAction?districtOperationNames:customerAction?customerOperationNames:operationNames)[document];
        const query=!name?document:document.startsWith('{')?'query '+name+document:
         document.replace(/^(query|mutation)(?: \w+)?/,'$1 '+name);
@@ -288,15 +293,18 @@ try{
          if(variables.first!==110||variables.filter!==null)throw Error('Unexpected Shopify historical order page');
          data={shop:auditShop,orders:{nodes:[indexedOrder],pageInfo:{hasNextPage:false}}};
        }
-       else if(orderAction&&query.startsWith('query ImportedOrderReferencesCount')){
+       else if(recoveryAction&&query.startsWith('query StoreCloneContactRecoveryPermissions')){
+         data={shop,currentAppInstallation:{accessScopes:[...historicalScopes,{handle:'write_orders'}]}};
+       }
+       else if(orderPage&&query.startsWith('query ImportedOrderReferencesCount')){
          if(variables.filter!=='tag:storeclone-woocommerce')throw Error('Targeted audit did not limit Shopify reads to imported orders');
          data={shop:auditShop,ordersCount:exactOne,currentAppInstallation:{id:'gid://shopify/AppInstallation/1',accessScopes:historicalScopes}};
        }
-       else if(orderAction&&query.startsWith('query ImportedOrderReferencesPage')){
+       else if(orderPage&&query.startsWith('query ImportedOrderReferencesPage')){
          if(variables.filter!=='tag:storeclone-woocommerce'||variables.after!==null)throw Error('Unexpected Shopify imported-order references page');
          data={shop:auditShop,orders:closedPage([importedOrderReference])};
        }
-       else if(orderAction&&query.startsWith('query StoreCloneOrderContactOrders')){
+       else if(orderPage&&query.startsWith('query StoreCloneOrderContactOrders')){
          if(!contactPreview()||JSON.stringify(variables.ids)!==JSON.stringify([importedOrderReference.id]))throw Error('Unexpected orders requested for contact review');
          orderContactIds.push(variables.ids);
          data={nodes:[{...importedOrderReference,currencyCode:'USD',presentmentCurrencyCode:'USD',cancelledAt:null,closed:false,closedAt:null,
@@ -515,7 +523,7 @@ try{
         billing:{first_name:'Private fixture name',address_1:'Private fixture road',city:'Portland',country:'US',email:'fixture-buyer@example.com',phone:'+12025550197'},
         total:'10.00',total_tax:'0.00',shipping_total:'0.00',discount_total:'0.00',line_items:[{product_id:87,variation_id:0,name:linkSource.name,sku:linkSource.sku,quantity:1,total:'10.00',subtotal:'10.00',total_tax:'0.00'}]
        };
-       if(!orderAction)return new Response(JSON.stringify([present]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+       if(!orderPage)return new Response(JSON.stringify([present]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
        const params=new URL(url).searchParams,fields=params.get('_fields'),include=params.get('include');
        if(opts.method!=='GET'||params.get('page')!=='1'||params.get('orderby')!=='id'||params.get('order')!=='asc'||
           params.has('modified_after')||params.has('modified_before'))throw Error('Unexpected historical order source request');
@@ -573,7 +581,7 @@ try{
      if(url.startsWith('https://source.example.com/'))return new Response(JSON.stringify(new URL(url).pathname==='/collections.json'?{collections:[]}:{products}),{status:200,headers:{'Content-Type':'application/json'}});
      return original(input,opts);
    };
- },{messages:translations,auditTag,customerAuditTag,secondCustomerAuditTag,districtValue,discountCases,operationNames,customerOperationNames,districtOperationNames,catalogOperationNames,targetedLinkOperationNames,orderOperationNames,discountOperationNames,inlineFilename,videoFilename});
+ },{messages:translations,auditTag,customerAuditTag,secondCustomerAuditTag,districtValue,discountCases,operationNames,customerOperationNames,districtOperationNames,catalogOperationNames,targetedLinkOperationNames,orderOperationNames,recoveryOperationNames,discountOperationNames,inlineFilename,videoFilename});
  await page.goto(base);
  const heading=async text=>page.waitForFunction(t=>document.querySelector('s-page')?.getAttribute('heading')===t,text,{timeout:15000});
  const action=async text=>{const target=page.locator('s-page s-button,s-admin-action s-button').filter({hasText:text}).first();assert.equal(await target.evaluate(el=>el.disabled),false,text+' must be enabled');return target.evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})))};
@@ -1197,6 +1205,30 @@ try{
  const contactEvidence=await page.evaluate(()=>({ids:window.__orderContactIds,woo:window.__orderSourceReads.slice(-2),writes:window.__writes}));
  assert.deepEqual(contactEvidence,{ids:[['gid://shopify/Order/73']],woo:[{fields:null,include:'73'},{fields:null,include:'73'}],writes:[]});
  await page.evaluate(()=>sessionStorage.removeItem('mock-order-contact-preview'));
+ await action('Close');
+ assert.equal(await page.evaluate(()=>window.__closed),true);
+ await page.goto(base+'/order-contact-recovery');
+ const recoveryPanel=page.locator('s-admin-action[heading="Recover WooCommerce order contacts"]');
+ await recoveryPanel.waitFor({state:'attached'});
+ await field('Passphrase (16–256 characters)',phrase);await action('Unlock saved connection');
+ await recoveryPanel.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await action('Preview order contact recovery');
+ await recoveryPanel.getByText('1 eligible phone fields · 0 eligible shipping addresses · 0 orders held for review',{exact:true}).waitFor({state:'attached'});
+ const recoveryPhone=recoveryPanel.locator('s-checkbox[label="Phone"]');
+ const saveRecovery=recoveryPanel.locator('s-button').filter({hasText:'Save order contact fields'});
+ assert.equal(await recoveryPhone.evaluate(el=>el.checked),false);
+ assert.equal(await recoveryPanel.locator('s-checkbox[label="Shipping address"]').count(),0);
+ assert.equal(await saveRecovery.evaluate(el=>el.disabled),true);
+ await field('Phone',true);
+ const recoveryConfirm='I confirm saving 1 field on 1 order';
+ assert.equal(await recoveryPanel.locator('s-checkbox[label="'+recoveryConfirm+'"]').evaluate(el=>el.checked),false);
+ assert.equal(await saveRecovery.evaluate(el=>el.disabled),true);
+ await field(recoveryConfirm,true);
+ assert.equal(await saveRecovery.evaluate(el=>el.disabled),false);
+ assert.doesNotMatch(await recoveryPanel.innerText(),/Private fixture|fixture-buyer@example\.com|12025550197/);
+ assert.deepEqual(await page.evaluate(()=>({ids:window.__orderContactIds,woo:window.__orderSourceReads,writes:window.__writes})),contactEvidence);
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);
  await page.goto(base+'/discount-audit');

@@ -5,6 +5,7 @@ dist/
 /extensions/targeted-product-links/locales/en.default.json
 /extensions/catalog-audit/locales/en.default.json
 /extensions/order-audit/locales/en.default.json
+/extensions/order-contact-recovery/locales/en.default.json
 /extensions/discount-audit/locales/en.default.json
 shopify.app.*.toml
 !shopify.app.gear-and-go.toml

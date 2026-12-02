@@ -1,0 +1,11 @@
+api_version = "2026-10"
+
+[[extensions]]
+name = "StoreClone order contact recovery"
+handle = "order-contact-recovery"
+uid = "d9ad5ac5-e904-a2b8-3115-f66829f1b591ea3a8f8a"
+type = "ui_extension"
+
+[[extensions.targeting]]
+module = "./src/OrderContactRecovery.jsx"
+target = "admin.order-index.action.render"

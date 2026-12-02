@@ -43,6 +43,7 @@ function revision(value) {
   const parsed = Date.parse(value.endsWith('Z') ? value : value + 'Z');
   return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 19) === value.slice(0, 19) ? parsed : null;
 }
+export {revision as orderAuditRevision};
 
 const cell = (value, limit) => typeof value === 'string' && value.length <= limit ? value : null;
 function project(row) {
@@ -343,7 +344,7 @@ export async function prepareOrderAuditCsv(conn, {
   return {shop, counts, coverage, files:output.files, sourceFingerprint};
 }
 
-async function readReferenceBatch(read, ids, fields) {
+export async function readReferenceBatch(read, ids, fields) {
   const response = await read('orders', {page:1, per_page:ids.length, orderby:'id', order:'asc', include:ids.join(','), ...(fields?{_fields:fields}:{})});
   const {total} = pageCheck(response,1,ids.length);
   const requested = new Set(ids);

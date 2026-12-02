@@ -635,6 +635,7 @@ async function writeLock(query,lock,pending,recent=lock.recent,cursor=lock.curso
  if(!compareDigest)throw Error(translate('z16'));
  return {...lock,compareDigest,pending,recent,cursor,orderAt};
 }
+export {writeLock as writeHistoryLock};
 export async function clearHistoryLock(query=adminQuery,confirmed=false){
  if(!confirmed)throw Error(translate('z17'));
  const lock=await readHistoryLock(query);if(lock.pending){if(Date.now()-(lock.pending.started||0)<15*60*1000)throw Error(translate('z18'));await writeLock(query,lock,null);}

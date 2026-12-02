@@ -32,7 +32,7 @@ function contactStatus(source,destination,equal,missing,invalidSource=false) {
   return 'review';
 }
 
-const addressEquals = (source,destination) => ADDRESS_FIELDS.every(key => Object.hasOwn(destination,key)) &&
+export const orderContactAddressEquals = (source,destination) => destination != null && ADDRESS_FIELDS.every(key => Object.hasOwn(destination,key)) &&
   addressKey(source) === addressKey(destination);
 const hasStreet = value => Boolean(text(value?.address_1) || text(value?.address_2));
 
@@ -65,7 +65,7 @@ function exactFinancialState(source,order) {
   } catch { return false; }
 }
 
-async function compareContact(row,reference,order,origin,shop) {
+export async function compareOrderContact(row,reference,order,origin,shop) {
   if (!exactReference(order,reference)) return review(row,'destination_reference_mismatch');
   let source;
   try { source = normalizeOrder(row,reference.tag,shop.currencyCode); }
@@ -80,23 +80,32 @@ async function compareContact(row,reference,order,origin,shop) {
   const record = {
     id:row.id,destinationId:order.id,reason,
     buyer_phone:contactStatus(input.phone,order.phone,(expected,actual) => normalizedPhone(actual) === expected,reason?'review':'eligible',Boolean(row.billing?.phone)),
-    shipping_address:contactStatus(shipping,order.shippingAddress,addressEquals,reason||!shippingDistrictValid?'review':shippingClosed?'eligible':'tax_review',hasStreet(row.shipping)),
-    billing_address:contactStatus(input.billingAddress,order.billingAddress,addressEquals,'native_write_unavailable',hasStreet(row.billing)),
+    shipping_address:contactStatus(shipping,order.shippingAddress,orderContactAddressEquals,reason||!shippingDistrictValid?'review':shippingClosed?'eligible':'tax_review',hasStreet(row.shipping)),
+    billing_address:contactStatus(input.billingAddress,order.billingAddress,orderContactAddressEquals,'native_write_unavailable',hasStreet(row.billing)),
   };
   record.match = !reason && CONTACT_FIELDS.every(key => ['matched','source_absent'].includes(record[key])) ? 'matched' : 'review';
   return record;
 }
 
-export async function reviewOrderContacts({rows,references,origin,shop,query,stop}) {
+export async function readOrderContactNodes(query,ids) {
+  const {nodes} = await query(ORDERS,{ids});
+  if (!Array.isArray(nodes) || nodes.length !== ids.length) throw Error('Shopify returned an incomplete order contact page.');
+  return nodes;
+}
+
+export async function reviewOrderContacts({rows,references,origin,shop,query,stop,onEvidence}) {
   const byId = new Map(references.map(reference => [reference.number,reference]));
   const output = [];
   for (let start=0;start<rows.length;start+=BATCH) {
     if (stop()) throw Error('Order audit stopped.');
     const batch = rows.slice(start,start+BATCH),anchors = batch.map(row => byId.get(row.id));
     if (anchors.some(anchor => !anchor)) throw Error('The imported order references changed.');
-    const {nodes} = await query(ORDERS,{ids:anchors.map(anchor => anchor.shopifyId)});
-    if (!Array.isArray(nodes) || nodes.length !== batch.length) throw Error('Shopify returned an incomplete order contact page.');
-    for (const [i,row] of batch.entries()) output.push(await compareContact(row,anchors[i],nodes[i],origin,shop));
+    const nodes = await readOrderContactNodes(query,anchors.map(anchor => anchor.shopifyId));
+    for (const [i,row] of batch.entries()) {
+      const verdict = await compareOrderContact(row,anchors[i],nodes[i],origin,shop);
+      if (onEvidence) await onEvidence(row,anchors[i],nodes[i],verdict);
+      output.push(verdict);
+    }
   }
   return output;
 }
