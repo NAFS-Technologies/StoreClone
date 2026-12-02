@@ -131,6 +131,7 @@ function CatalogAudit() {
           {scope === 'catalog' && !storefront && <>
             <s-text>{report.sourceProducts} WooCommerce products · {report.shopifyProducts} Shopify products</s-text>
             <s-text>{report.matched} matched · {report.audited - report.matched} need review</s-text>
+            {report.legacyProducts > 0 && <s-text>{report.legacyProducts} possible existing products have provisional field comparisons in the CSV. Verify their source links before syncing.</s-text>}
           </>}
           {report.storefrontCounts && <>
             <s-text>{report.storefrontCounts.source} public source products · {report.storefrontCounts.destination} Shopify products</s-text>

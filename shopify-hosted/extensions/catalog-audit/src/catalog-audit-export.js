@@ -97,6 +97,7 @@ export async function prepareCatalogAudit(conn, {query = adminQuery, fetcher = f
     shopifyProducts: destination.counts.products,
     audited: rows.length,
     matched: rows.filter(row => row.match === 'matched').length,
+    legacyProducts: rows.filter(row => row.record === 'product' && row.comparison_authority === 'legacy_candidate').length,
     files: catalogAuditFiles(rows.concat(collectionRows, redirectRows)),
     collections,
     redirects,

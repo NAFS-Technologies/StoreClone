@@ -1,6 +1,7 @@
 import {translate} from './i18n.js';
 import {fingerprint,utf8} from './values.js';
 import {readAppField,writeAppField} from './app-storage.js';
+import {WOO_WINDOW_VERSION} from './woo-window.js';
 export {fingerprint} from './values.js';
 // Shopify app-installation owned checkpoint: no credentials, raw records or
 // consent flags. A fresh preview and explicit authorization are always required.
@@ -19,8 +20,7 @@ const counters=['processed','created','skipped','review','exported','verified'];
 export const pageCounters=['processed','created','skipped','review','verified','exported','omittedExceptions'];
 const resumable=state=>['running','paused','interrupted'].includes(state);
 const productFields=['title','descriptionHtml','vendor','productType','seo','prices','cost'];
-const ORDER_SCOPE='2';
-const productScopePattern=/^[12]:[01]{9}(?:1|[01]1)?:(?:gid:\/\/shopify\/Location\/\d+)?$/;
+const productScopePattern=/^[123]:[01]{9}(?:1|[01]1)?:(?:gid:\/\/shopify\/Location\/\d+)?$/;
 export function selectedProductFields(config,fields){
  const {description,vendor,metadata}=fields??{};
  const gates={descriptionHtml:description,vendor,seo:metadata,cost:metadata};
@@ -33,12 +33,12 @@ function productUpdateScope(config){
  if(!config)return null;
  const {requiresShipping,inventoryPolicy,...fields}=selectedProductFields(config,config.fields);
  const variantScope=inventoryPolicy?`${Number(!!requiresShipping)}1`:requiresShipping?'1':'';
- const scope='2:'+Object.values(fields).concat(config.addVariants===true,config.fillImages===true&&config.fields?.images!==false).map(Number).join('')+variantScope+':'+(config.stock||'');
+ const scope=WOO_WINDOW_VERSION+':'+Object.values(fields).concat(config.addVariants===true,config.fillImages===true&&config.fields?.images!==false).map(Number).join('')+variantScope+':'+(config.stock||'');
  return productScopePattern.test(scope)?scope:null;
 }
 const markedAt=(marks,entity,productScope)=>{
  const mark=marks?.[entity];
- const scope=entity==='product_updates'?productScope:ORDER_SCOPE;
+ const scope=entity==='product_updates'?productScope:WOO_WINDOW_VERSION;
  return scope&&mark?.scope===scope?mark.at:null;
 };
 const validTimestamp=value=>typeof value==='string'&&Number.isFinite(Date.parse(value));
@@ -55,7 +55,7 @@ export function advanceWatermarks(previous,report,window={},config){
   const bounds=fullOrderAudit(m.entity,config)?{}:window;
   const end=bounds.modified_before||report.startedAt,old=markedAt(marks,m.entity,scope);
   if(!validTimestamp(end)||bounds.modified_after&&(!old||Date.parse(bounds.modified_after)>Date.parse(old)))continue;
-  if(!old||Date.parse(end)>Date.parse(old))marks[m.entity]={at:end,scope:product?scope:ORDER_SCOPE};
+  if(!old||Date.parse(end)>Date.parse(old))marks[m.entity]={at:end,scope:product?scope:WOO_WINDOW_VERSION};
  }
  return marks;
 }
@@ -104,7 +104,7 @@ export function compactReport(r){
 function validate(value){
  if(!value||value.version!==2||!safeId(value.id)||!hash(value.fingerprint)||!statuses.has(value.report?.state)||!Array.isArray(value.report.modules)||value.report.modules.length>20||value.report.modules.some(m=>!allowedEntities.has(m.entity)||!statuses.has(m.state)||!Array.isArray(m.exceptions)||m.exceptions.length>25)||value.lease!==null&&(!safeId(value.lease?.id)||!Number.isSafeInteger(value.lease?.updated)))throw Error(translate('z4t'));
  if(value.history&&(!Array.isArray(value.history)||value.history.length>5||value.history.some(r=>!statuses.has(r?.state)||!Array.isArray(r.modules)||r.modules.length>20||r.modules.some(m=>!allowedEntities.has(m.entity)||!statuses.has(m.state)))))throw Error(translate('z4u'));
- if(value.watermarks&&Object.entries(value.watermarks).some(([k,v])=>!deltaEntities.includes(k)||!validTimestamp(v)&&!(validTimestamp(v?.at)&&(k==='product_updates'?typeof v.scope==='string'&&productScopePattern.test(v.scope):v.scope===ORDER_SCOPE))))throw Error(translate('z4r'));
+ if(value.watermarks&&Object.entries(value.watermarks).some(([k,v])=>!deltaEntities.includes(k)||!validTimestamp(v)&&!(validTimestamp(v?.at)&&(k==='product_updates'?typeof v.scope==='string'&&productScopePattern.test(v.scope):v.scope==='2'||v.scope===WOO_WINDOW_VERSION))))throw Error(translate('z4r'));
  const raw=JSON.stringify(value);if(keyPattern.test(raw)||utf8(raw).byteLength>MAX_BYTES)throw Error(translate('z4w'));
  return value.settings?{...value,settings:resumeSettings(value.settings)}:value;
 }

@@ -87,15 +87,16 @@ export async function* customerCohort(conn,fetcher,stop){
   if(seen!==total||last!==upper)throw incomplete();
 }
 
-function csvLine(input,address={}){
+function customerCsvRow(input,address={}){
   const {firstName,lastName,email,phone,tags}=input;
   const {company,address1,address2,city,provinceCode,countryCode,zip,phone:addressPhone}=address;
-  // Shopify's native customer importer rejects profiles with either name missing.
-  if(!firstName||!lastName||unsupportedCustomerAddress(address)||[firstName,lastName].some(name=>/https?:\/\/|www\./i.test(name)))return null;
+  // Shopify's CSV importer rejects profiles with either name missing.
+  if(!firstName||!lastName)return {csvHold:'missingNames'};
+  if([firstName,lastName].some(name=>/https?:\/\/|www\./i.test(name)))return {csvHold:'urlNames'};
   const fields=[firstName,lastName,email,phone,'no','no',company,address1,address2,city,provinceCode,countryCode,zip,addressPhone,tags.join(',')];
   // This is an import file. Preserve valid E.164 values and hold formula-like text without rewriting it.
-  if(fields.some((v,i)=>/^[\s\uFEFF]*[=+\-@]/u.test(v||'')&&!([3,13].includes(i)&&/^\+[1-9]\d{6,14}$/.test(v))))return null;
-  return fields.map(v=>'"'+(v||'').replace(/"/g,'""')+'"').join(',')+'\r\n';
+  if(fields.some((v,i)=>/^[\s\uFEFF]*[=+\-@]/u.test(v||'')&&!([3,13].includes(i)&&/^\+[1-9]\d{6,14}$/.test(v))))return {csvHold:'formulaText'};
+  return {line:fields.map(v=>'"'+(v||'').replace(/"/g,'""')+'"').join(',')+'\r\n'};
 }
 
 export async function prepareMissingCustomerCsv(conn,{query=adminQuery,fetcher=fetch,progress=()=>{},stop=()=>false,maxBytes=MAX_BYTES}={}){
@@ -113,10 +114,11 @@ export async function prepareMissingCustomerCsv(conn,{query=adminQuery,fetcher=f
       const ids=[...new Set([email,stableTag,emailKey(row.billing?.email),phoneKey(row.billing?.phone,row.billing?.country),phoneKey(row.shipping?.phone,row.shipping?.country)].filter(Boolean))];
       for(const id of ids)frequency.set(id,(frequency.get(id)||0)+1);
       let payload;
-      try{payload=normalizeCustomer(row,tag)}catch{/* Invalid contact data remains on hold. */}
+      try{payload=normalizeCustomer(row,tag)}catch{/* Invalid contact or address data remains on hold. */}
       const multiple=(payload?.addresses.length||0)>1;
-      const line=payload&&!multiple&&csvLine(payload.input,payload.addresses[0]);
-      candidates.push({ids,email,stableTag,multiple,line});
+      const nativeHold=!payload?'normalizationHold':payload.addresses.some(unsupportedCustomerAddress)?'districtHold':null;
+      const csv=!nativeHold&&!multiple&&customerCsvRow(payload.input,payload.addresses[0]);
+      candidates.push({ids,email,stableTag,multiple,nativeHold,...csv});
     }
     progress(candidates.length,total);
   }
@@ -125,6 +127,7 @@ export async function prepareMissingCustomerCsv(conn,{query=adminQuery,fetcher=f
   const latestShop=await verifyAccess(query,'customers');
   if(latestShop.myshopifyDomain!==shop.myshopifyDomain)throw Error(translate('z6h'));
   const counts={source:candidates.length,destination:destination.count,existing:0,conflicts:0,multipleAddresses:0,invalid:0,eligible:0};
+  const eligibility={nativeEligible:0,normalizationHold:0,districtHold:0,csvOnly:{multipleAddresses:0,missingNames:0,urlNames:0,formulaText:0}};
   const files=[];
   let lines=[],size=headerBytes;
   const flush=()=>{
@@ -141,6 +144,12 @@ export async function prepareMissingCustomerCsv(conn,{query=adminQuery,fetcher=f
       else counts.conflicts++;
       continue;
     }
+    if(row.nativeHold)eligibility[row.nativeHold]++;
+    else{
+      eligibility.nativeEligible++;
+      if(row.multiple)eligibility.csvOnly.multipleAddresses++;
+      else if(row.csvHold)eligibility.csvOnly[row.csvHold]++;
+    }
     if(row.multiple){counts.multipleAddresses++;continue}
     if(!row.line){counts.invalid++;continue}
     const sizeOfLine=utf8(row.line).length;
@@ -150,5 +159,5 @@ export async function prepareMissingCustomerCsv(conn,{query=adminQuery,fetcher=f
   }
   checkStop(stop);
   flush();
-  return {shop,counts,files};
+  return {shop,counts,files,eligibility};
 }

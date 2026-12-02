@@ -1,5 +1,6 @@
 import {descriptionHtml} from '../../app-home/src/catalog.js';
 import {sourceSeo} from '../../app-home/src/fidelity.js';
+import {normalizedProductTitle} from '../../app-home/src/mapped-updates.js';
 import {list, sameJson, text} from '../../app-home/src/values.js';
 
 const NA = 'not_applicable';
@@ -43,6 +44,7 @@ function optionTuple(rows, name, value) {
 const sourceOption = row => optionTuple(row.expected?.optionValues, 'optionName', 'name');
 const shopifyOption = row => optionTuple(row.selectedOptions, 'name', 'value');
 const sourceSku = row => text(row.raw?.sku ?? row.expected?.inventoryItem?.sku);
+const skuKey = value => text(value).toLowerCase();
 const shopifySku = row => text(row.sku);
 const sourceBarcode = row => text(row.raw?.global_unique_id ?? row.expected?.barcode);
 const listedBarcodes = target => list(target?.barcodes?.nodes).map(barcode => text(barcode.value));
@@ -76,6 +78,30 @@ function pairVariants(source, target) {
   }
   return {pairs, ambiguous};
 }
+
+function legacyPairs(source, target, sourceSkus, identifiers) {
+  const title = normalizedProductTitle(source.raw?.name);
+  if (target.metafield !== null || source.raw?.status !== 'publish' || source.variationEvidence !== 'verified' ||
+      !['simple', 'variable'].includes(source.raw.type) || source.raw.downloadable || source.unsupported ||
+      source.raw.slug !== target.handle || !title || title !== normalizedProductTitle(target.title) ||
+      !source.variants.length || source.variants.length !== target.variants.length) return null;
+
+  const pairing = pairVariants(source.variants, target.variants);
+  for (const variant of source.variants) {
+    const pair = pairing.pairs.get(variant.id), sku = text(variant.raw?.sku), key = skuKey(sku);
+    if (!sku || variant.unsupported || variant.raw?.downloadable ||
+        (source.raw.type === 'variable' && variant.raw?.status && variant.raw.status !== 'publish') ||
+        pair?.method !== 'options_and_sku' || pair.candidate.sku !== sku || sourceSkus.get(key)?.length !== 1) return null;
+    const hits = identifiers?.skus?.get(key);
+    if (hits?.length !== 1 || hits[0].productId !== target.id || hits[0].variantId !== pair.candidate.id) return null;
+    if ((identifiers?.barcodes?.get(sourceBarcode(variant)) || []).some(hit =>
+      hit.productId !== target.id || hit.variantId !== pair.candidate.id)) return null;
+  }
+  return pairing;
+}
+
+const provisional = fields => Object.fromEntries(Object.entries(fields).map(([key, state]) =>
+  [key, state === NA ? state : 'provisional_' + state]));
 
 function money(source, target, sameCurrency) {
   if (!sameCurrency || target === undefined || (source != null && !/^\d+(?:\.\d+)?$/.test(String(source)))) return UNKNOWN;
@@ -198,7 +224,6 @@ function variantFields(source, target, context, parent) {
 
 function variantEvidence(source, target, identifiers) {
   const owners = (map, keys) => [...new Set(keys.filter(Boolean))].map(key => map?.get(key) || []);
-  const skuKey = value => text(value).toLowerCase();
   const skuGroups = owners(identifiers?.skus, [skuKey(sourceSku(source || {})), skuKey(target?.sku)]);
   const barcodeGroups = owners(identifiers?.barcodes, [sourceBarcode(source || {}), text(target?.barcode), ...listedBarcodes(target)]);
   const variantIds = groups => ids(groups.flatMap(group => group.map(row => row.variantId)));
@@ -234,6 +259,9 @@ const variantRow = (source, target, parent, product, ownership) => ({
 export function compareCatalogAudit(source, destination, {location = destination.location || '', stop = () => false} = {}) {
   const {shop, products, identifiers, inventory} = destination, rows = [], pairedProducts = new Set();
   const markers = index(products, marker), handles = index(products, row => row.handle);
+  const sourceHandles = index(source.products, row => row.raw?.slug);
+  // Uniqueness in observed Woo rows supports review, while only the native marker establishes ownership.
+  const sourceSkus = index(source.products.flatMap(row => row.variants), row => skuKey(sourceSku(row)));
   const targetById = new Map(products.map(row => [row.id, row]));
   const sourceIds = new Set(source.products.map(row => JSON.stringify([source.origin, 'woo:' + row.id])));
   const sameCurrency = /^[A-Z]{3}$/.test(source.currency || '') && source.currency === shop.currencyCode && (source.fx === undefined || source.fx === 1);
@@ -248,22 +276,28 @@ export function compareCatalogAudit(source, destination, {location = destination
     for (const variant of sourceVariants) {
       for (const candidate of [...identifiers?.skus?.get(sourceSku(variant).toLowerCase()) || [], ...identifiers?.barcodes?.get(sourceBarcode(variant)) || []]) candidateIds.add(candidate.productId);
     }
-    const target = owners.length === 1 ? owners[0] : null;
-    const ownership = target ? 'matched' : owners.length > 1 || candidateIds.size > 1 ? 'ambiguous' : candidateIds.size ? UNKNOWN : 'missing';
+    const mapped = owners.length === 1 ? owners[0] : null;
+    const candidate = !owners.length && candidateIds.size === 1 && handleCandidates.length === 1 &&
+      sourceHandles.get(row.raw?.slug)?.length === 1 ? handleCandidates[0] : null;
+    const legacy = candidate && legacyPairs(row, candidate, sourceSkus, identifiers);
+    const target = mapped || (legacy ? candidate : null);
+    const ownership = mapped ? 'matched' : owners.length > 1 || candidateIds.size > 1 ? 'ambiguous' : candidateIds.size ? UNKNOWN : 'missing';
+    const authority = mapped ? 'source_marker' : legacy ? 'legacy_candidate' : '';
     const productChecks = target ? productFields(row, target, shop) : {};
     rows.push({
       ...productRow(row, target, ownership),
-      match: target ? summarize({...productChecks, supported: row.unsupported ? UNSUPPORTED : NA}) : ownership,
+      comparison_authority: authority,
+      match: legacy ? 'provisional' : mapped ? summarize({...productChecks, supported: row.unsupported ? UNSUPPORTED : NA}) : ownership,
       source_support: row.unsupported ? UNSUPPORTED : 'supported',
       source_issue: row.unsupported || '',
       marker_candidate_ids: ids(owners.map(product => product.id)),
-      legacy_handle_candidate_ids: ids(handleCandidates.filter(product => product !== target).map(product => product.id)),
-      identifier_candidate_product_ids: ids([...candidateIds].filter(id => id !== target?.id)),
+      legacy_handle_candidate_ids: ids(handleCandidates.filter(product => product !== mapped).map(product => product.id)),
+      identifier_candidate_product_ids: ids([...candidateIds].filter(id => id !== mapped?.id)),
       mapped_neighbor_product_ids: ids([...candidateIds].filter(id => id !== target?.id && marker(targetById.get(id) || {}))),
-      ...productChecks,
+      ...(legacy ? provisional(productChecks) : productChecks),
     });
     if (target) pairedProducts.add(target.id);
-    const {pairs, ambiguous} = pairVariants(sourceVariants, target?.variants || []);
+    const {pairs, ambiguous} = legacy || pairVariants(sourceVariants, target?.variants || []);
     const used = new Set();
     for (const variant of sourceVariants) {
       checkStop();
@@ -272,20 +306,21 @@ export function compareCatalogAudit(source, destination, {location = destination
       if (actual) used.add(actual.id);
       rows.push({
         ...variantRow(variant, actual, row, target, ownership),
-        match: actual ? summarize({...checks, supported: variant.unsupported ? UNSUPPORTED : NA}) : target ? pair.state : ownership,
+        comparison_authority: authority,
+        match: legacy ? 'provisional' : actual ? summarize({...checks, supported: variant.unsupported ? UNSUPPORTED : NA}) : target ? pair.state : ownership,
         pairing: actual ? pair.method : target ? pair.state : '',
         pairing_candidate_ids: ids([...pair.hits].map(candidate => candidate.id)),
         source_support: variant.unsupported ? UNSUPPORTED : 'supported',
         source_issue: variant.unsupported || variant.stock?.unsupported || '',
         ...variantEvidence(variant, actual, identifiers),
-        ...checks,
+        ...(legacy ? provisional(checks) : checks),
       });
     }
     for (const variant of target?.variants || []) {
       checkStop();
       if (used.has(variant.id)) continue;
       const state = incomplete ? UNKNOWN : ambiguous.has(variant.id) ? 'ambiguous' : 'missing_in_source';
-      rows.push({...variantRow(null, variant, row, target, ownership), match: state, pairing: state, ...variantEvidence(null, variant, identifiers)});
+      rows.push({...variantRow(null, variant, row, target, ownership), comparison_authority: authority, match: state, pairing: state, ...variantEvidence(null, variant, identifiers)});
     }
   }
   for (const target of products) {

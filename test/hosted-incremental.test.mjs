@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import {advanceWatermarks,fingerprint,openRunLedger,previewFingerprint,readRunLedger,savedChangeWindow,previousRunSummaries,cutoverReady} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
 import {normalizeCustomer,normalizedPhone} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
 import {readRoute} from '../shopify-hosted/extensions/app-home/src/workspace.js';
+import {executeFullStore,previewFullStore} from '../shopify-hosted/extensions/app-home/src/full-store.js';
+import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 const start='2026-01-01T00:00:00.000Z',end='2026-01-02T00:00:00.000Z',later='2026-01-03T00:00:00.000Z',origin='https://source.example.com';
 const module={entity:'orders',state:'complete',processed:10,total:10,review:0,auditMissing:0};
 const report={origin,startedAt:start,state:'complete',modules:[module]};
-const orderMark=at=>({at,scope:'2'});
+const orderMark=at=>({at,scope:'3'});
 test('incremental checkpoints advance only fully reconciled contiguous source windows',()=>{
  assert.deepEqual(advanceWatermarks({},report),{orders:orderMark(start)});
  assert.deepEqual(advanceWatermarks({},report,{modified_after:start,modified_before:end}),{});
@@ -88,13 +90,16 @@ test('readable legacy marks require a fresh baseline before advancing a Woo chan
  const scoped=advanceWatermarks(legacy,productReport,{},{});
  assert.deepEqual((await read(scoped)).value.watermarks,scoped);
  assert.equal(savedChangeWindow({report,watermarks:scoped},origin,['product_updates'],now,{}).modifiedBefore,later);
- assert.match(scoped.product_updates.scope,/^2:/);
- const oldScope={...scoped,product_updates:{...scoped.product_updates,scope:scoped.product_updates.scope.replace(/^2:/,'1:')}};
- const oldLedger=(await read(oldScope)).value;
- assert.deepEqual(oldLedger.watermarks,oldScope);
- assert.equal(savedChangeWindow(oldLedger,origin,['product_updates'],now,{}),null);
- assert.equal(savedChangeWindow({...oldLedger,watermarks:{...oldScope,orders:orderMark(start)}},origin,['orders'],now).modifiedBefore,later);
- assert.deepEqual(advanceWatermarks(oldScope,productReport,{modified_after:start,modified_before:end},{}),oldScope);
+ assert.match(scoped.product_updates.scope,/^3:/);
+ for(const version of ['1','2']){
+  const oldScope={orders:{at:start,scope:'2'},orders_audit:{at:start,scope:'2'},product_updates:{...scoped.product_updates,scope:scoped.product_updates.scope.replace(/^3:/,version+':')}};
+  const oldLedger=(await read(oldScope)).value;
+  assert.deepEqual(oldLedger.watermarks,oldScope);
+  for(const entity of ['orders','orders_audit','product_updates'])assert.equal(savedChangeWindow(oldLedger,origin,[entity],now,{}),null);
+  assert.equal(savedChangeWindow({...oldLedger,watermarks:{...oldScope,orders:orderMark(start)}},origin,['orders'],now).modifiedBefore,later);
+  assert.deepEqual(advanceWatermarks(oldScope,auditReport,window),oldScope);
+  assert.deepEqual(advanceWatermarks(oldScope,productReport,window,{}),oldScope);
+ }
  await assert.rejects(read({...scoped,product_updates:{...scoped.product_updates,scope:'bad-scope'}}));
  await assert.rejects(read({...scoped,orders:{at:start,scope:'bad-scope'}}));
 });
@@ -114,6 +119,61 @@ test('a window fingerprint changes resume identity without changing prior unwind
   return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:{value:JSON.stringify(previous),compareDigest:'digest'}}};
  };
  await assert.rejects(openRunLedger(resume,a,report,{resume:true}),/resume with the same source/i);
+});
+test('adjacent UTC previews and confirmed runs process an exact midnight update once',async()=>{
+ const conn=connection(origin,'ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
+ const shop={name:'Target',myshopifyDomain:'target.myshopify.com',currencyCode:'BDT'};
+ const product={id:'gid://shopify/Product/42',handle:'boundary',title:'Before',updatedAt:start,
+  metafield:{value:JSON.stringify([origin,'woo:42'])},
+  variants:{nodes:[{id:'gid://shopify/ProductVariant/42',sku:'BOUNDARY'}],pageInfo:{hasNextPage:false}}};
+ const source={id:42,type:'simple',name:'Boundary update',sku:'BOUNDARY',date_modified_gmt:end.slice(0,19)};
+ const stored=new Map(), writes=[];
+ const query=async(q,v)=>{
+  if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'write_products'}]}};
+  if(q.startsWith('query Destination')||q.startsWith('query FullStoreIdentity'))return {shop};
+  if(q.startsWith('query ProductHandles'))return {products:{nodes:[product],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query CollectionHandles'))return {collections:{nodes:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query CutoverProduct'))return {product};
+  if(q.startsWith('query ReadAppField'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:stored.get(v.key)||null}};
+  if(q.startsWith('mutation WriteAppField')){
+   const {key,value,compareDigest}=v.fields[0],previous=stored.get(key)?.compareDigest??null;
+   assert.equal(compareDigest,previous);
+   const next=String(Number(previous)+1);
+   stored.set(key,{value,compareDigest:next});
+   return {metafieldsSet:{metafields:[{compareDigest:next}],userErrors:[]}};
+  }
+  assert.match(q,/^mutation CutoverScalars/);
+  writes.push(v.product);
+  product.title=v.product.title;
+  return {productUpdate:{product:{id:product.id},userErrors:[]}};
+ };
+ const fetcher=async url=>{
+  const {pathname,searchParams}=new URL(url);
+  if(pathname.endsWith('/woocommerce_currency'))return Response.json({value:'BDT'});
+  assert.match(pathname,/\/products$/);
+  for(const key of ['modified_after','modified_before','dates_are_gmt'])assert.equal(searchParams.has(key),false);
+  const fields=searchParams.get('_fields');
+  if(fields)assert.equal(fields,'id,date_modified_gmt');
+  else assert.equal(searchParams.get('include'),'42');
+  return Response.json([fields?{id:42,date_modified_gmt:source.date_modified_gmt}:source],{headers:{'x-wp-total':'1','x-wp-totalpages':'1'}});
+ };
+ const config={selected:['product_updates'],updateFields:{descriptionHtml:false,vendor:false,productType:false,seo:false,prices:false,cost:false}};
+ const oldReport={...report,destination:shop.myshopifyDomain,modules:[{...module,entity:'product_updates',total:0,processed:0}]};
+ const watermarks=advanceWatermarks({},oldReport,{},config);
+ stored.set('full_run_v2',{value:JSON.stringify({version:2,id:'a'.repeat(24),fingerprint:'b'.repeat(64),lease:null,
+  report:{...oldReport,modules:[{...oldReport.modules[0],exceptions:[]}]},watermarks}),compareDigest:'1'});
+ for(const [modifiedAfter,modifiedBefore,total] of [[start,end,0],[end,later,1]]){
+  const preview=await previewFullStore(conn,{...config,modifiedAfter,modifiedBefore},{query,fetcher,authorized:true});
+  assert.equal(preview.counts[0].blocked,undefined);
+  assert.equal(preview.counts[0].total,total);
+  assert.notEqual(preview.counts[0].windowFingerprint,await fingerprint(total?[[42,Date.parse(end)]]:[]));
+  const outcome=await executeFullStore(preview,conn,{query,fetcher,confirmed:true});
+  assert.equal(outcome.state,'complete');
+  assert.equal(outcome.modules[0].processed,total);
+  assert.equal(writes.length,total);
+  assert.equal((await readRunLedger(query)).value.watermarks.product_updates.at,modifiedBefore);
+ }
+ assert.deepEqual(writes,[{id:product.id,title:'Boundary update'}]);
 });
 test('normalize known Bangladesh numbers without guessing the country',()=>{
  for(const p of ['01712345678','+8801712345678','8801712345678','008801712345678','01712-345678'])assert.equal(normalizedPhone(p,'BD'),'+8801712345678');

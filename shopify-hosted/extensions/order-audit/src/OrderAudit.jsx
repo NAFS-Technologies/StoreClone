@@ -74,7 +74,10 @@ function OrderAudit() {
         {report && <>
           {report.imported
             ? <s-text>{report.imported.tagged} tagged Shopify orders · {report.imported.linked} verified source links · {report.imported.unresolved} source links need review</s-text>
-            : <s-text>{report.counts.audited} of {report.counts.source} WooCommerce orders checked</s-text>}
+            : <s-text>{report.counts.audited} of {report.counts.source} starting WooCommerce orders reported</s-text>}
+          {report.coverage?.complete === false && <s-banner tone="warning" heading="Some source orders need another check">
+            {report.coverage.sourceVerified} verified on recheck · {report.coverage.sourceChanged} changed · {report.coverage.sourceUnrechecked} could not be rechecked. Download the CSV for verified field results and rows that need review.
+          </s-banner>}
           <s-text>{report.counts.matched} matched · {report.counts.missing} missing · {report.counts.ambiguous} ambiguous · {report.counts.review} review</s-text>
           {file && <>
             {report.files.length > 1 && <s-select label="Order audit CSV file" value={String(part)} onChange={event => setPart(Number(event.currentTarget.value))}>

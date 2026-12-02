@@ -57,6 +57,7 @@ try{
    window.__catalogSourceReads=catalogSourceReads;
    window.__wooStamps=wooStamps;
    const orderReads=[],orderSourceReads=[];
+   let orderDetailReads=0;
    window.__orderReads=orderReads;
    window.__orderSourceReads=orderSourceReads;
    const discountReads=[];
@@ -207,7 +208,8 @@ try{
          data={shop:auditShop,productsCount:storefrontRequested?exactOne:count,productVariantsCount:storefrontRequested?exactCount(2):count};
        }
        else if(catalogAction&&query.startsWith('query StoreCloneCatalogProducts')){
-         data={shop:auditShop,products:closedPage(storefrontRequested?[storefrontProduct]:includesAuditCollections()?[catalogProduct,spareShopifyProduct]:[catalogProduct])};
+         const product=sessionStorage.getItem('mock-legacy-catalog')==='yes'?{...catalogProduct,metafield:null}:catalogProduct;
+         data={shop:auditShop,products:closedPage(storefrontRequested?[storefrontProduct]:includesAuditCollections()?[product,spareShopifyProduct]:[product])};
        }
        else if(catalogAction&&query.startsWith('query StoreCloneCatalogVariants')){
          data={shop:auditShop,productVariants:closedPage(storefrontRequested?storefrontVariants:includesAuditCollections()?[catalogVariant,spareShopifyVariant]:[catalogVariant])};
@@ -406,9 +408,16 @@ try{
           params.has('modified_after')||params.has('modified_before'))throw Error('Unexpected historical order source request');
        const absent={id:74,number:'74',status:'pending',currency:'USD',date_created_gmt:'2020-02-03T12:00:00',date_modified_gmt:'2020-02-03T12:00:00',total:'5.00'};
        orderSourceReads.push({fields,include});
-       if(include==='73'&&!fields&&params.get('per_page')==='1')return new Response(JSON.stringify([present]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
-       if(include||fields!=='id,date_modified_gmt,number,date_created_gmt,total,currency,status'||params.get('per_page')!=='100')throw Error('Unexpected indexed order detail request');
-       const census=[present,absent].map(row=>Object.fromEntries(fields.split(',').map(key=>[key,row[key]])));
+       const fault=sessionStorage.getItem('mock-order-recheck');
+       if(include==='73'&&!fields&&params.get('per_page')==='1'){
+         if(++orderDetailReads===2&&fault==='unrechecked')return new Response(null,{status:403});
+         return new Response(JSON.stringify([present]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+       }
+       if(fields!=='id,date_modified_gmt,number,date_created_gmt,total,currency,status'||
+          (include?include!=='73,74'||params.get('per_page')!=='2':params.get('per_page')!=='100'))throw Error('Unexpected indexed order detail request');
+       if(!include)orderDetailReads=0;
+       const lastOrder=include&&fault==='changed'?{...absent,total:'6.00'}:absent;
+       const census=[present,lastOrder].map(row=>Object.fromEntries(fields.split(',').map(key=>[key,row[key]])));
        return new Response(JSON.stringify(census),{headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
      }
      if(catalogAction&&url.includes('/wp-json/wp/v2/')&&(opts?.credentials!=='omit'||opts.redirect!=='error'||opts.headers?.Authorization)){
@@ -791,6 +800,17 @@ try{
  assert.equal(redirects[0].expected_target,'/products/legacy-cream');
  assert.equal(redirects[1].destination_values_redacted,'true');
  assert.doesNotMatch(JSON.stringify(redirects),/redact-fixture/);
+ await page.evaluate(()=>sessionStorage.setItem('mock-legacy-catalog','yes'));
+ await field('Include product redirects',false);
+ await catalogDownload.waitFor({state:'detached'});
+ await action('Audit all products');
+ await page.getByText('1 possible existing products have provisional field comparisons in the CSV. Verify their source links before syncing.',{exact:true}).waitFor({state:'attached'});
+ const [legacyProduct,legacyVariant]=await csvRows(catalogDownload);
+ assert.deepEqual([legacyProduct.ownership,legacyProduct.comparison_authority,legacyProduct.match,legacyProduct.title_match],
+  ['unverified','legacy_candidate','provisional','provisional_matched']);
+ assert.deepEqual([legacyVariant.match,legacyVariant.pairing,legacyVariant.price_match],['provisional','options_and_sku','provisional_matched']);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.evaluate(()=>sessionStorage.removeItem('mock-legacy-catalog'));
  await field('Audit data','content');
  await catalogDownload.waitFor({state:'detached'});
  await action('Audit WordPress content');
@@ -845,7 +865,7 @@ try{
  await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
  await action('Continue to data selection');
  await action('Audit all historical orders');
- await page.getByText('2 of 2 WooCommerce orders checked',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('2 of 2 starting WooCommerce orders reported',{exact:true}).waitFor({state:'attached'});
  await page.getByText('0 matched · 1 missing · 0 ambiguous · 1 review',{exact:true}).waitFor({state:'attached'});
  const ordersDownload=page.locator('s-button[download="storeclone-order-audit-1.csv"]').filter({hasText:'Download order audit CSV'});
  const ordersCsv=decodeURIComponent((await ordersDownload.getAttribute('href')).split(',').slice(1).join(','));
@@ -860,10 +880,28 @@ try{
  assert.doesNotMatch(ordersCsv,/Private fixture|fixture-buyer@example\.com|12025550197|gid:\/\/shopify\//);
  const orderEvidence=await page.evaluate(()=>({reads:window.__orderReads,woo:window.__orderSourceReads,writes:window.__writes}));
  const projected='id,date_modified_gmt,number,date_created_gmt,total,currency,status';
- assert.deepEqual(orderEvidence.woo,[{fields:projected,include:null},{fields:null,include:'73'},{fields:projected,include:null}]);
+ const pinnedOrderReads=[{fields:projected,include:null},{fields:null,include:'73'},{fields:projected,include:'73,74'},{fields:null,include:'73'}];
+ assert.deepEqual(orderEvidence.woo,pinnedOrderReads);
  assert.deepEqual(orderEvidence.reads.filter(name=>name==='StoreCloneOrderIndexPage'||name==='ImportedOrderMoney'||name==='OrderLineAudit'),
   ['StoreCloneOrderIndexPage','ImportedOrderMoney','OrderLineAudit','StoreCloneOrderIndexPage']);
  assert.deepEqual(orderEvidence.writes,[]);
+ for(const fault of ['changed','unrechecked']){
+  await page.evaluate(mode=>sessionStorage.setItem('mock-order-recheck',mode),fault);
+  await action('Audit all historical orders');
+  const changed=fault==='changed';
+  const warning=page.locator('s-banner[tone="warning"][heading="Some source orders need another check"]')
+   .filter({hasText:changed?'1 verified on recheck · 1 changed · 0 could not be rechecked':'1 verified on recheck · 0 changed · 1 could not be rechecked'});
+  await warning.waitFor({state:'attached'});
+  const [first,second]=await csvRows(ordersDownload);
+  const [affected,verified]=changed?[second,first]:[first,second];
+  assert.deepEqual([affected.source_order_id,affected.match,affected.review_reason,affected.line_amounts_match,affected.billing_address_match],
+   [changed?'74':'73','review','source_'+fault,'','']);
+  assert.deepEqual([verified.match,verified.line_amounts_match,verified.billing_address_match],
+   changed?['review','matched','missing']:['missing','','']);
+  assert.deepEqual(await page.evaluate(()=>window.__orderSourceReads.slice(-4)),pinnedOrderReads);
+ }
+ await page.evaluate(()=>sessionStorage.removeItem('mock-order-recheck'));
+ const lastFullEvidence=await page.evaluate(()=>({reads:window.__orderReads.length,woo:window.__orderSourceReads.length}));
  await field('Orders to audit','imported');
  await ordersDownload.waitFor({state:'detached'});
  await action('Audit previously imported orders');
@@ -874,9 +912,9 @@ try{
   ['73',auditHash,'missing','review']);
  assert.deepEqual(additionalImportedOrders,[]);
  const targetedOrderEvidence=await page.evaluate(()=>({reads:window.__orderReads,woo:window.__orderSourceReads,writes:window.__writes}));
- const targetedWooReads=targetedOrderEvidence.woo.slice(orderEvidence.woo.length);
+ const targetedWooReads=targetedOrderEvidence.woo.slice(lastFullEvidence.woo);
  assert.ok(targetedWooReads.length>0&&targetedWooReads.every(read=>read.include==='73'&&read.fields===null));
- const targetedShopifyReads=targetedOrderEvidence.reads.slice(orderEvidence.reads.length);
+ const targetedShopifyReads=targetedOrderEvidence.reads.slice(lastFullEvidence.reads);
  for(const name of ['ImportedOrderReferencesCount','ImportedOrderReferencesPage','ImportedOrderMoney','OrderLineAudit'])assert.ok(targetedShopifyReads.includes(name),name);
  assert.ok(targetedShopifyReads.every(name=>!name?.startsWith('StoreCloneOrderIndex')));
  assert.deepEqual(targetedOrderEvidence.writes,[]);

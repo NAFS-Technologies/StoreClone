@@ -2,6 +2,7 @@ import {translate} from './i18n.js';
 import {fingerprint,positiveId} from './values.js';
 
 const PAGE=100;
+export const WOO_WINDOW_VERSION='3';
 const changed=()=>Error(translate('z4k'));
 
 function utcTime(value){
@@ -16,7 +17,7 @@ export async function readWooWindow(read,path,bounds,pageCheck,stop=()=>false){
  if(after>=before)throw changed();
  const rows=[];
  let total,pages=1,last=0;
- // WooCommerce can shift explicit date filters into the WordPress site timezone.
+ // Filter the complete GMT census locally so adjacent windows share no gaps.
  for(let page=1;page<=pages;page++){
   if(stop())throw Error(translate('y1t'));
   const response=await read(path,{page,per_page:PAGE,orderby:'id',order:'asc',_fields:'id,date_modified_gmt'});
@@ -27,10 +28,10 @@ export async function readWooWindow(read,path,bounds,pageCheck,stop=()=>false){
    if(id<=last)throw changed();
    last=id;
    const time=utcTime(date_modified_gmt);
-   if(time>after&&time<before)rows.push([id,time]);
+   if(time>=after&&time<before)rows.push([id,time]);
   }
  }
- return {rows,fingerprint:await fingerprint(rows)};
+ return {rows,fingerprint:await fingerprint([WOO_WINDOW_VERSION,rows])};
 }
 
 export async function readWooWindowPage(read,path,proof,page,pageCheck){

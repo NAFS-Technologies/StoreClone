@@ -22,7 +22,7 @@ const FIELDS = [
 ];
 const COLUMNS = ['source_order_id', 'source_order_hash', 'match', 'review_reason', ...FIELDS];
 const VERDICTS = new Set(['matched', 'review', 'missing', 'ambiguous']);
-const REASONS = new Set(['invalid_source', 'destination_unavailable', 'unverified_reference', 'source_order_unavailable', 'destination_reference_mismatch']);
+const REASONS = new Set(['invalid_source', 'destination_unavailable', 'unverified_reference', 'source_order_unavailable', 'destination_reference_mismatch', 'source_changed', 'source_unrechecked', 'unverifiable_revision']);
 const ORDER_STATUSES = new Set(['completed', 'processing', 'on-hold', 'pending', 'cancelled', 'failed', 'refunded']);
 const sourceChanged = () => Object.assign(Error(translate('z4k')), {code:'SOURCE_CHANGED'});
 const AUDIT_TAG = /^scwoo-[a-f0-9]{48}$/;
@@ -48,9 +48,9 @@ function sameOrder(a, b) {
     a.total === b.total && a.currency === b.currency && a.status === b.status;
 }
 
-async function census(read, progress, expected) {
+async function census(read, progress) {
   const rows = [];
-  let previousId = 0, scanned = 0;
+  let previousId = 0;
   const fetchPage = async page => {
     const response = await read('orders', {page, per_page: PAGE, orderby: 'id', order: 'asc', _fields: PROJECTED_FIELDS});
     const count = pageCheck(response, page, PAGE);
@@ -58,17 +58,15 @@ async function census(read, progress, expected) {
   };
   const first = await fetchPage(1);
   const {total, pages} = first;
-  if (expected && total !== expected.length) throw sourceChanged();
   const collect = page => {
     if (page.total !== total || page.pages !== pages) throw sourceChanged();
     for (const value of page.body) {
       const row = project(value);
-      if (row.id <= previousId || expected && !sameOrder(row, expected[scanned])) throw sourceChanged();
-      if (!expected) rows.push(row);
-      scanned++;
+      if (row.id <= previousId) throw sourceChanged();
+      rows.push(row);
       previousId = row.id;
     }
-    progress(scanned, total);
+    progress(rows.length, total);
   };
   collect(first);
   for (let start = 2; start <= pages; start += CENSUS_CONCURRENCY) {
@@ -78,7 +76,7 @@ async function census(read, progress, expected) {
       collect(result.value);
     }
   }
-  if (scanned !== total) throw sourceChanged();
+  if (rows.length !== total) throw sourceChanged();
   return rows;
 }
 
@@ -145,6 +143,67 @@ function appendVerdict(output, counts, identity, record, modified) {
 
 const auditCounts = source => ({source, audited:0, matched:0, review:0, missing:0, ambiguous:0});
 
+async function compareDetails(read, reviewer, selected, context) {
+  let rows;
+  try {
+    rows = await readReferenceBatch(read,selected.map(({row})=>row.id));
+  } catch {
+    context.checkStop();
+    for (const {evidence} of selected) evidence.reason='source_unrechecked';
+    return;
+  }
+  const actual = new Map(rows.map(row=>[row.id,row]));
+  const comparable = [];
+  for (const item of selected) {
+    const row = actual.get(item.row.id);
+    if (row && sameOrder(project(row),item.row)) comparable.push({...item, detailed:row});
+    else item.evidence.reason='source_changed';
+  }
+  if (!comparable.length) return;
+  const proofs = await Promise.all(comparable.map(({detailed})=>fingerprint(detailed)));
+  const records = await reviewer({rows:comparable.map(item=>item.detailed),read,...context});
+  context.checkStop();
+  if (!Array.isArray(records) || records.length!==comparable.length || records.some((record,i)=>record?.id!==comparable[i].row.id)) throw sourceChanged();
+  for (const [i, {evidence}] of comparable.entries()) {
+    evidence.record=records[i];
+    evidence.proof=proofs[i];
+  }
+}
+
+async function recheckBatch(read, source, evidence, offset, checkStop) {
+  const pinned = source.slice(offset,offset+PAGE);
+  let rows;
+  try {
+    rows = await readReferenceBatch(read,pinned.map(({id})=>id),PROJECTED_FIELDS);
+  } catch {
+    checkStop();
+    return false;
+  }
+  const observed = new Map(rows.map(row=>[row.id,project(row)]));
+  const details = new Map();
+  for (const [i, row] of pinned.entries()) {
+    const result = evidence[offset+i];
+    if (!sameOrder(row,observed.get(row.id))) result.reason='source_changed';
+    if (result.reason) continue;
+    if (result.proof) details.set(row.id,result);
+    else result.checked=true;
+  }
+  if (details.size) {
+    try {
+      const full = await readReferenceBatch(read,[...details.keys()]);
+      const hashes = new Map(await Promise.all(full.map(async row=>[row.id,await fingerprint(row)])));
+      for (const [id, result] of details) {
+        if (hashes.get(id)===result.proof) result.checked=true;
+        else result.reason='source_changed';
+      }
+    } catch {
+      checkStop();
+      for (const result of details.values()) result.reason='source_unrechecked';
+    }
+  }
+  return true;
+}
+
 export async function prepareOrderAuditCsv(conn, {
   query = adminQuery, fetcher = fetch, reviewPage, expectedDomain,
   loadIdentity = loadShopifyOrderIndex,
@@ -168,7 +227,8 @@ export async function prepareOrderAuditCsv(conn, {
     return {hash, candidate:!eligible || await identity.hasCandidate?.(row, hash) !== false};
   };
   const counts = auditCounts(source.length);
-  const coverage = {details:0, indexedMissing:0};
+  const coverage = {details:0,indexedMissing:0,sourceVerified:0,sourceChanged:0,sourceUnrechecked:0,complete:false};
+  const evidence = [];
   const batchSize = identity ? 10 * PAGE : PAGE;
   for (let offset = 0; offset < source.length; offset += batchSize) {
     const pinned = source.slice(offset, offset + batchSize), classified = [];
@@ -176,35 +236,49 @@ export async function prepareOrderAuditCsv(conn, {
       checkStop();
       classified.push(...await Promise.all(pinned.slice(start, start + PAGE).map(classify)));
     }
-    const candidates = pinned.filter((_, i) => classified[i].candidate), details = new Map();
+    const candidates = [];
+    for (const [i,{hash,candidate}] of classified.entries()) {
+      const result={hash};
+      evidence.push(result);
+      if (candidate) candidates.push({row:pinned[i], evidence:result});
+    }
     for (let start = 0; start < candidates.length; start += PAGE) {
-      const requested = candidates.slice(start, start + PAGE);
-      const response = await read('orders', {page: 1, per_page: requested.length, orderby: 'id', order: 'asc', include: requested.map(row => row.id).join(',')});
-      if (pageCheck(response, 1, requested.length).total !== requested.length || response.body.some((row, i) => !sameOrder(project(row), requested[i]))) throw sourceChanged();
-      const records = await reviewer({rows: response.body, read, query: readOnlyQuery, shop, stop, origin: conn.url});
-      checkStop();
-      if (!Array.isArray(records) || records.length !== requested.length || records.some((record, i) => record?.id !== requested[i].id)) throw sourceChanged();
-      for (const record of records) details.set(record.id, record);
+      await compareDetails(read,reviewer,candidates.slice(start,start+PAGE),{query:readOnlyQuery,shop,stop,origin:conn.url,checkStop});
     }
-    coverage.details += details.size;
-    coverage.indexedMissing += pinned.length - details.size;
-    for (const [i, {id, modified}] of pinned.entries()) {
-      const {hash, candidate} = classified[i];
-      const record = candidate ? details.get(id) : {match:'missing'};
-      appendVerdict(output,counts,[id,hash],record,modified);
-    }
-    progress({phase: 'audit', done: counts.audited, total: counts.source});
+    progress({phase:'audit',done:evidence.length,total:source.length});
   }
-  await census(read, (done, total) => progress({phase: 'verify', done, total}), source);
+  // Recheck only starting source IDs. New orders cannot shift a pinned page or enter this report.
+  const span=PAGE*CENSUS_CONCURRENCY;
+  for (let start=0; start<source.length; start+=span) {
+    checkStop();
+    const work=Array.from({length:Math.min(CENSUS_CONCURRENCY,Math.ceil((source.length-start)/PAGE))},(_,i)=>recheckBatch(read,source,evidence,start+i*PAGE,checkStop));
+    const results=await Promise.allSettled(work);
+    checkStop();
+    for (const result of results) if (result.status==='rejected') throw result.reason;
+    progress({phase:'verify',done:Math.min(start+span,source.length),total:source.length});
+    if (results.some(result=>!result.value)) break;
+  }
   await identity?.verify?.();
-  if (counts.audited !== source.length) throw sourceChanged();
   await verifyShop();
+  for (const [i,{id,modified}] of source.entries()) {
+    checkStop();
+    const row=evidence[i], reason=row.reason||(modified===null?'unverifiable_revision':!row.checked?'source_unrechecked':'');
+    if (reason==='source_changed') coverage.sourceChanged++;
+    else if (reason) coverage.sourceUnrechecked++;
+    else {
+      coverage.sourceVerified++;
+      if (row.record) coverage.details++;
+      else coverage.indexedMissing++;
+    }
+    appendVerdict(output,counts,[id,row.hash],reason?{match:'review',reason}:row.record||{match:'missing'},reason?undefined:modified);
+  }
+  coverage.complete=coverage.sourceVerified===source.length;
   output.flush();
   return {shop, counts, coverage, files:output.files, sourceFingerprint};
 }
 
-async function readReferenceBatch(read, ids) {
-  const response = await read('orders', {page:1, per_page:ids.length, orderby:'id', order:'asc', include:ids.join(',')});
+async function readReferenceBatch(read, ids, fields) {
+  const response = await read('orders', {page:1, per_page:ids.length, orderby:'id', order:'asc', include:ids.join(','), ...(fields?{_fields:fields}:{})});
   const {total} = pageCheck(response,1,ids.length);
   const requested = new Set(ids);
   if (total > ids.length || response.body.some(row => !requested.has(row.id))) throw sourceChanged();

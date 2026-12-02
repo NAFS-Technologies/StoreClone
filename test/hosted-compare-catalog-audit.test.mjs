@@ -27,7 +27,8 @@ function variant(id, shade, sku, quantity = 7) {
 
 function sourceProduct(variants, id = 1, slug = 'rose') {
   return {
-    id, sourceId: 'woo:' + id, raw: {id, status: 'publish', type: 'variable', slug, date_modified_gmt: stamp},
+    id, sourceId: 'woo:' + id, variationEvidence: 'verified',
+    raw: {id, name: 'Rose', status: 'publish', type: 'variable', slug, date_modified_gmt: stamp},
     expected: {
       handle: slug, title: 'Rose', descriptionHtml: '<p>Rose</p>', vendor: 'Acme', productType: 'Face', tags: ['pink', 'rose'],
       seo: {title: 'Rose', description: 'Rose formula'}, files: [file],
@@ -81,6 +82,8 @@ test('reads effective stock and option changes with identical source timestamps'
   let [product, child] = compareCatalogAudit(source([expected]), target);
   assert.equal(product.match, 'matched');
   assert.equal(child.match, 'matched');
+  assert.equal(product.comparison_authority, 'source_marker');
+  assert.equal(child.comparison_authority, 'source_marker');
   assert.equal(child.pairing, 'options_and_sku');
   assert.equal(child.dimensions_match, 'matched');
   const revised = sourceProduct([variant(11, 'Pale pink', 'ROSE-1', 9)]);
@@ -115,16 +118,74 @@ test('option-only pairing reports SKU changes and preserves genuine cross-produc
   assert.equal(child.barcodes_match, 'different');
 });
 
-test('same-handle candidates never establish ownership, even if title and SKU match', () => {
+test('qualified unlinked products expose provisional fields without establishing ownership', () => {
+  const deep = variant(22, 'Deep', 'ROSE-2');
+  deep.raw.global_unique_id = deep.expected.barcode = '56789';
+  const expected = sourceProduct([variant(11, 'Pink', 'ROSE-1'), deep]);
+  const existing = nativeProduct(101, [nativeVariant(111, 'Pink', 'ROSE-1'), nativeVariant(122, 'Deep', 'ROSE-2', '56789')], {identity: null});
+  expected.raw.name = expected.expected.title = 'Ｒｏｓｅ — Palette';
+  existing.title = 'Rose - Palette';
+  existing.variants[1].price = '29';
+  const [product, first, second, ...extras] = compareCatalogAudit(source([expected]), destination([existing]));
+  assert.deepEqual(extras, []);
+  assert.equal(product.shopify_product_id, existing.id);
+  assert.equal(product.legacy_handle_candidate_ids, existing.id);
+  assert.equal(product.title_match, 'provisional_different');
+  assert.equal(product.description_match, 'provisional_matched');
+  assert.equal(first.shopify_variant_id, existing.variants[0].id);
+  assert.equal(first.pairing, 'options_and_sku');
+  assert.equal(first.price_match, 'provisional_matched');
+  assert.equal(second.price_match, 'provisional_different');
+  assert.ok([product, first, second].every(row => row.ownership === 'unverified' && row.match === 'provisional' &&
+    row.comparison_authority === 'legacy_candidate' && !Object.values(row).includes('matched')));
+});
+
+test('conflicting or unverifiable marker evidence blocks a legacy comparison', () => {
   const expected = sourceProduct([variant(11, 'Pink', 'ROSE-1')]);
-  for (const identity of [null, marker(2), {value: JSON.stringify(['https://different.example', 'woo:1'])}]) {
+  for (const identity of [marker(2), {value: 'bad JSON'}, {value: JSON.stringify(['https://different.example', 'woo:1'])}]) {
     const existing = nativeProduct(101, [nativeVariant(111, 'Pink', 'ROSE-1')], {identity});
     const rows = compareCatalogAudit(source([expected]), destination([existing]));
     assert.equal(rows[0].match, 'unverified');
     assert.equal(rows[0].shopify_product_id, '');
     assert.equal(rows[0].legacy_handle_candidate_ids, existing.id);
     assert.equal(rows[1].shopify_variant_id, '');
+    assert.ok(rows.every(row => row.comparison_authority !== 'legacy_candidate'));
   }
+});
+
+test('legacy pairing requires the full current link evidence and holds mixed identifiers', async t => {
+  for (const [name, change] of [
+    ['noncanonical slug', (expected) => { expected.raw.slug = 'different'; }],
+    ['different normalized title', (expected) => { expected.raw.name = 'Other'; }],
+    ['private source', (expected) => { expected.raw.status = 'private'; }],
+    ['incomplete source', (expected) => { expected.variationEvidence = 'unverified'; }],
+    ['missing marker evidence', (_expected, existing) => { delete existing.metafield; }],
+    ['extra target variant', (_expected, existing) => { existing.variants.push(nativeVariant(112, 'Blue', 'OTHER', '56789')); }],
+    ['blank SKU', (expected, existing) => { expected.variants[0].raw.sku = existing.variants[0].sku = ''; }],
+    ['option disagreement', (_expected, existing) => { existing.variants[0].selectedOptions[0].value = 'Deep'; }],
+    ['nonexact SKU', (_expected, existing) => { existing.variants[0].sku = 'ROSE-1 '; }],
+    ['reused source slug', (_expected, _existing, sourceRows) => { sourceRows.push(sourceProduct([variant(22, 'Deep', 'OTHER')], 2)); }],
+    ['reused source SKU', (_expected, _existing, sourceRows) => { sourceRows.push(sourceProduct([variant(22, 'Deep', 'rose-1')], 2, 'other')); }],
+    ['reused Shopify SKU', (_expected, _existing, _sourceRows, destRows) => {
+      destRows.push(nativeProduct(102, [nativeVariant(112, 'Deep', 'rose-1', '56789')], {handle: 'other', identity: marker(2)}));
+    }],
+    ['conflicting barcode within a product', (expected, existing) => {
+      const deep = variant(22, 'Deep', 'ROSE-2');
+      deep.raw.global_unique_id = deep.expected.barcode = '56789';
+      expected.variants.push(deep);
+      existing.variants[0].barcode = '56789';
+      existing.variants[0].barcodes = connection([{value:'56789'}]);
+      existing.variants.push(nativeVariant(112, 'Deep', 'ROSE-2'));
+    }],
+  ]) await t.test(name, () => {
+    const expected = sourceProduct([variant(11, 'Pink', 'ROSE-1')]);
+    const existing = nativeProduct(101, [nativeVariant(111, 'Pink', 'ROSE-1')], {identity:null});
+    const sourceRows = [expected], destRows = [existing];
+    change(expected, existing, sourceRows, destRows);
+    const rows = compareCatalogAudit(source(sourceRows), destination(destRows));
+    assert.equal(rows[0].shopify_product_id, '');
+    assert.ok(rows.every(row => row.comparison_authority !== 'legacy_candidate'));
+  });
 });
 
 test('duplicate parent markers and swapped variant keys never claim Shopify IDs', () => {

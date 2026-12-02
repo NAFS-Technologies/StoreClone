@@ -37,6 +37,9 @@ test('customer CSV holds shared identity groups and preserves matching Shopify p
     {...customer(10,'first-only@example.test'),first_name:'First'},customer(11,'nameless@example.test'),
     {...customer(12,'link@example.test'),first_name:'https://example.test',last_name:'Link'},
     {...customer(13,'district@example.test'),first_name:'District',last_name:'Example',billing:{country:'BD',address_1:'District street',state:'BD-13'}},
+    customer(14,'invalid contact'),
+    {...customer(15,'multi-district@example.test'),first_name:'District',last_name:'Example',
+      billing:{country:'BD',address_1:'District street',state:'BD-13'},shipping:{country:'BD',address_1:'Second street'}},
   ];
   const seen=[];
   const result=await prepareMissingCustomerCsv(conn,{
@@ -44,15 +47,19 @@ test('customer CSV holds shared identity groups and preserves matching Shopify p
     fetcher:async(url,options)=>{assert.match(url,/\/wp-json\/wc\/v3\/customers\?/);assert.equal(options.credentials,'omit');return customerResponse(url,rows)},
     progress:(read,total)=>seen.push([read,total]),maxBytes:520,
   });
-  assert.deepEqual(seen,[[13,13]]);
-  assert.deepEqual(result.counts,{source:13,destination:2,existing:2,conflicts:3,multipleAddresses:1,invalid:5,eligible:2});
+  assert.deepEqual(seen,[[15,15]]);
+  assert.deepEqual(result.counts,{source:15,destination:2,existing:2,conflicts:3,multipleAddresses:2,invalid:6,eligible:2});
+  assert.deepEqual(result.eligibility,{
+    nativeEligible:7,normalizationHold:1,districtHold:2,
+    csvOnly:{multipleAddresses:1,missingNames:2,urlNames:1,formulaText:1}
+  });
   assert.equal(result.files.length,2);
   assert.ok(result.files.every(file=>file.rows===1&&file.bytes===Buffer.byteLength(file.csv)&&file.bytes<=520));
   const text=result.files.map(file=>file.csv).join('');
   assert.match(text,/First Name,Last Name,Email,Phone,Accepts Email Marketing,Accepts SMS Marketing/);
   assert.match(text,/"মিনা","দাস","ready@example.test","\+8801733333333","no","no"/);
   assert.match(text,new RegExp(await tag(7)));
-  assert.doesNotMatch(text,/"(?:existing@|duplicate-|other@|addresses@|invalid@|changed@|first-only@|nameless@|link@|district@)|fixture-secret/);
+  assert.doesNotMatch(text,/"(?:existing@|duplicate-|other@|addresses@|invalid@|changed@|first-only@|nameless@|link@|district@|multi-district@)|fixture-secret/);
 });
 
 test('customer CSV rejects incomplete inventory and a repeated source ID',async()=>{

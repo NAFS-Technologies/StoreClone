@@ -119,6 +119,10 @@ function CustomerAudit(){
       {missingMode?<>
        <s-text>{report.counts.eligible} ready · {report.counts.existing} existing</s-text>
        <s-text>{report.counts.conflicts} identity conflicts · {report.counts.multipleAddresses} with multiple addresses · {report.counts.invalid} unsupported</s-text>
+       {report.eligibility&&<>
+        <s-text>{report.eligibility.nativeEligible} missing customers pass StoreClone’s direct import prechecks.</s-text>
+        <s-text>{report.eligibility.districtHold} have a Bangladesh district Shopify cannot preserve on a customer address · {report.eligibility.normalizationHold} have unsupported contact or address data</s-text>
+       </>}
       </>:<s-text>{report.counts.matched} matched · {report.counts.missing} missing · {report.counts.review} review</s-text>}
      </>}
      {file&&<>

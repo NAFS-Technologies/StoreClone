@@ -23,6 +23,8 @@ Open **Customers → More actions → StoreClone customer audit** in Shopify Adm
 
 Open **Products → More actions → StoreClone catalog audit** to compare current WooCommerce products and variants with their Shopify records. Choose a Shopify location to verify available quantities. Select **Include collections and their members** to check WooCommerce categories, brands and Shopify collection membership. The CSV includes field results, unmatched records and duplicate identifier evidence.
 
+For older WooCommerce imports, the catalog CSV can show provisional comparisons when handle, title and unique variant evidence agree. Verify the source link before using these records in a sync.
+
 Select **Shopify storefront** as the source platform for a comparison to a public Shopify source. The report separates exact source links, legacy candidates, and the source catalog outside the observed import footprint. It can check members of corresponding collections. Public data leaves exact stock, hidden records, native video and image byte identity unverified.
 
 For WooCommerce, **Include product redirects** verifies stored Shopify paths and targets for current mapped product permalinks. Public redirect delivery and historical plugin rules are outside the comparison.
@@ -32,6 +34,8 @@ Use **Audit data** in the same action to check public WordPress pages and posts 
 If a storefront feed or file lookup stops partway, the report retains completed checks and flags the outstanding records. Collection membership needs a complete public product feed.
 
 Open **Orders → More actions → StoreClone order audit** for the read-only historical comparison. The audit reconciles source orders against a verified Shopify order census. CSVs contain source identifiers and field verdicts. They omit names, contact details and addresses.
+
+The full audit rechecks the source orders observed at the start. If some orders change or cannot be reread, the report retains verified comparisons and marks the affected rows for review. A partial report leaves the full source scope open.
 
 Select **Previously imported StoreClone orders** to check tagged orders without reading the full WooCommerce history. StoreClone verifies each source link against its recorded marker before comparing fields. Unresolved links appear in review.
 
@@ -75,6 +79,8 @@ Use **Additional data → Add collection members** to preview one WooCommerce ca
 Open **Incremental migration**, authorize the same WooCommerce source, select modules and choose **Use last reconciled change window**. The window covers modified orders, order reconciliation and mapped product updates only, with a five-minute overlap. A module advances its saved timestamp only when all its records have been accounted for without exceptions; interrupted/demo runs and gaps cannot advance it. If no common timestamp exists, enter both UTC dates manually or scan without a window. Only the most recent source's watermarks are retained. Catalog and customer modules still scan the source; reviews are explicit CSV exports with a stable source review ID for external deduplication. Existing orders with lifecycle differences remain reconciliation exceptions by default. A separate experimental opt-in can record a full missing historical manual payment with the original processed date only on an already mapped, exactly matching unpaid order with no transactions, no refunds and matching fulfillment, currency and outstanding balance. It omits the amount argument for non-Plus stores and verifies the resulting transaction. A separate lifecycle option is restricted to Shopify partner development stores. It can reconcile an exactly matched unpaid cancellation, complete single-location merchant-managed fulfillment or one missing offline refund with a verified manual payment parent. Other cases remain review-only, including all production-store lifecycle writes. Merchant-managed fulfillment permission must be approved. No customer notifications, restocking or live payment gateway refunds are requested. A complete product scan reports mapped destination products absent from the source without deleting or archiving them. Phone-only creation requires a valid international phone; ambiguous phone matches require review. Nothing is deleted automatically.
 
 Review exports now include a separate non-PII manifest. Upload only manifests for batches actually imported in the selected destination review app. Unchanged reviews are skipped and edited reviews are flagged for a manual update. Uploads are memory-only and must be repeated when resuming. Use Judge.me or another review application's official CSV import; Judge.me requires its private API token to be server-side and its create endpoint cannot preserve full review history. Existing coupons are reconciled by source identity and exact code. The optional update path modifies only inactive, unused, store-wide amounts and usage limits; restricted, activated, renamed or unmapped discounts require review.
+
+Change windows include the UTC start and exclude the UTC end. Saved timestamps from the earlier boundary rules require a fresh baseline. Close any earlier windowed checkpoint through StoreClone's recovery flow and preview the new window before running it.
 
 ## Checkpoints and recovery
 
