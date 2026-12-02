@@ -67,10 +67,11 @@ try{
    window.__catalogReads=catalogReads;
    window.__catalogSourceReads=catalogSourceReads;
    window.__wooStamps=wooStamps;
-   const orderReads=[],orderSourceReads=[];
+   const orderReads=[],orderSourceReads=[],orderContactIds=[];
    let orderDetailReads=0;
    window.__orderReads=orderReads;
    window.__orderSourceReads=orderSourceReads;
+   window.__orderContactIds=orderContactIds;
    const discountReads=[];
    window.__discountReads=discountReads;
    const districtReads=[],districtIncludes=[];
@@ -180,6 +181,7 @@ try{
    const indexedOrder={...auditIdentity,name:'#73',updatedAt:orderUpdated,processedAt:'2020-01-01T12:00:00Z',
     totalPriceSet:indexedTotal,currentTotalPriceSet:indexedTotal};
    const importedOrderReference={...indexedOrder,tags:['storeclone-woocommerce',auditTag],customAttributes:[{key:'WooCommerce order number',value:'73'}]};
+   const contactPreview=()=>orderAction&&sessionStorage.getItem('mock-order-contact-preview')==='yes';
    const historicalScopes=['read_orders','read_all_orders','read_products','read_customers'].map(handle=>({handle}));
    const orderCatalogProduct={...legacy,metafield:orderAction?catalogProduct.metafield:legacy.metafield};
    const extraProduct={id:'gid://shopify/Product/88',handle:'new-member',metafield:{value:JSON.stringify(['https://source.example.com','woo:88'])}};
@@ -293,6 +295,15 @@ try{
        else if(orderAction&&query.startsWith('query ImportedOrderReferencesPage')){
          if(variables.filter!=='tag:storeclone-woocommerce'||variables.after!==null)throw Error('Unexpected Shopify imported-order references page');
          data={shop:auditShop,orders:closedPage([importedOrderReference])};
+       }
+       else if(orderAction&&query.startsWith('query StoreCloneOrderContactOrders')){
+         if(!contactPreview()||JSON.stringify(variables.ids)!==JSON.stringify([importedOrderReference.id]))throw Error('Unexpected orders requested for contact review');
+         orderContactIds.push(variables.ids);
+         data={nodes:[{...importedOrderReference,currencyCode:'USD',presentmentCurrencyCode:'USD',cancelledAt:null,closed:false,closedAt:null,
+          displayFinancialStatus:'PAID',displayFulfillmentStatus:'UNFULFILLED',totalTaxSet:money('0.00'),currentTotalTaxSet:money('0.00'),
+          totalReceivedSet:money('10.00'),totalRefundedSet:money('0.00'),netPaymentSet:money('10.00'),phone:null,billingAddress:null,shippingAddress:null,
+          email:'fixture-buyer@example.com',customer:{id:'gid://shopify/Customer/90',defaultEmailAddress:{emailAddress:'fixture-buyer@example.com'},tags:[]},
+          transactionsCount:exactOne,transactions:[{kind:'SALE',status:'SUCCESS',gateway:'WooCommerce',processedAt:'2020-01-01T12:05:00Z',amountSet:money('10.00')}]}]};
        }
        else if(discountAction&&query.startsWith('query DiscountAuditShop'))data={shop:auditShop,currentAppInstallation:{accessScopes:[{handle:'read_discounts'}]}};
        else if(discountAction&&query.startsWith('query DiscountAuditDestination')){
@@ -513,7 +524,9 @@ try{
        const fault=sessionStorage.getItem('mock-order-recheck');
        if(include==='73'&&!fields&&params.get('per_page')==='1'){
          if(++orderDetailReads===2&&fault==='unrechecked')return new Response(null,{status:403});
-         return new Response(JSON.stringify([present]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+         const detail=contactPreview()?{...present,status:'processing',date_completed_gmt:null,customer_id:0,
+          shipping:{...present.billing,address_1:'Private shipping fixture road'}}:present;
+         return new Response(JSON.stringify([detail]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
        }
        if(fields!=='id,date_modified_gmt,number,date_created_gmt,total,currency,status'||
           (include?include!=='73,74'||params.get('per_page')!=='2':params.get('per_page')!=='100'))throw Error('Unexpected indexed order detail request');
@@ -1167,6 +1180,23 @@ try{
  for(const name of ['ImportedOrderReferencesCount','ImportedOrderReferencesPage','ImportedOrderMoney','OrderLineAudit'])assert.ok(targetedShopifyReads.includes(name),name);
  assert.ok(targetedShopifyReads.every(name=>!name?.startsWith('StoreCloneOrderIndex')));
  assert.deepEqual(targetedOrderEvidence.writes,[]);
+ await page.evaluate(()=>sessionStorage.setItem('mock-order-contact-preview','yes'));
+ assert.equal(await page.locator('s-option[value="contacts"]').innerText(),'Order contact recovery preview');
+ await field('Orders to audit','contacts');
+ await importedOrdersDownload.waitFor({state:'detached'});
+ await action('Preview order contact recovery');
+ await page.getByText('1 phone candidates · 0 shipping candidates',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('1 billing addresses unavailable for recovery · 0 held for review',{exact:true}).waitFor({state:'attached'});
+ const shippingTaxBanner=page.locator('s-banner[heading="Shipping tax review"]');
+ assert.equal(await shippingTaxBanner.innerText(),'1 shipping addresses held for tax review.');
+ const contactDownload=page.locator('s-button[download="storeclone-order-contact-audit-1.csv"]');
+ const contactCsv=decodeURIComponent((await contactDownload.getAttribute('href')).split(',').slice(1).join(','));
+ assert.doesNotMatch(contactCsv,/Private fixture|Private shipping fixture|fixture-buyer@example\.com|12025550197/);
+ assert.deepEqual(await csvRows(contactDownload),[{destination_order_id:'gid://shopify/Order/73',source_order_id:'73',source_order_hash:auditHash,
+  match:'review',review_reason:'',buyer_phone:'eligible',shipping_address:'tax_review',billing_address:'native_write_unavailable'}]);
+ const contactEvidence=await page.evaluate(()=>({ids:window.__orderContactIds,woo:window.__orderSourceReads.slice(-2),writes:window.__writes}));
+ assert.deepEqual(contactEvidence,{ids:[['gid://shopify/Order/73']],woo:[{fields:null,include:'73'},{fields:null,include:'73'}],writes:[]});
+ await page.evaluate(()=>sessionStorage.removeItem('mock-order-contact-preview'));
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);
  await page.goto(base+'/discount-audit');

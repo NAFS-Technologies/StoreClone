@@ -4,6 +4,7 @@ import {translate} from '../../app-home/src/i18n.js';
 import {fingerprint, positiveId} from '../../app-home/src/values.js';
 import {wooRead} from '../../app-home/src/woo.js';
 import {readImportedOrderReferences} from './imported-order-source.js';
+import {CONTACT_FIELDS,reviewOrderContacts} from './order-contact-audit.js';
 import {loadShopifyOrderIndex} from './shopify-order-index.js';
 
 const PAGE = 100;
@@ -29,6 +30,8 @@ const CATALOG_ISSUES = new Set([
 ]);
 const COLUMNS = ['source_order_id', 'source_order_hash', 'match', 'review_reason', ...FIELDS, ...CATALOG_COLUMNS];
 const VERDICTS = new Set(['matched', 'review', 'missing', 'ambiguous']);
+const CONTACT_VERDICTS = new Set(['matched','eligible','review','source_absent','tax_review','native_write_unavailable']);
+const CONTACT_REASONS = new Set(['customer_link_unverified','financial_state_unverified']);
 const REASONS = new Set(['invalid_source', 'destination_unavailable', 'unverified_reference', 'source_order_unavailable', 'destination_reference_mismatch', 'source_changed', 'source_unrechecked', 'unverifiable_revision', 'source_dependency_changed', 'source_dependency_unverified']);
 const ORDER_STATUSES = new Set(['completed', 'processing', 'on-hold', 'pending', 'cancelled', 'failed', 'refunded']);
 const sourceChanged = () => Object.assign(Error(translate('z4k')), {code:'SOURCE_CHANGED'});
@@ -152,8 +155,8 @@ async function auditContext(conn, {query, fetcher, reviewPage, expectedDomain, s
   return {checkStop,read,readOnlyQuery,shop,reviewer,verifyShop};
 }
 
-function csvOutput(maxBytes, name, extra = []) {
-  const header = [...extra, ...COLUMNS].join(',') + '\r\n';
+function csvOutput(maxBytes, name, extra = [], columns = COLUMNS) {
+  const header = [...extra, ...columns].join(',') + '\r\n';
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= header.length || maxBytes > FILE_BYTES) throw Error('Invalid order audit CSV size limit.');
   const files = [];
   let lines = [], bytes = header.length;
@@ -184,6 +187,24 @@ function appendVerdict(output, counts, identity, record, modified) {
   output.append([...identity, match, reason, ...fields, issue, ...sourceIds]);
   counts[match]++;
   counts.audited++;
+}
+
+function appendContactVerdict(output, counts, contacts, identity, record, modified) {
+  const reason = modified === null ? 'unverifiable_revision' :
+    REASONS.has(record.reason) || CONTACT_REASONS.has(record.reason) ? record.reason : '';
+  const fields = CONTACT_FIELDS.map(key => modified !== null && CONTACT_VERDICTS.has(record[key]) ? record[key] : 'review');
+  const [phone,shipping,billing] = fields;
+  const match = !reason && fields.every(status => status === 'matched' || status === 'source_absent') ? 'matched' : 'review';
+  output.append([...identity,match,reason,...fields]);
+  counts[match]++;
+  counts.audited++;
+  contacts.phoneEligible += phone === 'eligible';
+  contacts.shippingEligible += shipping === 'eligible';
+  contacts.billingUnavailable += billing === 'native_write_unavailable';
+  contacts.shippingTaxReview += shipping === 'tax_review';
+  contacts.phoneMatched += phone === 'matched';
+  contacts.shippingMatched += shipping === 'matched';
+  contacts.held += Boolean(reason || fields.includes('review'));
 }
 
 const auditCounts = source => ({source, audited:0, matched:0, review:0, missing:0, ambiguous:0});
@@ -334,8 +355,11 @@ export async function prepareImportedOrderAuditCsv(conn, {
   query = adminQuery, fetcher = fetch, reviewPage, expectedDomain,
   loadReferences = readImportedOrderReferences,
   progress = () => {}, stop = () => false, maxBytes = FILE_BYTES,
+  contactPreview = false,
 } = {}) {
-  const output = csvOutput(maxBytes,'storeclone-imported-order-audit',['destination_order_id']);
+  const output = contactPreview ? csvOutput(maxBytes,'storeclone-order-contact-audit',['destination_order_id'],[
+    'source_order_id','source_order_hash','match','review_reason',...CONTACT_FIELDS,
+  ]) : csvOutput(maxBytes,'storeclone-imported-order-audit',['destination_order_id']);
   const {checkStop,read,readOnlyQuery,shop,reviewer,verifyShop} = await auditContext(conn,{query,fetcher,reviewPage,expectedDomain,stop});
   const {references,count,verify} = await loadReferences(readOnlyQuery,shop,{stop});
   const destinations = new Set();
@@ -346,6 +370,7 @@ export async function prepareImportedOrderAuditCsv(conn, {
     destinations.add(ref.shopifyId);
     if (typeof ref.tag === 'string' && AUDIT_TAG.test(ref.tag)) tags.set(ref.tag,(tags.get(ref.tag)||0)+1);
   }
+  const referenceById = contactPreview ? new Map(references.map(reference => [reference.shopifyId,reference])) : null;
   progress({phase:'destination',done:count,total:count});
   const anchors = [], verified = [];
   for (const {shopifyId,tag,number,updatedAt} of references) {
@@ -368,7 +393,8 @@ export async function prepareImportedOrderAuditCsv(conn, {
     snapshots.push({ids,proof:await fingerprint(rows)});
     progress({phase:'source',done:offset+batch.length,total:verified.length});
     if (!rows.length) continue;
-    const records=await reviewer({rows,read,query:readOnlyQuery,shop,stop,origin:conn.url});
+    const records=await reviewer({rows,read,query:readOnlyQuery,shop,stop,origin:conn.url,
+      ...(contactPreview?{references:batch.map(({shopifyId})=>referenceById.get(shopifyId))}:{})});
     checkStop();
     if (!Array.isArray(records) || records.length!==rows.length || records.some((record,i)=>record?.id!==rows[i].id)) throw sourceChanged();
     const anchorsById=new Map(batch.map(anchor=>[anchor.id,anchor]));
@@ -384,9 +410,11 @@ export async function prepareImportedOrderAuditCsv(conn, {
     }
   }
   const counts = auditCounts(count);
+  const contacts = {phoneEligible:0,shippingEligible:0,billingUnavailable:0,shippingTaxReview:0,held:0,phoneMatched:0,shippingMatched:0};
   for (const {shopifyId,id,hash,record,modified} of anchors) {
     checkStop();
-    appendVerdict(output,counts,[shopifyId,id,hash],record,modified);
+    if (contactPreview) appendContactVerdict(output,counts,contacts,[shopifyId,id,hash],record,modified);
+    else appendVerdict(output,counts,[shopifyId,id,hash],record,modified);
   }
   progress({phase:'audit',done:counts.audited,total:count});
   let rechecked=0;
@@ -399,5 +427,9 @@ export async function prepareImportedOrderAuditCsv(conn, {
   await verify();
   await verifyShop();
   output.flush();
-  return {shop,counts,files:output.files,imported:{tagged:count,linked,unresolved:count-linked}};
+  return {shop,counts,files:output.files,imported:{tagged:count,linked,unresolved:count-linked},...(contactPreview?{contacts}:{})};
+}
+
+export function prepareOrderContactAuditCsv(conn,options={}) {
+  return prepareImportedOrderAuditCsv(conn,{...options,contactPreview:true,reviewPage:reviewOrderContacts});
 }

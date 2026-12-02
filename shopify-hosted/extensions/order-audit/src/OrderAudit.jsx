@@ -2,7 +2,7 @@ import {render} from 'preact';
 import {useEffect, useMemo, useRef, useState} from 'preact/hooks';
 import {WooConnect} from '../../app-home/src/WooConnect.jsx';
 import {csvDownloadUrl} from '../../app-home/src/workspace.js';
-import {prepareImportedOrderAuditCsv, prepareOrderAuditCsv} from './order-audit.js';
+import {prepareImportedOrderAuditCsv, prepareOrderAuditCsv, prepareOrderContactAuditCsv} from './order-audit.js';
 
 export default async () => render(<OrderAudit />, document.body);
 
@@ -17,6 +17,8 @@ function OrderAudit() {
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const active = useRef(true), stop = useRef(false), running = useRef(false);
+  const contactPreview = scope === 'contacts';
+  const contacts = report?.contacts;
   const file = report?.files[part];
   const href = useMemo(() => file ? csvDownloadUrl(file.csv) : '', [file]);
 
@@ -35,7 +37,8 @@ function OrderAudit() {
     setPart(0);
     setStatus('Checking historical order access');
     try {
-      const prepare = scope === 'imported' ? prepareImportedOrderAuditCsv : prepareOrderAuditCsv;
+      const prepare = contactPreview ? prepareOrderContactAuditCsv :
+        scope === 'imported' ? prepareImportedOrderAuditCsv : prepareOrderAuditCsv;
       const result = await prepare(connection, {
         stop: () => stop.current,
         progress: ({phase, done, total}) => {
@@ -53,7 +56,8 @@ function OrderAudit() {
     } catch (cause) {
       if (active.current && !stop.current) setError(cause.code === 'SOURCE_CHANGED'
         ? 'WooCommerce orders changed during verification. The full report could not be verified.'
-        : cause.message || 'The order audit could not finish.');
+        : contactPreview ? 'The order contact recovery preview could not finish. Try again.'
+          : cause.message || 'The order audit could not finish.');
     } finally {
       running.current = false;
       if (active.current) setBusy(false);
@@ -62,13 +66,15 @@ function OrderAudit() {
 
   return <s-admin-action heading="StoreClone order audit">
     <s-stack gap="base">
-      <s-paragraph>Compare historical WooCommerce orders with this Shopify store. Keep this dialog open until the field audit is ready.</s-paragraph>
+      <s-paragraph>{contactPreview ? 'Preview phone and shipping recovery for previously imported orders. This is a read-only check.' :
+        'Compare historical WooCommerce orders with this Shopify store. Keep this dialog open until the field audit is ready.'}</s-paragraph>
       {error && <s-banner tone="critical">{error}</s-banner>}
       {!connection ? <WooConnect disabled={busy} source={source} setSource={setSource} session={session} setSession={setSession} onConnect={setConnection} /> : <>
         <s-text>Source {connection.url}</s-text>
         <s-select label="Orders to audit" value={scope} disabled={busy} onChange={event => { setScope(event.currentTarget.value); setReport(null); setError(''); }}>
           <s-option value="all">All historical WooCommerce orders</s-option>
           <s-option value="imported">Previously imported StoreClone orders</s-option>
+          <s-option value="contacts">Order contact recovery preview</s-option>
         </s-select>
         {busy && <s-text>{status}</s-text>}
         {report && <>
@@ -78,7 +84,14 @@ function OrderAudit() {
           {report.coverage?.complete === false && <s-banner tone="warning" heading="Some source orders need another check">
             {report.coverage.sourceVerified} verified on recheck · {report.coverage.sourceChanged} changed · {report.coverage.sourceUnrechecked} could not be rechecked. Download the CSV for verified field results and rows that need review.
           </s-banner>}
-          <s-text>{report.counts.matched} matched · {report.counts.missing} missing · {report.counts.ambiguous} ambiguous · {report.counts.review} review</s-text>
+          {contacts ? <>
+            <s-text>{contacts.phoneEligible} phone candidates · {contacts.shippingEligible} shipping candidates</s-text>
+            <s-text>{contacts.phoneMatched} matching phones · {contacts.shippingMatched} matching shipping addresses</s-text>
+            <s-text>{contacts.billingUnavailable} billing addresses unavailable for recovery · {contacts.held} held for review</s-text>
+            {contacts.shippingTaxReview ? <s-banner tone="warning" heading="Shipping tax review">
+              {contacts.shippingTaxReview} shipping addresses held for tax review.
+            </s-banner> : <s-text>0 shipping addresses held for tax review</s-text>}
+          </> : <s-text>{report.counts.matched} matched · {report.counts.missing} missing · {report.counts.ambiguous} ambiguous · {report.counts.review} review</s-text>}
           {file && <>
             {report.files.length > 1 && <s-select label="Order audit CSV file" value={String(part)} onChange={event => setPart(Number(event.currentTarget.value))}>
               {report.files.map((row, index) => <s-option key={row.name} value={String(index)}>File {index + 1} · {row.rows} orders</s-option>)}
@@ -89,7 +102,7 @@ function OrderAudit() {
       </>}
     </s-stack>
     {connection && <s-button slot="primary-action" variant="primary" disabled={busy} loading={busy} onClick={audit}>
-      {scope === 'imported' ? 'Audit previously imported orders' : 'Audit all historical orders'}
+      {contactPreview ? 'Preview order contact recovery' : scope === 'imported' ? 'Audit previously imported orders' : 'Audit all historical orders'}
     </s-button>}
     <s-button slot="secondary-actions" onClick={() => { stop.current = true; globalThis.shopify.close(); }}>Close</s-button>
   </s-admin-action>;
