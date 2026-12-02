@@ -1054,7 +1054,10 @@ try{
  await action('Continue to data selection');
  const auditLocation='gid://shopify/Location/44';
  await page.locator('s-option[value="'+auditLocation+'"]').waitFor({state:'attached'});
- assert.equal(await page.locator('s-select[label="Shopify inventory location"]').evaluate(el=>el.value),'');
+ const inventoryLocationSelect=page.locator('s-select[label="Shopify inventory location"]');
+ const noInventoryLocation=await inventoryLocationSelect.locator('s-option').filter({hasText:'Skip location quantities'}).getAttribute('value');
+ assert.equal(noInventoryLocation,'none');
+ assert.equal(await inventoryLocationSelect.evaluate(el=>el.value),noInventoryLocation);
  await field('Shopify inventory location',auditLocation);
  const includeCollections=page.locator('s-checkbox[label="Include collections and their members"]');
  assert.equal(await includeCollections.evaluate(el=>el.checked),false);
@@ -1143,6 +1146,14 @@ try{
  assert.deepEqual([legacyVariant.match,legacyVariant.pairing,legacyVariant.price_match],['provisional','options_and_sku','provisional_matched']);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await page.evaluate(()=>sessionStorage.removeItem('mock-legacy-catalog'));
+ const readInventoryCalls=()=>page.evaluate(()=>window.__catalogReads.filter(row=>/^StoreCloneCatalog(?:Inventory|Location)$/.test(row.name)).length);
+ const inventoryCallsBeforeSkip=await readInventoryCalls();
+ await field('Shopify inventory location',noInventoryLocation);
+ await catalogDownload.waitFor({state:'detached'});
+ await action('Audit all products');
+ await catalogDownload.waitFor({state:'attached'});
+ assert.equal((await csvRows(catalogDownload))[1].available_quantity_match,'unverified');
+ assert.equal(await readInventoryCalls(),inventoryCallsBeforeSkip);
  await field('Audit data','content');
  await catalogDownload.waitFor({state:'detached'});
  await action('Audit WordPress content');
@@ -1172,7 +1183,7 @@ try{
  assert.deepEqual([unavailableAttachment.source_id,unavailableAttachment.association_match],['999','source_unavailable']);
  await field('Audit data','stock');
  const stockAction=page.locator('s-button[slot="primary-action"]').filter({hasText:'Audit stock and SKU owners'});
- await field('Shopify inventory location','');
+ await field('Shopify inventory location',noInventoryLocation);
  assert.equal(await stockAction.evaluate(el=>el.disabled),true);
  await field('Shopify inventory location',auditLocation);
  await action('Audit stock and SKU owners');

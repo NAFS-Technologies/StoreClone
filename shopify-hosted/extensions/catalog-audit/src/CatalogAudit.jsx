@@ -140,8 +140,12 @@ function CatalogAudit() {
         {stockAudit && <s-text-area label="WooCommerce product IDs" rows={3} value={stockIds} error={stockIdError} disabled={busy}
           details="Enter up to 25 parent product IDs, separated by commas or spaces. Variations are included."
           onInput={event => { setStockIds(event.currentTarget.value); setStockIdError(''); setError(''); setReport(null); }} />}
-        {(scope === 'catalog' || stockAudit) && <s-select label="Shopify inventory location" value={location} disabled={busy} onChange={event => { setLocation(event.currentTarget.value); setReport(null); }}>
-          <s-option value="">{stockAudit ? 'Choose a location' : 'Skip location quantities'}</s-option>
+        {(scope === 'catalog' || stockAudit) && <s-select label="Shopify inventory location" value={location || 'none'} disabled={busy} onChange={event => {
+          const value = event.currentTarget.value;
+          setLocation(value === 'none' ? '' : value);
+          setReport(null);
+        }}>
+          <s-option value="none">{stockAudit ? 'Choose a location' : 'Skip location quantities'}</s-option>
           {locations.map(option => <s-option key={option.id} value={option.id}>{option.name}</s-option>)}
         </s-select>}
         {scope === 'catalog' && <>

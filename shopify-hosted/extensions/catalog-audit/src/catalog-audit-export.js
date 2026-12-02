@@ -5,7 +5,7 @@ import {compareCatalogAudit} from './compare-catalog-audit.js';
 import {compareCollectionAudit} from './compare-collection-audit.js';
 import {readContentAudit} from './content-audit.js';
 import {readRedirectAudit} from './redirect-audit.js';
-import {readShopifyCatalog} from './shopify-catalog-audit.js';
+import {gidNumber, readShopifyCatalog} from './shopify-catalog-audit.js';
 import {readShopifyCollections} from './shopify-collection-audit.js';
 import {readTargetedStockAudit} from './targeted-stock-audit.js';
 import {compareStorefrontCatalogAudit, readStorefrontCatalogAudit} from './storefront-catalog-audit.js';
@@ -44,6 +44,7 @@ export function catalogAuditFiles(rows, limit = FILE_BYTES, prefix = 'storeclone
 }
 
 export async function prepareCatalogAudit(conn, {query = adminQuery, fetcher = fetch, location = '', includeCollections = false, includeRedirects = false, stop = () => false, onProgress = () => {}} = {}) {
+  if (location) gidNumber(location, 'Location');
   const {shop} = await query(TARGET);
   const source = await readWooCatalogAudit(conn, {fetcher, stop, onProgress});
   onProgress({phase: 'shopify'});

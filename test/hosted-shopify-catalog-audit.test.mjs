@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {parse} from 'graphql';
+import {prepareCatalogAudit} from '../shopify-hosted/extensions/catalog-audit/src/catalog-audit-export.js';
 import {readShopifyCatalog} from '../shopify-hosted/extensions/catalog-audit/src/shopify-catalog-audit.js';
 
 const gid = (type, id) => `gid://shopify/${type}/${id}`;
@@ -8,6 +9,12 @@ const stamp = '2026-11-29T08:00:00Z';
 const shop = {id: gid('Shop', 1), name: 'Audit store', myshopifyDomain: 'audit-test.myshopify.com', currencyCode: 'BDT'};
 const location = gid('Location', 10);
 const exact = count => ({count, precision: 'EXACT'});
+test('rejects invalid location controls before asking Shopify or reading WooCommerce', async () => {
+  let requests = 0;
+  const request = () => { requests++; };
+  await assert.rejects(prepareCatalogAudit({}, {location:'Skip location quantities',query:request,fetcher:request}), /invalid Location ID/);
+  assert.equal(requests,0);
+});
 const media = (nodes = [], cursor = null) => ({nodes, pageInfo: {hasNextPage: cursor !== null, endCursor: cursor}});
 const barcodes = (values = [], hasNextPage = false) => ({nodes: values.map(value => ({value, type: null})), pageInfo: {hasNextPage}});
 const image = id => ({id: gid('MediaImage', id), status: 'READY', mediaContentType: 'IMAGE', image: {url: 'https://cdn.shopify.com/sample.png'}});

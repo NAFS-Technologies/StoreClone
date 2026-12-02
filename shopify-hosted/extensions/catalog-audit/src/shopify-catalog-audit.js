@@ -55,7 +55,7 @@ const INVENTORY = `query StoreCloneCatalogInventory($ids:[ID!]!,$location:ID!) {
   }
 }`;
 
-function gidNumber(id, type) {
+export function gidNumber(id, type) {
   const prefix = `gid://shopify/${type}/`;
   const digits = typeof id === 'string' && id.startsWith(prefix) ? id.slice(prefix.length) : '';
   if (!/^[1-9]\d*$/.test(digits)) throw Error(`Shopify returned an invalid ${type} ID.`);
