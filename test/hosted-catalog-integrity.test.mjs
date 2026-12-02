@@ -17,12 +17,13 @@ test('legacy product linking records a verified source identity once and leaves 
  const conn=connection(origin,'ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
  const shop={myshopifyDomain:domain,currencyCode:'BDT'};
  const source={id:1,type:'variable',status:'publish',slug:'legacy',name:'Legacy – item',variations:[2],attributes:[{id:1,name:'Color',variation:true}]};
- const variant={id:variantId,sku:'LEGACY-R',price:'8.00',selectedOptions:[{name:'Color',value:'Rose'}]};
+ const variant={id:variantId,sku:'LEGACY-R',barcode:'036000291452',price:'8.00',selectedOptions:[{name:'Color',value:'Rose'}]};
  const dest={id:productId,handle:source.slug,title:'Legacy - item',updatedAt:'before',metafield:null,status:'ACTIVE',options:[{id:'gid://shopify/ProductOption/1',name:'Color'}],variants:connectionPage([variant])};
- let related=1,color='Rose',duplicate=false,lock=null,revision=0,links=0;
+ const otherVariant='gid://shopify/ProductVariant/2';
+ let related=1,color='Rose',duplicate=false,barcodeOwner=variantId,lock=null,revision=0,links=0;
  const fetcher=async url=>{
   const u=new URL(url);
-  const row=u.pathname.endsWith('/variations')?{id:2,sku:variant.sku,attributes:[{id:1,name:'Color',option:color}]}:{...source,related_ids:[related++]};
+  const row=u.pathname.endsWith('/variations')?{id:2,sku:variant.sku,global_unique_id:variant.barcode,attributes:[{id:1,name:'Color',option:color}]}:{...source,related_ids:[related++]};
   return new Response(JSON.stringify([row]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
  };
  const query=async(q,v)=>{
@@ -33,7 +34,11 @@ test('legacy product linking records a verified source identity once and leaves 
   if(q.startsWith('query CutoverProduct'))return {product:structuredClone(dest)};
   if(q.startsWith('query StoreCloneLinkSkus')){
    assert.equal(v.q,'sku:"LEGACY-R"');
-   return {productVariants:connectionPage(duplicate?[variant,{...variant,id:'gid://shopify/ProductVariant/2'}]:[variant])};
+   return {productVariants:connectionPage(duplicate?[variant,{...variant,id:otherVariant}]:[variant])};
+  }
+  if(q.startsWith('query StoreCloneVariantIdentifiers')){
+   assert.ok(v.q.split(' OR ').includes('barcode:"036000291452"'));
+   return {productVariants:connectionPage([{id:barcodeOwner,sku:barcodeOwner===variantId?variant.sku:'OTHER',barcode:variant.barcode}])};
   }
   if((q.startsWith('query ReadAppField')&&v.key==='history_pending_v1'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:lock}};
   if((q.startsWith('mutation WriteAppField')&&v.fields[0].key==='history_pending_v1')){
@@ -52,10 +57,15 @@ test('legacy product linking records a verified source identity once and leaves 
  const scan=()=>scanAdditional(conn,{entity:'product_links',authorized:true,crossCheck:true},query,fetcher);
  const execute=plan=>executeAdditional(plan,{query,fetcher,sourceConnection:conn,confirmed:true});
  duplicate=true;assert.match((await scan()).records[0].issue,/ambiguous/);
- duplicate=false;dest.metafield={value:JSON.stringify([origin,'woo:22'])};
+ duplicate=false;barcodeOwner=otherVariant;
+ assert.match((await scan()).records[0].issue,/ambiguous/);assert.equal(links,0);
+ barcodeOwner=variantId;dest.metafield={value:JSON.stringify([origin,'woo:22'])};
  assert.match((await scan()).records[0].issue,/not explicitly mapped/);
  dest.metafield=null;const plan=await scan();
  assert.equal(plan.records[0].label,'Legacy – item · legacy');assert.equal(links,0);
+ barcodeOwner=otherVariant;
+ assert.deepEqual((await execute(plan)).map(r=>r.status),['review']);assert.equal(links,0);assert.equal(dest.metafield,null);
+ barcodeOwner=variantId;
  color='Peach';await assert.rejects(execute(plan),/source page changed|page changed|rescan/i);assert.equal(links,0);
  color='Rose';assert.deepEqual(await execute(plan),[{position:1,status:'created',id:productId}]);
  assert.equal((await scan()).records[0].skip,true);
@@ -253,6 +263,35 @@ test('missing variants cannot silently replace unknown or shared source inventor
   await assert.rejects(previewMappedProduct(source,origin,{id:productId},async()=>({body:rows,total:'2',pages:'1'}),m.query,
    {location:'gid://shopify/Location/1',fields:{addVariants:true}}),/stock is unknown|Shared parent stock/);
   assert.equal(m.writes,0);
+ }
+});
+
+test('mapped variant additions stop all writes when a SKU or barcode becomes occupied after preview',async t=>{
+ const otherVariant='gid://shopify/ProductVariant/2',barcode='036000291452';
+ for(const [label,owner] of [['SKU',{id:otherVariant,sku:'TWO',barcode:null}],['barcode',{id:otherVariant,sku:'OTHER',barcode}]]){
+  await t.test(label,async()=>{
+   const m=mappedFixture(),{dest}=m;
+   dest.options=[{id:'gid://shopify/ProductOption/1',name:'Size'}];
+   dest.variants.nodes[0].selectedOptions=[{name:'Size',value:'Small'}];
+   const source={...m.source,type:'variable',variations:[1,2],attributes:[{id:1,name:'Size',variation:true}]};
+   const read=async()=>({total:'2',pages:'1',body:[
+    {id:1,sku:'ONE',price:'10',regular_price:'10',attributes:[{id:1,option:'Small'}]},
+    {id:2,sku:'TWO',global_unique_id:barcode,price:'15',regular_price:'20',attributes:[{id:1,option:'Large'}]}
+   ]});
+   let occupied=false,checks=0;
+   const query=async(q,variables)=>{
+    if(!q.startsWith('query StoreCloneVariantIdentifiers'))return m.query(q);
+    const terms=variables.q.split(' OR ');
+    assert.deepEqual(new Set(terms),new Set(['sku:"TWO"','barcode:"036000291452"']));
+    if(occupied)checks++;
+    return {productVariants:connectionPage(occupied?[owner]:[])};
+   };
+   const plan=await previewMappedProduct(source,origin,{id:productId},read,query,{fields:{title:true,addVariants:true}});
+   assert.equal(plan.additions.length,1);assert.equal(plan.scalar.title,source.name);
+   occupied=true;
+   await assert.rejects(async()=>{const write=await mappedProductAction(plan,query);await write();});
+   assert.ok(checks>0);assert.equal(m.writes,0);
+  });
  }
 });
 
