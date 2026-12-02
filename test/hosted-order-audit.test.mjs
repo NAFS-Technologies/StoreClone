@@ -4,7 +4,7 @@ import {normalizeOrder} from '../shopify-hosted/extensions/app-home/src/history-
 import {historicalLineProperties} from '../shopify-hosted/extensions/app-home/src/order-amounts.js';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 import {fingerprint} from '../shopify-hosted/extensions/app-home/src/values.js';
-import {prepareImportedOrderAuditCsv,prepareOrderAuditCsv} from '../shopify-hosted/extensions/order-audit/src/order-audit.js';
+import {prepareImportedOrderAuditCsv,prepareImportedOrderLineCsv,prepareOrderAuditCsv} from '../shopify-hosted/extensions/order-audit/src/order-audit.js';
 
 const conn = connection('https://orders.example.com', 'ck_' + 'a'.repeat(40), 'cs_' + 'b'.repeat(40));
 const shop = {myshopifyDomain: 'target.myshopify.com', currencyCode: 'BDT'};
@@ -243,6 +243,92 @@ test('imported audit uses exact proven Shopify references and reports every unre
   assert.deepEqual(records.map(row=>row.source_order_id),['41','42','','','45','','','']);
   assert.ok(records.slice(1).every(row=>row.order_summary_match===''));
   assert.doesNotMatch(report.files.map(file=>file.csv).join(''),/buyer@example\.com|Private buyer road|1712345678|999/);
+});
+
+test('imported line audit matches exact provenance, preserves unmatched IDs and rechecks evidence', async () => {
+  const ref=await importedReference(101,41), demo={...await importedReference(102,42),tag:null};
+  const product='gid://shopify/Product/58', expected='gid://shopify/ProductVariant/59';
+  const wrong='gid://shopify/ProductVariant/60', gid=id=>'gid://shopify/LineItem/'+id;
+  const marker={value:JSON.stringify([conn.url,'woo:58'])};
+  const line=(id,subtotal)=>({id,name:'Private fixture',sku:'ROSE',product_id:58,variation_id:59,quantity:2,subtotal,total:subtotal,total_tax:'0.00'});
+  const sources=[line(1,'5.00'),line(2,'6.00'),line(3,'7.00'),line(4,'8.00'),line(5,'8.00'),line(6,'9.00')];
+  const money=amount=>({shopMoney:{amount,currencyCode:'BDT'}});
+  const nativeLine=(source,id,variant,amount=source.subtotal)=>({
+    id:gid(id),title:source.name,sku:source.sku,quantity:2,currentQuantity:2,requiresShipping:true,variant,
+    originalTotalSet:money(amount),discountAllocations:[],taxLines:[],
+    customAttributes:historicalLineProperties({sourceProductId:58,sourceVariationId:59,originalSubtotal:source.subtotal})
+      .map(({name:key,value})=>({key,value})),
+  });
+  const actual=[
+    nativeLine(sources[2],13,{id:expected}),nativeLine(sources[0],11,null),nativeLine(sources[4],15,null),
+    nativeLine(sources[1],12,{id:wrong},'5.00'),nativeLine(sources[3],14,null),
+  ];
+  async function run(fault) {
+    const woo=source([{...order(41),line_items:sources}]);
+    let variationReads=0, catalogReads=0, firstLineReads=0;
+    const productRecord={id:product,handle:'rose',title:'Rose',metafield:fault==='legacy'?null:marker};
+    const query=async (document,{id,after}={})=>{
+      const [operation]=document.match(/^query \w+/)??[];
+      switch(operation) {
+        case 'query HistoryPermissions': return {shop,currentAppInstallation:{accessScopes:permissions}};
+        case 'query ProductHandles': return {products:{nodes:[productRecord],pageInfo:{hasNextPage:false}}};
+        case 'query HistoryVariants': return {product:{...productRecord,id,variants:{nodes:[{
+          id:++catalogReads>1&&fault==='catalog'?wrong:expected,sku:'ROSE',selectedOptions:[{name:'Shade',value:'Rose'}],
+          inventoryItem:{requiresShipping:true},
+        }],pageInfo:{hasNextPage:false}}}};
+        case 'query StoreCloneLinkSkus': return {productVariants:{nodes:[{id:expected,sku:'ROSE'}],pageInfo:{hasNextPage:false}}};
+        case 'query ImportedOrderLineEvidence': {
+          const selected=id===ref.shopifyId?ref:demo;
+          assert.equal(id,selected.shopifyId);
+          let lines=id===demo.shopifyId?[nativeLine(sources[0],19,null)]:
+            after ? (fault==='pagination'?[actual[0],actual[4]]:actual.slice(3)) : actual.slice(0,3);
+          const more=id===ref.shopifyId&&!after;
+          if (more && ++firstLineReads>1 && fault==='native') lines=[{...lines[0],variant:null},...lines.slice(1)];
+          return {order:{id,updatedAt:selected.updatedAt,sourceIdentifier:selected.tag,tags:[],cancelledAt:null,
+            lineItems:{nodes:lines,pageInfo:{hasNextPage:more,endCursor:more?'next':null}}}};
+        }
+        default: assert.fail('Unexpected Shopify operation '+operation);
+      }
+    };
+    const fetcher=(url,options)=>{
+      const path=new URL(url).pathname;
+      const response=rows=>new Response(JSON.stringify(rows),{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':'1'}});
+      if (path.endsWith('/products') && fault==='legacy') return response([{id:58,name:'Rose',slug:'rose',type:'variable'}]);
+      if (!path.endsWith('/products/58/variations')) return woo.fetcher(url,options);
+      assert.equal(options.method,'GET');
+      const option=++variationReads>1&&fault==='source'?'Changed shade':'Rose';
+      return response([{id:59,sku:'ROSE',virtual:false,attributes:[{name:'Shade',option}]}]);
+    };
+    return prepareImportedOrderLineCsv(conn,{query,fetcher,loadReferences:async()=>({references:[ref,demo],count:2,verify:async()=>{
+      assert.equal(woo.requests.length,2);
+      assert.ok(woo.requests.every(request=>request.include.join(',')==='41'));
+    }})});
+  }
+  const report=await run();
+  assert.deepEqual(report.imported,{tagged:2,linked:1,unresolved:1});
+  assert.deepEqual(report.lineSummary,{nativeLines:6,sourceLines:6,matched:1,missing:1,conflict:1,unverified:6,not_applicable:0,fieldDiscrepancies:1,incompleteOrders:0});
+  const rows=readCsv(report.files), byId=new Map(rows.map(row=>[row.destination_line_id,row]));
+  assert.deepEqual([byId.get(gid(11)).source_line_id,byId.get(gid(11)).variant_link,byId.get(gid(11)).expected_variant_id],['1','missing',expected]);
+  assert.deepEqual([byId.get(gid(12)).variant_link,byId.get(gid(12)).native_variant_id,byId.get(gid(12)).subtotal_match],['conflict',wrong,'review']);
+  assert.deepEqual([byId.get(gid(13)).variant_link,byId.get(gid(13)).catalog_source_link,byId.get(gid(13)).tax_match],['matched','matched','matched']);
+  assert.equal(byId.get(gid(14)).line_identity,'ambiguous_line');
+  assert.equal(byId.get(gid(14)).source_line_id,'');
+  assert.ok(rows.some(row=>row.source_line_id==='6'&&row.line_identity==='destination_line_unverified'));
+  assert.equal(byId.get(gid(19)).line_identity,'unverified_reference');
+  assert.doesNotMatch(report.files.map(file=>file.csv).join(''),/Private fixture|ROSE|buyer@example\.com|Private buyer road/);
+  await assert.rejects(run('catalog'),/catalog changed/i);
+  await assert.rejects(run('native'),/order lines changed/i);
+  const provisional=readCsv((await run('legacy')).files).find(row=>row.destination_line_id===gid(11));
+  assert.deepEqual([provisional.variant_link,provisional.expected_variant_id,provisional.provisional_variant_id,provisional.catalog_source_link],
+    ['unverified','',expected,'missing']);
+  const sourceDrift=readCsv((await run('source')).files);
+  assert.equal(sourceDrift.filter(row=>row.line_identity==='source_dependency_changed').length,5);
+  assert.ok(sourceDrift.every(row=>!row.expected_variant_id&&!row.source_line_id));
+  const incomplete=await run('pagination'), repeated=readCsv(incomplete.files);
+  assert.equal(incomplete.lineSummary.incompleteOrders,1);
+  assert.equal(incomplete.imported.linked,0);
+  assert.equal(repeated[0].line_identity,'destination_lines_unverified');
+  assert.equal(repeated[0].destination_line_id,'');
 });
 
 test('imported audit withholds the report when the selected Woo source or native anchor changes', async () => {

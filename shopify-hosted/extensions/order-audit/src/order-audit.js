@@ -4,6 +4,7 @@ import {translate} from '../../app-home/src/i18n.js';
 import {fingerprint, positiveId} from '../../app-home/src/values.js';
 import {wooRead} from '../../app-home/src/woo.js';
 import {readImportedOrderReferences} from './imported-order-source.js';
+import {pinOrderLineEvidence,reviewImportedOrderLines,unavailableOrderLineEvidence} from './imported-order-lines.js';
 import {CONTACT_FIELDS,reviewOrderContacts} from './order-contact-audit.js';
 import {loadShopifyOrderIndex} from './shopify-order-index.js';
 
@@ -29,10 +30,17 @@ const CATALOG_ISSUES = new Set([
   'shipping_requirement_conflict', 'legacy_sku_unverified',
 ]);
 const COLUMNS = ['source_order_id', 'source_order_hash', 'match', 'review_reason', ...FIELDS, ...CATALOG_COLUMNS];
+const LINE_COLUMNS = [
+  'source_order_id','source_line_id','destination_line_id','source_product_id','source_variation_id',
+  'expected_variant_id','provisional_variant_id','native_variant_id','line_identity','variant_link','catalog_source_link','catalog_mapping_issue',
+  'current_quantity_match','subtotal_match','discount_match','tax_match','requires_shipping_match',
+];
 const VERDICTS = new Set(['matched', 'review', 'missing', 'ambiguous']);
 const CONTACT_VERDICTS = new Set(['matched','eligible','review','source_absent','tax_review','native_write_unavailable']);
 const CONTACT_REASONS = new Set(['customer_link_unverified','financial_state_unverified']);
 const REASONS = new Set(['invalid_source', 'destination_unavailable', 'unverified_reference', 'source_order_unavailable', 'destination_reference_mismatch', 'source_changed', 'source_unrechecked', 'unverifiable_revision', 'source_dependency_changed', 'source_dependency_unverified']);
+const LINE_STATUSES = new Set([...REASONS,'matched','ambiguous_line','source_line_unverified','destination_line_unverified','source_lines_unverified','destination_lines_unverified','no_lines']);
+const VARIANT_STATUSES = new Set(['matched','missing','conflict','unverified','not_applicable']);
 const ORDER_STATUSES = new Set(['completed', 'processing', 'on-hold', 'pending', 'cancelled', 'failed', 'refunded']);
 const sourceChanged = () => Object.assign(Error(translate('z4k')), {code:'SOURCE_CHANGED'});
 const AUDIT_TAG = /^scwoo-[a-f0-9]{48}$/;
@@ -356,9 +364,10 @@ export async function prepareImportedOrderAuditCsv(conn, {
   query = adminQuery, fetcher = fetch, reviewPage, expectedDomain,
   loadReferences = readImportedOrderReferences,
   progress = () => {}, stop = () => false, maxBytes = FILE_BYTES,
-  contactPreview = false,
+  contactPreview = false, linePreview = false,
 } = {}) {
-  const output = contactPreview ? csvOutput(maxBytes,'storeclone-order-contact-audit',['destination_order_id'],[
+  const output = linePreview ? csvOutput(maxBytes,'storeclone-imported-order-lines',['destination_order_id'],LINE_COLUMNS) :
+    contactPreview ? csvOutput(maxBytes,'storeclone-order-contact-audit',['destination_order_id'],[
     'source_order_id','source_order_hash','match','review_reason',...CONTACT_FIELDS,
   ]) : csvOutput(maxBytes,'storeclone-imported-order-audit',['destination_order_id']);
   const {checkStop,read,readOnlyQuery,shop,reviewer,verifyShop} = await auditContext(conn,{query,fetcher,reviewPage,expectedDomain,stop});
@@ -371,7 +380,8 @@ export async function prepareImportedOrderAuditCsv(conn, {
     destinations.add(ref.shopifyId);
     if (typeof ref.tag === 'string' && AUDIT_TAG.test(ref.tag)) tags.set(ref.tag,(tags.get(ref.tag)||0)+1);
   }
-  const referenceById = contactPreview ? new Map(references.map(reference => [reference.shopifyId,reference])) : null;
+  const referenceById = contactPreview || linePreview ? new Map(references.map(reference => [reference.shopifyId,reference])) : null;
+  const lineEvidence = linePreview ? pinOrderLineEvidence(readOnlyQuery) : null;
   progress({phase:'destination',done:count,total:count});
   const anchors = [], verified = [];
   for (const {shopifyId,tag,number,updatedAt} of references) {
@@ -395,14 +405,18 @@ export async function prepareImportedOrderAuditCsv(conn, {
     progress({phase:'source',done:offset+batch.length,total:verified.length});
     if (!rows.length) continue;
     const records=await reviewer({rows,read,query:readOnlyQuery,shop,stop,origin:conn.url,
-      ...(contactPreview?{references:batch.map(({shopifyId})=>referenceById.get(shopifyId))}:{})});
+      ...(referenceById?{references:batch.map(({shopifyId})=>referenceById.get(shopifyId))}:{}),
+      ...(lineEvidence?{lineEvidence}:{})});
     checkStop();
     if (!Array.isArray(records) || records.length!==rows.length || records.some((record,i)=>record?.id!==rows[i].id)) throw sourceChanged();
     const anchorsById=new Map(batch.map(anchor=>[anchor.id,anchor]));
     for (const [i, record] of records.entries()) {
       const anchor=anchorsById.get(record.id);
       if (record.destinationId !== anchor.shopifyId) {
-        anchor.record={match:'review',reason:'destination_reference_mismatch'};
+        if (linePreview && record.reason==='destination_lines_unverified') {
+          anchor.modified=revision(rows[i].date_modified_gmt);
+          anchor.record=record;
+        } else anchor.record={match:'review',reason:'destination_reference_mismatch'};
         continue;
       }
       anchor.modified=revision(rows[i].date_modified_gmt);
@@ -412,9 +426,25 @@ export async function prepareImportedOrderAuditCsv(conn, {
   }
   const counts = auditCounts(count);
   const contacts = {phoneEligible:0,shippingEligible:0,billingUnavailable:0,shippingTaxReview:0,held:0,phoneMatched:0,shippingMatched:0};
+  const lineSummary = {nativeLines:0,sourceLines:0,matched:0,missing:0,conflict:0,unverified:0,not_applicable:0,fieldDiscrepancies:0,incompleteOrders:0};
+  const nativeLineIds=linePreview?new Set():null;
   for (const {shopifyId,id,hash,record,modified} of anchors) {
     checkStop();
-    if (contactPreview) appendContactVerdict(output,counts,contacts,[shopifyId,id,hash],record,modified);
+    if (linePreview) {
+      const reason = modified===null ? 'unverifiable_revision' : record.reason || 'unverified_reference';
+      const lines = modified!==null && record.lines
+        ? record.lines.length ? record.lines : [{lineStatus:'no_lines',variantStatus:'unverified'}]
+        : await unavailableOrderLineEvidence(referenceById.get(shopifyId),lineEvidence.readLines,reason);
+      if (lines.some(line=>line.lineStatus==='destination_lines_unverified')) lineSummary.incompleteOrders++;
+      for (const line of lines) {
+        if (line.nativeId) {
+          if (nativeLineIds.has(line.nativeId)) throw Error('Shopify returned the same line ID for two orders.');
+          nativeLineIds.add(line.nativeId);
+        }
+        appendOrderLine(output,lineSummary,[shopifyId,id],line);
+      }
+      counts.audited++;
+    } else if (contactPreview) appendContactVerdict(output,counts,contacts,[shopifyId,id,hash],record,modified);
     else appendVerdict(output,counts,[shopifyId,id,hash],record,modified);
   }
   progress({phase:'audit',done:counts.audited,total:count});
@@ -425,12 +455,36 @@ export async function prepareImportedOrderAuditCsv(conn, {
     progress({phase:'verify',done:rechecked,total:verified.length});
   }
   checkStop();
+  await lineEvidence?.verify();
   await verify();
   await verifyShop();
   output.flush();
-  return {shop,counts,files:output.files,imported:{tagged:count,linked,unresolved:count-linked},...(contactPreview?{contacts}:{})};
+  return {shop,counts,files:output.files,imported:{tagged:count,linked,unresolved:count-linked},...(contactPreview?{contacts}:{}),...(linePreview?{lineSummary}:{})};
+}
+
+function appendOrderLine(output,summary,identity,line) {
+  const numeric = value => positiveId(value) ? value : '';
+  const native = /^gid:\/\/shopify\/LineItem\/[1-9]\d*$/.test(line.nativeId ?? '') ? line.nativeId : '';
+  const variant = value => /^gid:\/\/shopify\/ProductVariant\/[1-9]\d*$/.test(value ?? '') ? value : '';
+  const status = VARIANT_STATUSES.has(line.variantStatus) ? line.variantStatus : 'unverified';
+  const fields = [line.currentQuantity,line.subtotal,line.discount,line.tax,line.shipping].map(value=>VERDICTS.has(value)?value:'');
+  output.append([
+    ...identity,numeric(line.sourceId),native,numeric(line.product),numeric(line.variation),
+    variant(line.expectedVariant),variant(line.candidateVariant),variant(line.actualVariant),
+    LINE_STATUSES.has(line.lineStatus)?line.lineStatus:'source_line_unverified',status,
+    VERDICTS.has(line.sourceLink)?line.sourceLink:'',CATALOG_ISSUES.has(line.issue)?line.issue:'',
+    ...fields,
+  ]);
+  if (native) summary.nativeLines++;
+  if (positiveId(line.sourceId)) summary.sourceLines++;
+  if (fields.includes('review')) summary.fieldDiscrepancies++;
+  summary[status]++;
 }
 
 export function prepareOrderContactAuditCsv(conn,options={}) {
   return prepareImportedOrderAuditCsv(conn,{...options,contactPreview:true,reviewPage:reviewOrderContacts});
+}
+
+export function prepareImportedOrderLineCsv(conn,options={}) {
+  return prepareImportedOrderAuditCsv(conn,{...options,linePreview:true,reviewPage:reviewImportedOrderLines});
 }

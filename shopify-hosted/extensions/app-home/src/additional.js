@@ -561,7 +561,7 @@ async function attachHistoricalCustomer(id,customer,{email,phone},query){
   if(updated.id!==id)throw Error(translate('z11'));
  }
 }
-async function orderProductMappings(origin,orders,catalog,read,stop){
+export async function orderProductMappings(origin,orders,catalog,read,stop){
  const mappings=new Map(catalog.productMappings),key=id=>wooProductKey(origin,id);
  const products=new Set(),requested=new Map();
  for(const order of orders)for(const {product_id,variation_id} of list(order.line_items)){
@@ -612,7 +612,7 @@ async function orderProductMappings(origin,orders,catalog,read,stop){
  }
  return mappings;
 }
-async function historicalLines(plan,lines,query,checks){
+export async function historicalLines(plan,lines,query,checks){
  const cache=new Map(),unlinked=new Map(),out=[];
  const hold=(issue,line,message)=>{
   if(checks)Object.assign(checks,{catalog_mapping_issue:issue,catalog_source_product_id:line?.sourceProductId,

@@ -387,6 +387,14 @@ try{
        }
        else if(query.startsWith('query ImportedOrderMoney')&&isOrderAuditFixture())data={order:{...auditIdentity,updatedAt:orderUpdated,processedAt:'2020-01-01T12:00:00Z',closedAt:'2020-01-02T12:00:00Z',currencyCode:'USD',presentmentCurrencyCode:'USD',displayFinancialStatus:'PENDING',displayFulfillmentStatus:'FULFILLED',totalPriceSet:money('10.00'),totalTaxSet:money('0.00'),currentTotalPriceSet:money('10.00'),currentTotalTaxSet:money('0.00'),totalReceivedSet:money('0.00'),totalRefundedSet:money('0.00'),netPaymentSet:money('0.00'),transactionsCount:{count:0,precision:'EXACT'},transactions:[],customer:null,billingAddress:null,lineItems:{nodes:[{variant:null}],pageInfo:{hasNextPage:false}}}};
        else if(query.startsWith('query OrderLineAudit')&&isOrderAuditFixture())data={order:{id:auditIdentity.id,updatedAt:orderUpdated,discountCodes:[],shippingLines:{nodes:[],pageInfo:{hasNextPage:false}},lineItems:{nodes:[{title:linkSource.name,quantity:1,currentQuantity:1,sku:linkSource.sku,requiresShipping:true,variant:null,customAttributes:[{key:'WooCommerce product ID',value:'87'},{key:'WooCommerce variation ID',value:''},{key:'Original subtotal',value:'10.00'}],originalTotalSet:money('10.00'),discountAllocations:[],taxLines:[]}],pageInfo:{hasNextPage:false}}}};
+       else if(orderPage&&query.startsWith('query ImportedOrderLineEvidence')){
+         if(variables.id!==importedOrderReference.id||variables.after!==null)throw Error('Unexpected native line evidence request');
+         data={order:{...importedOrderReference,cancelledAt:null,lineItems:closedPage([{
+          id:'gid://shopify/LineItem/733',title:linkSource.name,sku:linkSource.sku,quantity:1,currentQuantity:1,
+          requiresShipping:true,variant:null,customAttributes:[{key:'WooCommerce product ID',value:'87'},{key:'Original subtotal',value:'10.00'}],
+          originalTotalSet:money('10.00'),discountAllocations:[],taxLines:[],
+         }])}};
+       }
        else if(query.startsWith('query HistoryVariants')&&isOrderAuditFixture())data={product:{...orderCatalogProduct,hasOnlyDefaultVariant:true,variants:{nodes:[{...linkVariant,inventoryItem:{requiresShipping:true}}],pageInfo:{hasNextPage:false}}}};
        else if((query.startsWith('query ReadAppField')&&variables.key==='full_run_v2'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:fullRun?{value:JSON.stringify(fullRun),compareDigest:fullDigest}:null}};
        else if((query.startsWith('mutation WriteAppField')&&variables.fields[0].key==='full_run_v2')){const f=variables.fields[0];if(f.compareDigest!==fullDigest)throw Error('Full run checkpoint mismatch');fullRun=JSON.parse(f.value);fullDigest='f'+(++fullRev);data={metafieldsSet:{metafields:[{compareDigest:fullDigest}],userErrors:[]}}}
@@ -580,7 +588,7 @@ try{
         id:73,number:'73',status:'completed',currency:'USD',date_created_gmt:'2020-01-01T12:00:00',
         date_modified_gmt:'2020-01-02T12:00:00',date_paid_gmt:'2020-01-01T12:05:00',date_completed_gmt:'2020-01-02T12:00:00',
         billing:{first_name:'Private fixture name',address_1:'Private fixture road',city:'Portland',country:'US',email:'fixture-buyer@example.com',phone:'+12025550197'},
-        total:'10.00',total_tax:'0.00',shipping_total:'0.00',discount_total:'0.00',line_items:[{product_id:87,variation_id:0,name:linkSource.name,sku:linkSource.sku,quantity:1,total:'10.00',subtotal:'10.00',total_tax:'0.00'}]
+        total:'10.00',total_tax:'0.00',shipping_total:'0.00',discount_total:'0.00',line_items:[{id:129,product_id:87,variation_id:0,name:linkSource.name,sku:linkSource.sku,quantity:1,total:'10.00',subtotal:'10.00',total_tax:'0.00'}]
        };
        if(!orderPage)return new Response(JSON.stringify([present]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
        const params=new URL(url).searchParams,fields=params.get('_fields'),include=params.get('include');
@@ -1292,6 +1300,16 @@ try{
  for(const name of ['ImportedOrderReferencesCount','ImportedOrderReferencesPage','ImportedOrderMoney','OrderLineAudit'])assert.ok(targetedShopifyReads.includes(name),name);
  assert.ok(targetedShopifyReads.every(name=>!name?.startsWith('StoreCloneOrderIndex')));
  assert.deepEqual(targetedOrderEvidence.writes,[]);
+ await field('Orders to audit','lines');
+ await importedOrdersDownload.waitFor({state:'detached'});
+ await action('Audit imported order lines');
+ await page.getByText('1 Shopify line items · 1 WooCommerce line items identified',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('0 matching variant links · 1 missing variant links · 0 conflicting variant links',{exact:true}).waitFor({state:'attached'});
+ const orderLineDownload=page.locator('s-button[download="storeclone-imported-order-lines-1.csv"]');
+ const [orderLine]=await csvRows(orderLineDownload);
+ assert.deepEqual([orderLine.source_order_id,orderLine.source_line_id,orderLine.destination_line_id,orderLine.expected_variant_id,orderLine.variant_link,orderLine.subtotal_match],
+  ['73','129','gid://shopify/LineItem/733','gid://shopify/ProductVariant/87','missing','matched']);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await page.evaluate(()=>sessionStorage.setItem('mock-order-contact-preview','yes'));
  assert.equal(await page.locator('s-option[value="contacts"]').innerText(),'Order contact recovery preview');
  await field('Orders to audit','contacts');
