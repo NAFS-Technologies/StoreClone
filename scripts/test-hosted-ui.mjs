@@ -554,10 +554,14 @@ try{
          {id:2,billing:{country:'BD',state:'BD-13',postcode:''},shipping:{country:'BD',state:'',postcode:'Other format'}},
         ]),{headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
        }
-       if(customerAction&&sessionStorage.getItem('mock-missing-customer')==='yes')rows.push({
-        id:2,email:'missing-customer@example.test',first_name:'Synthetic',last_name:'Customer',shipping:{},
-        billing:{address_1:'Fixture Mailing Road',city:'Austin',country:'US',state:'TX',postcode:'78701',phone:'+15125550104'}
-       });
+       if(customerAction&&sessionStorage.getItem('mock-missing-customer')==='yes')rows.push(
+        {id:2,email:'missing-customer@example.test',last_name:'Customer',
+         billing:{last_name:'Customer',address_1:'Fixture Mailing Road',city:'Austin',country:'US',state:'TX',postcode:'78701',phone:'+15125550104'}},
+        {id:3,email:'distinct-recipient@example.test',first_name:'Synthetic',last_name:'Customer',
+         billing:{first_name:'Recipient',last_name:'Customer',address_1:'Recipient Road',city:'Austin',country:'US',state:'TX',postcode:'78701'}},
+        {id:4,email:'missing-district@example.test',first_name:'Synthetic',last_name:'Customer',
+         billing:{first_name:'Synthetic',last_name:'Customer',address_1:'District Road',city:'Dhaka',country:'BD',state:'BD-13',postcode:'1207'}}
+       );
        if(params.get('order')==='desc')rows.reverse();
        const paged=rows.slice((page-1)*per,page*per);
        const body=params.get('_fields')==='id'?paged.map(({id})=>({id})):paged;
@@ -884,12 +888,14 @@ try{
  await page.evaluate(()=>sessionStorage.setItem('mock-missing-customer','yes'));
  await action('Prepare missing customer CSV');
  await page.getByText('1 ready · 1 existing',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('1 pass prechecks for Keep Bangladesh district metadata in Additional data → Customers.',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('1 need direct import to preserve the address recipient’s name.',{exact:true}).waitFor({state:'attached'});
  const missingCsv=decodeURIComponent((await missingDownload.getAttribute('href')).split(',').slice(1).join(','));
  const missingRows=missingCsv.replace(/^\uFEFF/,'').trimEnd().split('\r\n');
  assert.equal(missingRows.length,2);
  assert.match(missingRows[0],/^First Name,Last Name,Email,Phone,Accepts Email Marketing,Accepts SMS Marketing/);
- assert.match(missingRows[1],/^"Synthetic","Customer","missing-customer@example\.test","\+15125550104","no","no"/);
- assert.doesNotMatch(missingCsv,/fixture@example\.com|Customer\/101/);
+ assert.match(missingRows[1],/^"","Customer","missing-customer@example\.test","\+15125550104","no","no"/);
+ assert.doesNotMatch(missingCsv,/fixture@example\.com|Customer\/101|distinct-recipient@|missing-district@/);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await page.evaluate(()=>sessionStorage.removeItem('mock-missing-customer'));
  await page.evaluate(()=>sessionStorage.setItem('mock-postcode-coverage','yes'));
