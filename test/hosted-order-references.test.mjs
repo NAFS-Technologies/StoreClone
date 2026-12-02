@@ -3,6 +3,7 @@ import test from 'node:test';
 import {parse} from 'graphql';
 import {
   parseShopifyOrderReferenceIds,
+  prepareShopifyOrderLineReferenceCsv,
   prepareShopifyOrderReferenceCsv,
 } from '../shopify-hosted/extensions/order-audit/src/shopify-order-references.js';
 
@@ -19,6 +20,7 @@ const alternateVariant = variant(413, selectedProduct);
 const differentProductVariant = variant(422, otherProduct);
 const ids = [selectedProduct.id, variantA.id, variantB.id];
 const header = 'shopify_product_id,shopify_variant_id,sku,orders_with_reference,linked_line_count,original_units,current_units,unfulfilled_units,unlinked_sku_line_count,other_variant_sku_line_count';
+const lineHeader = 'shopify_order_id,shopify_line_item_id,historical_sku,original_quantity,current_quantity,unfulfilled_quantity,shopify_product_id,shopify_variant_id';
 
 const line = (id, child, quantity, currentQuantity, unfulfilledQuantity, sku = 'SHARED') => ({
   id: gid('LineItem', id), sku, quantity, currentQuantity, unfulfilledQuantity,
@@ -74,7 +76,9 @@ function fixture(alter = data => data) {
     const round = (callsByOperation.get(name) ?? 0) + 1;
     callsByOperation.set(name, round);
     let data;
-    if (name === 'StoreCloneOrderReferenceTargets') {
+    if (name === 'StoreCloneOrderReferenceShop') {
+      data = {shop};
+    } else if (name === 'StoreCloneOrderReferenceTargets') {
       assert.deepEqual(new Set(variables.ids), new Set(ids));
       data = {shop, nodes: variables.ids.map(id => targets.find(row => row.id === id))};
     } else if (name === 'StoreCloneOrderIndexCount') {
@@ -102,18 +106,19 @@ function fixture(alter = data => data) {
     }
     return alter(structuredClone(data), name, round);
   };
-  return {calls, callsByOperation, run: options => prepareShopifyOrderReferenceCsv(ids, {query, ...options})};
+  return {calls, callsByOperation, run: options => prepareShopifyOrderReferenceCsv(ids, {query, ...options}),
+    runLines: options => prepareShopifyOrderLineReferenceCsv({query, ...options})};
 }
 
-function csvRows(files) {
+function csvRows(files, expectedHeader = header) {
   return files.flatMap(({name, csv, rows}) => {
     assert.match(name, /\.csv$/);
     const [columns, ...lines] = csv.trimEnd().split(/\r?\n/);
-    assert.equal(columns, header);
+    assert.equal(columns, expectedHeader);
     assert.equal(lines.length, rows);
     return lines.map(line => {
       const values = [...line.matchAll(/"([^"\r\n]*)"(?:,|$)/g)].map(match => match[1]);
-      assert.equal(values.length, header.split(',').length);
+      assert.equal(values.length, expectedHeader.split(',').length);
       return values;
     });
   });
@@ -197,4 +202,62 @@ test('requires all historical order access and honors a stop before starting rea
   const stopped = fixture();
   await assert.rejects(stopped.run({stop: () => true}), /stop/i);
   assert.deepEqual(stopped.calls, []);
+});
+
+test('exports every native order line with its historical SKU and exact references', async () => {
+  const f = fixture((data, name) => {
+    if (name === 'StoreCloneOrderReferenceLines') {
+      data.nodes[0].lineItems.nodes[0].product = null;
+      data.nodes[0].lineItems.nodes[1].sku = '=OLD-SKU';
+      data.nodes[1].lineItems.nodes[1].product = selectedProduct;
+    }
+    return data;
+  });
+  const progress = [];
+  const {files, ...summary} = await f.runLines({progress: status => progress.push(status.phase)});
+  assert.deepEqual(summary, {shop, orderCount:2, lineCount:9, linkedLineCount:8});
+  const rows = csvRows(files, lineHeader);
+  assert.equal(files[0].name, 'storeclone-order-line-references-1.csv');
+  assert.equal(rows.length, 9);
+  assert.deepEqual(rows[0], [gid('Order', '9007199254740993'), gid('LineItem', 1), 'SHARED',
+    '5', '3', '2', selectedProduct.id, variantA.id]);
+  assert.equal(rows[1][2], "'=OLD-SKU");
+  assert.deepEqual(rows[2].slice(-2), ['', '']);
+  assert.deepEqual(rows[6].slice(-2), [selectedProduct.id, '']);
+  assert.deepEqual(rows.at(-1).slice(-2), [otherProduct.id, differentProductVariant.id]);
+  assert.deepEqual(progress, ['scan', 'verify']);
+  assert.equal(f.callsByOperation.get('StoreCloneOrderReferenceLinePage'), 2);
+  assert.equal(f.callsByOperation.get('StoreCloneOrderIndexCount'), 4);
+  assert.ok(!f.callsByOperation.has('StoreCloneOrderReferenceTargets'));
+});
+
+test('withholds the full order-line export on cross-order duplicates or a changed second observation', async t => {
+  for (const [label, alter, message] of [
+    ['the same line ID appears in two orders', (data, name) => {
+      if (name === 'StoreCloneOrderReferenceLines') data.nodes[1].lineItems.nodes[0].id = gid('LineItem', 1);
+    }, /repeated an order line ID/],
+    ['a native variant link disappears in the second observation', (data, name, round) => {
+      if (name === 'StoreCloneOrderReferenceLinePage' && round === 2) data.order.lineItems.nodes[0].variant = null;
+    }, /order lines changed/],
+  ]) await t.test(label, async () => {
+    const f = fixture((data, name, round) => {
+      alter(data, name, round);
+      return data;
+    });
+    await assert.rejects(f.runLines(), message);
+  });
+});
+
+test('splits full order-line CSVs at a UTF-8 byte boundary', async () => {
+  const sku = 'é'.repeat(140_000);
+  const f = fixture((data, name) => {
+    if (name === 'StoreCloneOrderReferenceLines') {
+      for (const line of data.nodes[0].lineItems.nodes.slice(0, 2)) line.sku = sku;
+    }
+    return data;
+  });
+  const {files} = await f.runLines();
+  assert.equal(files.length, 2);
+  assert.ok(files.every(file => Buffer.byteLength(file.csv, 'utf8') <= 512 * 1024));
+  assert.equal(csvRows(files, lineHeader).length, 9);
 });

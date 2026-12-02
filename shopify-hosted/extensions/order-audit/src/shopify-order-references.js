@@ -1,11 +1,15 @@
 import {adminQuery} from '../../app-home/src/admin.js';
 import {exportCsv} from '../../app-home/src/history-normalize.js';
-import {fingerprint} from '../../app-home/src/values.js';
+import {fingerprint, utf8} from '../../app-home/src/values.js';
 import {scanShopifyOrderCensus} from './shopify-order-index.js';
 
 const PRODUCT = /^gid:\/\/shopify\/Product\/[1-9]\d{0,19}$/;
 const VARIANT = /^gid:\/\/shopify\/ProductVariant\/[1-9]\d{0,19}$/;
 const LINE = /^gid:\/\/shopify\/LineItem\/[1-9]\d{0,19}$/;
+const SHOP = 'query StoreCloneOrderReferenceShop{shop{id myshopifyDomain currencyCode}}';
+const LINE_COLUMNS = ['shopify_order_id','shopify_line_item_id','historical_sku','original_quantity',
+  'current_quantity','unfulfilled_quantity','shopify_product_id','shopify_variant_id'];
+const FILE_BYTES = 512 * 1024;
 const TARGETS = `query StoreCloneOrderReferenceTargets($ids:[ID!]!) {
   shop{id myshopifyDomain currencyCode}
   nodes(ids:$ids){id ... on ProductVariant{sku product{id}}}
@@ -59,8 +63,8 @@ function checkedLine(line) {
     line.product?.id ?? null,line.variant?.id ?? null,line.variant?.product.id ?? null];
 }
 
-async function orderLines(request, expected, order) {
-  const seen = new Set(), cursors = new Set(), lines = [];
+async function orderLines(request, expected, order, seen) {
+  const cursors = new Set(), lines = [];
   for (let size = 10;; size = 100) {
     const page = order?.lineItems, info = page?.pageInfo;
     if (order?.id !== expected.id || typeof order.updatedAt !== 'string' || order.updatedAt !== expected.updatedAt ||
@@ -69,7 +73,7 @@ async function orderLines(request, expected, order) {
     }
     for (const raw of page.nodes) {
       const line = checkedLine(raw);
-      if (seen.has(line[0])) throw Error('Shopify repeated a line while reading an order.');
+      if (seen.has(line[0])) throw Error('Shopify repeated an order line ID in the historical census.');
       seen.add(line[0]);
       lines.push(line);
     }
@@ -83,25 +87,56 @@ async function orderLines(request, expected, order) {
   }
 }
 
+function referenceRequest(query, stop) {
+  let shop;
+  return async (document, variables) => {
+    if (stop()) throw Error('Order audit stopped.');
+    const data = await query(document, variables);
+    if (stop()) throw Error('Order audit stopped.');
+    const current = data?.shop;
+    if (shop && (current?.id !== shop.id || current.myshopifyDomain !== shop.myshopifyDomain || current.currencyCode !== shop.currencyCode)) {
+      throw Error('The Shopify destination changed during the order audit.');
+    }
+    if (!current?.id || !current.myshopifyDomain || !current.currencyCode) {
+      throw Error('Verify the Shopify destination before auditing orders.');
+    }
+    shop ??= current;
+    return data;
+  };
+}
+
+async function scanReferences(request, shop, stop, progress, collect) {
+  function scan(phase, onOrder) {
+    const seen = new Set();
+    return scanShopifyOrderCensus({query:request, shop, stop, progress:(done,total) => progress({phase,done,total}),
+      observePage:async orders => {
+        const digests = [];
+        for (let i = 0; i < orders.length; i += 12) {
+          const batch = orders.slice(i, i + 12);
+          const {nodes} = await request(LINES, {ids:batch.map(order => order.id)});
+          if (!Array.isArray(nodes) || nodes.length !== batch.length) throw Error('Shopify did not return complete order line results.');
+          for (const [index, order] of batch.entries()) {
+            const lines = await orderLines(request, order, nodes[index], seen);
+            onOrder?.(order.id, lines);
+            digests.push(await fingerprint(lines));
+          }
+        }
+        return digests;
+      }});
+  }
+  const first = await scan('scan', collect);
+  const second = await scan('verify');
+  return {first, second};
+}
+
 const skuKey = sku => sku?.trim().toLowerCase() ?? '';
 
 export async function prepareShopifyOrderReferenceCsv(ids, {query = adminQuery, stop = () => false, progress = () => {}} = {}) {
   if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string')) throw Error('Verify the Shopify catalog IDs before auditing orders.');
   ids = parseShopifyOrderReferenceIds(ids.join(' '));
-  let shop;
-  async function request(document, variables) {
-    if (stop()) throw Error('Order audit stopped.');
-    const data = await query(document, variables);
-    if (stop()) throw Error('Order audit stopped.');
-    if (shop && (data?.shop?.id !== shop.id || data.shop.myshopifyDomain !== shop.myshopifyDomain || data.shop.currencyCode !== shop.currencyCode)) {
-      throw Error('The Shopify destination changed during the order audit.');
-    }
-    return data;
-  }
-
+  const request = referenceRequest(query, stop);
   const initial = await request(TARGETS, {ids});
-  shop = initial?.shop;
-  if (!shop?.id || !shop.myshopifyDomain || !shop.currencyCode) throw Error('Verify the Shopify destination before auditing orders.');
+  const {shop} = initial;
   const targets = readTargets(ids, initial.nodes);
   const rows = targets.map(target => ({shopify_product_id:target.productId, shopify_variant_id:target.variantId, sku:target.sku,
     orders_with_reference:0, linked_line_count:0, original_units:0, current_units:0, unfulfilled_units:0,
@@ -116,7 +151,7 @@ export async function prepareShopifyOrderReferenceCsv(ids, {query = adminQuery, 
   }
   let lineCount = 0, matchingOrderCount = 0, unlinkedSkuLineCount = 0, otherVariantSkuLineCount = 0;
 
-  function countOrder(lines) {
+  function countOrder(_orderId, lines) {
     const referenced = new Set();
     lineCount += lines.length;
     for (const [,sku,original,current,unfulfilled,product,variant,parent] of lines) {
@@ -142,29 +177,45 @@ export async function prepareShopifyOrderReferenceCsv(ids, {query = adminQuery, 
     for (const row of referenced) row.orders_with_reference++;
   }
 
-  const observe = count => async orders => {
-    const digests = [];
-    for (let i = 0; i < orders.length; i += 12) {
-      const batch = orders.slice(i, i + 12);
-      const {nodes} = await request(LINES, {ids:batch.map(order => order.id)});
-      if (!Array.isArray(nodes) || nodes.length !== batch.length) throw Error('Shopify did not return complete order line results.');
-      for (const [index, order] of batch.entries()) {
-        const lines = await orderLines(request, order, nodes[index]);
-        if (count) countOrder(lines);
-        digests.push(await fingerprint(lines));
-      }
-    }
-    return digests;
-  };
-
-  const scan = (phase, collect) => scanShopifyOrderCensus({query:request, shop, stop,
-    observePage:observe(collect), progress:(done,total) => progress({phase,done,total})});
-  const first = await scan('scan', true);
-  const second = await scan('verify', false);
+  const {first, second} = await scanReferences(request, shop, stop, progress, countOrder);
   const final = readTargets(ids, (await request(TARGETS, {ids})).nodes);
   if (first.fingerprint !== second.fingerprint || JSON.stringify(targets) !== JSON.stringify(final)) {
     throw Error('Shopify order lines or catalog targets changed during the audit. Run it again.');
   }
   return {shop, orderCount:first.count, lineCount, matchingOrderCount, unlinkedSkuLineCount, otherVariantSkuLineCount,
     files:[{name:'storeclone-order-references.csv',rows:rows.length,csv:exportCsv(rows)}]};
+}
+
+export async function prepareShopifyOrderLineReferenceCsv({query = adminQuery, stop = () => false, progress = () => {}} = {}) {
+  const request = referenceRequest(query, stop);
+  const {shop} = await request(SHOP);
+  const header = LINE_COLUMNS.join(',') + '\r\n';
+  const files = [];
+  let rows = [], bytes = header.length, lineCount = 0, linkedLineCount = 0;
+  function flush() {
+    if (!rows.length) return;
+    files.push({name:'storeclone-order-line-references-' + (files.length + 1) + '.csv',
+      rows:rows.length, csv:header + rows.join('')});
+    rows = [];
+    bytes = header.length;
+  }
+  function collect(orderId, lines) {
+    for (const [id,sku,quantity,current,unfulfilled,product,variant,parent] of lines) {
+      const productId = product ?? parent;
+      const values = [orderId,id,sku,quantity,current,unfulfilled,productId,variant];
+      const record = Object.fromEntries(LINE_COLUMNS.map((key, index) => [key, values[index]]));
+      const row = exportCsv([record]).slice(header.length);
+      const size = utf8(row).length;
+      if (header.length + size > FILE_BYTES) throw Error('An order line exceeds the CSV size limit.');
+      if (bytes + size > FILE_BYTES) flush();
+      rows.push(row);
+      bytes += size;
+      lineCount++;
+      if (productId || variant) linkedLineCount++;
+    }
+  }
+  const {first, second} = await scanReferences(request, shop, stop, progress, collect);
+  if (first.fingerprint !== second.fingerprint) throw Error('Shopify order lines changed during the audit. Run it again.');
+  flush();
+  return {shop, orderCount:first.count, lineCount, linkedLineCount, files};
 }

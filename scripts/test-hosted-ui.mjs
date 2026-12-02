@@ -329,6 +329,9 @@ try{
        else if(orderAction&&query.startsWith('query StoreCloneOrderIndexCount')){
          data={shop:auditShop,ordersCount:exactOne,currentAppInstallation:{id:'gid://shopify/AppInstallation/1',accessScopes:historicalScopes}};
        }
+       else if(orderAction&&query.startsWith('query StoreCloneOrderReferenceShop')){
+         data={shop:auditShop};
+       }
        else if(orderAction&&query.startsWith('query StoreCloneOrderReferenceTargets')){
          if(JSON.stringify(variables.ids)!==JSON.stringify([orderReferenceTarget.id]))throw Error('Unexpected Shopify variant lookup');
          data={shop:auditShop,nodes:[orderReferenceTarget]};
@@ -1275,8 +1278,28 @@ try{
  }
  assert.deepEqual(referencesEvidence.external,[]);
  assert.deepEqual(referencesEvidence.writes,[]);
- await field('Orders to audit','all');
+ await field('Orders to audit','shopify-lines');
  await referencesDownload.waitFor({state:'detached'});
+ assert.equal(await page.getByText('Unlock saved connection',{exact:true}).count(),0);
+ assert.equal(await page.locator('s-text-area[label="Shopify product or variant IDs"]').count(),0);
+ await action('Audit Shopify order lines');
+ await page.getByText('1 Shopify orders · 3 order lines · 2 lines with native catalog links',{exact:true}).waitFor({state:'attached'});
+ const shopifyLinesDownload=page.locator('s-button[download="storeclone-order-line-references-1.csv"]');
+ assert.deepEqual(await csvRows(shopifyLinesDownload),[
+  {shopify_order_id:'gid://shopify/Order/73',shopify_line_item_id:'gid://shopify/LineItem/730',historical_sku:orderReferenceTarget.sku,
+    original_quantity:'3',current_quantity:'2',unfulfilled_quantity:'1',shopify_product_id:orderReferenceTarget.product.id,shopify_variant_id:orderReferenceTarget.id},
+  {shopify_order_id:'gid://shopify/Order/73',shopify_line_item_id:'gid://shopify/LineItem/731',historical_sku:orderReferenceTarget.sku,
+    original_quantity:'7',current_quantity:'7',unfulfilled_quantity:'7',shopify_product_id:'',shopify_variant_id:''},
+  {shopify_order_id:'gid://shopify/Order/73',shopify_line_item_id:'gid://shopify/LineItem/732',historical_sku:orderReferenceTarget.sku,
+    original_quantity:'5',current_quantity:'5',unfulfilled_quantity:'5',shopify_product_id:orderReferenceTarget.product.id,shopify_variant_id:'gid://shopify/ProductVariant/88'},
+ ]);
+ const shopifyLineEvidence=await page.evaluate(start=>({reads:window.__orderReads.slice(start),external:window.__orderExternalReads,writes:window.__writes}),referencesEvidence.reads.length);
+ assert.ok(shopifyLineEvidence.reads.includes('StoreCloneOrderReferenceShop'));
+ assert.ok(!shopifyLineEvidence.reads.includes('StoreCloneOrderReferenceTargets'));
+ assert.deepEqual(shopifyLineEvidence.external,[]);
+ assert.deepEqual(shopifyLineEvidence.writes,[]);
+ await field('Orders to audit','all');
+ await shopifyLinesDownload.waitFor({state:'detached'});
  await field('Passphrase (16–256 characters)',phrase);await action('Unlock saved connection');
  await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
  const orderContinue=page.locator('s-admin-action s-button').filter({hasText:'Continue to data selection'});
