@@ -110,7 +110,7 @@ try{
    const linkSource={id:87,slug:'legacy-cream',name:'Legacy cream',type:'simple',status:'publish',sku:'LEGACY-87',virtual:false,backorders:'yes',price:'10.00',regular_price:'10.00'};
    const linkVariant={id:'gid://shopify/ProductVariant/87',sku:linkSource.sku,price:'10.00',compareAtPrice:null,inventoryPolicy:'DENY',inventoryItem:{requiresShipping:false},selectedOptions:[{name:'Title',value:'Default Title'}]};
    const shippingFixture=sessionStorage.getItem('mock-shipping-preview')==='yes';
-   const legacy={id:'gid://shopify/Product/87',handle:linkSource.slug,title:linkSource.name,descriptionHtml:'',vendor:'',productType:'',updatedAt:'before',metafield:shippingFixture?{value:JSON.stringify(['https://source.example.com','woo:87'])}:null,variants:{nodes:[linkVariant],pageInfo:{hasNextPage:false}}};
+   const legacy={id:'gid://shopify/Product/87',handle:targetedLinkAction?'shopify-legacy-cream':linkSource.slug,title:linkSource.name,descriptionHtml:'',vendor:'',productType:'',updatedAt:'before',metafield:shippingFixture?{value:JSON.stringify(['https://source.example.com','woo:87'])}:null,variants:{nodes:[linkVariant],pageInfo:{hasNextPage:false}}};
    const auditShop={...shop,id:'gid://shopify/Shop/1'},catalogStamp='2026-11-29T08:00:00Z';
    const warehouse='gid://shopify/Location/44',inventoryItem='gid://shopify/InventoryItem/87';
    const exactCount=count=>({count,precision:'EXACT'}),exactOne=exactCount(1);
@@ -431,6 +431,10 @@ try{
          data={productVariantsBulkUpdate:{productVariants:[{id:patch.id}],userErrors:[]}};
        }
        else if(query.startsWith('query StoreCloneLinkSkus'))data={productVariants:legacy.variants};
+       else if(targetedLinkAction&&query.startsWith('query StoreCloneRenamedProduct')){
+         if(variables.q!=='sku:"LEGACY-87"')throw Error('Unexpected Shopify SKU lookup');
+         data={productVariants:closedPage([{sku:linkVariant.sku,product:{id:legacy.id}}])};
+       }
        else if(query.startsWith('mutation StoreCloneLinkSource')){
          const f=variables.fields[0];
          if(f.ownerId!==legacy.id||f.compareDigest!==null||legacy.metafield||!history?.pending)throw Error('Unexpected product link');
@@ -592,6 +596,10 @@ try{
          if(origin!=='https://source.example.com'||pathname!=='/wp-json/wc/v3/products'||opts.method!=='GET'||opts.credentials!=='omit'||opts.redirect!=='error'||
             (include!==null&&include!=='87,89')||searchParams.get('page')!=='1'||searchParams.get('per_page')!=='100'||searchParams.get('orderby')!=='id'||searchParams.get('order')!=='asc')
            throw Error('Unexpected targeted WooCommerce product read');
+         if(searchParams.has('sku')){
+           if(include!==null||searchParams.get('sku')!==fixture.sku||searchParams.get('_fields')!=='id,parent_id,sku')throw Error('Unexpected WooCommerce SKU lookup');
+           return Response.json([{id:fixture.id,parent_id:0,sku:fixture.sku}],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+         }
          targetedLinks.includes.push(include);
        }
        const rows=isCollectionFixture()?[87,88].map(id=>({id,status:'publish',categories:[{id:3}]})):isLinkFixture()||orderAction||targetedLinkAction?[fixture]:[];
@@ -926,16 +934,20 @@ try{
  await field('WooCommerce product IDs','89, 87');
  assert.deepEqual(await page.evaluate(()=>window.__targetedLinks),{includes:[],mutations:[],readback:[]});
  await action('Preview product links');
+ await productLinks.getByText('0 ready · 0 already linked · 2 need review',{exact:true}).waitFor({state:'attached'});
+ await field('Check products with a different Shopify handle',true);
+ await action('Preview product links');
  await productLinks.getByText('1 ready · 0 already linked · 1 need review',{exact:true}).waitFor({state:'attached'});
  await productLinks.getByText('WooCommerce product 89 · Review',{exact:true}).waitFor({state:'attached'});
  const readyLinkLabel='WooCommerce product 87 · Ready',confirmLinkLabel='I confirm saving 1 product link';
  const readyLink=productLinks.locator('s-checkbox[label="'+readyLinkLabel+'"]');
  const confirmLink=productLinks.locator('s-checkbox[label="'+confirmLinkLabel+'"]');
  const saveLinks=productLinks.locator('s-button').filter({hasText:'Save product links'});
+ assert.match(await readyLink.getAttribute('details'),/WooCommerce handle legacy-cream · Shopify handle shopify-legacy-cream/);
  assert.equal(await readyLink.evaluate(el=>el.checked),false);
  assert.equal(await confirmLink.count(),0);
  assert.equal(await saveLinks.evaluate(el=>el.disabled),true);
- assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.includes),['87,89']);
+ assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.includes),['87,89','87,89']);
  assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.mutations),[]);
  await field(readyLinkLabel,true);
  assert.equal(await confirmLink.evaluate(el=>el.checked),false);
@@ -947,7 +959,7 @@ try{
  assert.equal(await linksResult.innerText(),'1 linked · 0 already linked · 0 need review.');
  const expectedProductId='gid://shopify/Product/87',expectedProductMarker=JSON.stringify(['https://source.example.com','woo:87']);
  const linkTrace=await page.evaluate(()=>window.__targetedLinks);
- assert.deepEqual(linkTrace.includes,['87,89','87,89']);
+ assert.deepEqual(linkTrace.includes,['87,89','87,89','87,89']);
  assert.deepEqual(linkTrace.mutations.map(row=>row.name),['WriteAppField','StoreCloneLinkSource','WriteAppField']);
  assert.deepEqual(linkTrace.mutations[1].fields,[{ownerId:expectedProductId,namespace:'$app',key:'storeclone_source_identity',type:'json',compareDigest:null,value:expectedProductMarker}]);
  assert.equal(linkTrace.readback.at(-1),expectedProductMarker);
@@ -956,7 +968,7 @@ try{
  await action('Preview product links');
  await productLinks.getByText('Source page 1 of 1',{exact:true}).waitFor({state:'attached'});
  await productLinks.getByText('0 ready · 1 already linked · 0 need review',{exact:true}).waitFor({state:'attached'});
- assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.includes),['87,89','87,89',null]);
+ assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.includes),['87,89','87,89','87,89',null]);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{linked:expectedProductId}]);
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);

@@ -35,13 +35,14 @@ export function parseProductLinkPage(input){
   return page;
 }
 
-export async function previewProductLinks(conn,{productIds,page,sample=false,query=adminQuery,fetcher=fetch,progress=()=>{},stop=()=>false}={}){
+export async function previewProductLinks(conn,{productIds,page,sample=false,checkRenamedHandles=false,query=adminQuery,fetcher=fetch,progress=()=>{},stop=()=>false}={}){
   const ids=productIds===undefined?null:checkIds(productIds);
   if(ids&&(page!==undefined||sample))throw Error('Choose WooCommerce product IDs or a source page.');
+  if(checkRenamedHandles&&!ids)throw Error('Enter exact product IDs to check renamed handles.');
   const sourcePage=ids?1:parseProductLinkPage(page);
   const demo=!ids&&sample===true;
   const plan=await scanAdditional(conn,{entity:'product_links',page:sourcePage,demo,authorized:true,crossCheck:true,
-    options:ids?{productIds:ids}:{},stop},query,fetcher);
+    options:ids?{productIds:ids,checkRenamedHandles}:{},stop},query,fetcher);
   const records=new Map();
   const targets=new Map();
   const expected=ids?plan.total:Math.min(demo?5:PAGE_SIZE,Math.max(0,plan.total-(sourcePage-1)*PAGE_SIZE));
@@ -64,7 +65,8 @@ export async function previewProductLinks(conn,{productIds,page,sample=false,que
       return {sourceId,label,status:'review',reason};
     }
     if(targets.get(target)!==1)return {sourceId,label,status:'review',reason:'target_conflict'};
-    return {sourceId,label,status:record.skip?'linked':'ready'};
+    const {sourceHandle,handle}=record.payload;
+    return {sourceId,label,status:record.skip?'linked':'ready',...(sourceHandle?{sourceHandle,targetHandle:handle}:{})};
   });
   progress(rows.length,rows.length);
   return {origin:conn.url,shop:plan.shop,rows,plan,...(!ids?{sourcePage,pages:plan.pages}:{})};

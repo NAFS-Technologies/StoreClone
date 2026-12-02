@@ -51,10 +51,10 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
  const {product:dest}=await query(PRODUCT,{id:mapping.id});
  if(dest?.id!==mapping.id)throw Error(translate('z63'));
  if(linkExisting&&!dest?.metafield){
-  if(source.status!=='publish'||dest.handle!==source.slug||normalizedProductTitle(dest.title)!==normalizedProductTitle(source.name))throw Error(translate('z62'));
+  if(source.status!=='publish'||dest.handle!==source.slug&&!mapping.sourceVariants||normalizedProductTitle(dest.title)!==normalizedProductTitle(source.name))throw Error(translate('z62'));
  }else verifyIdentity(dest,origin,source.id);
  if(dest.variants.pageInfo.hasNextPage)throw Error(translate('z64'));
- const raw=source.type==='variable'?await wooPages(read,'products/'+source.id+'/variations',{cap:250}):[source];
+ const raw=linkExisting&&mapping.sourceVariants||(source.type==='variable'?await wooPages(read,'products/'+source.id+'/variations',{cap:250}):[source]);
  if(!raw.length||!fields.addVariants&&raw.length!==dest.variants.nodes.length||source.type==='variable'&&Array.isArray(source.variations)&&(source.variations.length!==raw.length||source.variations.some(id=>!raw.some(v=>v.id===id))))throw Error(translate('z65'));
  const scalar={},desired=scalarPatch(source),before={};
  for(const k of ['title','descriptionHtml','vendor','productType','seo']){
@@ -186,14 +186,17 @@ function verifyAvailableVariantIdentifiers(additions,query){
 }
 
 export async function productLinkAction(payload,query){
- const {id,origin,sourceId,handle,title,updatedAt,variantBefore}=payload;
+ const {id,origin,sourceId,handle,title,updatedAt,variantBefore,sourceHandle}=payload;
  const value=wooProductKey(origin,sourceId);
  await verifyUniqueVariantSkus(variantBefore,query);
  await verifyVariantIdentifierOwners(variantBefore.map(v=>({id:v.id,barcode:v.sourceBarcode})),query);
  const check=async(required)=>{
   const {product:p}=await query(PRODUCT,{id});
   if(p?.id!==id||p.handle!==handle||p.title!==title||p.variants?.pageInfo?.hasNextPage!==false||
-     p.variants.nodes.length!==variantBefore.length||variantBefore.some(v=>!variantMatches(v,p.variants.nodes.find(a=>a.id===v.id))))throw Error(translate('z62'));
+     p.variants.nodes.length!==variantBefore.length||variantBefore.some(v=>{
+      const actual=p.variants.nodes.find(a=>a.id===v.id);
+      return !variantMatches(v,actual)||sourceHandle&&v.sourceBarcode&&v.sourceBarcode!==actual.barcode;
+     }))throw Error(translate('z62'));
   if(p.metafield?.value===value)return true;
   if(required||p.metafield||p.updatedAt!==updatedAt)throw Error(translate('z62'));
   return false;

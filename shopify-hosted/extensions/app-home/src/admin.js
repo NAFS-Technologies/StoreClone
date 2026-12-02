@@ -28,6 +28,7 @@ const VARIANT_IDENTIFIERS = `query WooDuplicateVariants($after: String) {
 const PRODUCT = `query ExistingProduct($handle: String!) {
   productByIdentifier(identifier: {handle: $handle}) { id }
 }`;
+export {PRODUCT as PRODUCT_BY_HANDLE};
 const COLLECTION = `query ExistingCollection($handle: String!) {
   collectionByIdentifier(identifier: {handle: $handle}) { id }
 }`;

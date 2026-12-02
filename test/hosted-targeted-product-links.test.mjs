@@ -16,17 +16,17 @@ function fixture({more=0}={}){
  const simple=id=>({id,type:'simple',status:'publish',slug:'fixture-'+id,name:'Product '+id,sku:'LINK-'+id});
  const variation={id:111,sku:'LINK-11',global_unique_id:'036000291452',attributes:[{id:1,name:'Color',option:'Rose'}]};
  const variations=[variation];
- const parents=[{...simple(11),type:'variable',variations:[111],attributes:[{id:1,name:'Color',variation:true}]},simple(22),
+ const parents=[{...simple(11),sku:'PARENT-11',type:'variable',variations:[111],attributes:[{id:1,name:'Color',variation:true}]},simple(22),
   {...simple(77),type:'grouped'},...Array.from({length:more},(_,i)=>simple(i+100))];
  const destinations=parents.filter(source=>source.type!=='grouped').map(source=>({
   id:gid('Product',source.id),handle:source.slug,title:source.name,updatedAt:'before',status:'DRAFT',metafield:null,
   options:[{id:gid('ProductOption',source.id),name:source.id===11?'Color':'Title'}],
-  variants:page([{id:gid('ProductVariant',source.id),sku:source.sku,price:'8.00',barcode:source.id===11?variation.global_unique_id:null,
+  variants:page([{id:gid('ProductVariant',source.id),sku:source.id===11?variation.sku:source.sku,price:'8.00',barcode:source.id===11?variation.global_unique_id:null,
    selectedOptions:[source.id===11?{name:'Color',value:'Rose'}:{name:'Title',value:'Default Title'}]}]),
  }));
  const [first,second]=destinations;
- const state={shop:{...shop},scopes:['write_products'],unsolicited:false,skuCollision:false};
- const includes=[],pagesRead=[],mutations=[],links=[],reads=[];
+ const state={shop:{...shop},scopes:['write_products'],unsolicited:false,skuCollision:false,wooSkuRows:rows=>rows};
+ const includes=[],pagesRead=[],mutations=[],links=[],reads=[],wooSkuReads=[],renamedReads=[];
  let lock=null,revision=0;
  const fetcher=async(input,options)=>{
   const url=new URL(input),params=url.searchParams;
@@ -41,7 +41,17 @@ function fixture({more=0}={}){
    assert.equal(params.get('orderby'),'id');
    assert.equal(params.get('order'),'asc');
    const include=params.get('include');
-   if(include===null){
+   const sku=params.get('sku');
+   if(sku!==null){
+    assert.equal(requestedPage,1);
+    assert.equal(include,null);
+    assert.equal(params.get('_fields'),'id,parent_id,sku');
+    const skus=sku.split(',');
+    wooSkuReads.push(skus);
+    const matches=[...parents.map(({id,sku})=>({id,parent_id:0,sku})),...variations.map(({id,sku})=>({id,parent_id:11,sku}))]
+     .filter(row=>skus.includes(row.sku)).sort((a,b)=>a.id-b.id);
+    rows=state.wooSkuRows(matches,wooSkuReads.length);
+   }else if(include===null){
     pagesRead.push(requestedPage);
     const offset=(requestedPage-1)*100;
     rows=parents.slice(offset,offset+100);
@@ -66,6 +76,7 @@ function fixture({more=0}={}){
   if(document.startsWith('mutation '))mutations.push(document.match(/^mutation (\w+)/)[1]);
   if(document.startsWith('query HistoryPermissions'))return {shop:{...state.shop},currentAppInstallation:{accessScopes:state.scopes.map(handle=>({handle}))}};
   if(document.startsWith('query ProductHandles'))return {products:page(structuredClone(destinations))};
+  if(document.startsWith('query ExistingProduct'))return {productByIdentifier:state.lateHandle??destinations.find(row=>row.handle===variables.handle)??null};
   if(document.startsWith('query CutoverProduct')){
    if(state.productError)throw Error(state.productError);
    const product=destinations.find(row=>row.id===variables.id);
@@ -75,6 +86,13 @@ function fixture({more=0}={}){
   if(document.startsWith('query StoreCloneLinkSkus')){
    const variants=destinations.flatMap(row=>row.variants.nodes).filter(row=>variables.q==='sku:'+JSON.stringify(row.sku));
    if(state.skuCollision&&variants[0]?.sku==='LINK-11')variants.push({...variants[0],id:gid('ProductVariant',991)});
+   return {productVariants:page(variants)};
+  }
+  if(document.startsWith('query StoreCloneRenamedProduct')){
+   renamedReads.push(variables.q);
+   const variants=destinations.flatMap(({id,variants})=>variants.nodes.map(({sku})=>({sku,product:{id}})))
+    .filter(row=>variables.q==='sku:'+JSON.stringify(row.sku));
+   if(state.renamedConflict&&variants.length)variants.push({...variants[0],product:{id:second.id}});
    return {productVariants:page(variants)};
   }
   if(document.startsWith('query StoreCloneVariantIdentifiers')){
@@ -107,7 +125,7 @@ function fixture({more=0}={}){
  const preview=(productIds=[11,22,77,99],options={})=>previewProductLinks(conn,{productIds,fetcher,query,...options});
  const previewPage=(page,options={})=>previewProductLinks(conn,{page,fetcher,query,...options});
  const apply=(plan,sourceIds=[11],options={})=>applyProductLinks(plan,conn,{sourceIds,confirmed:true,fetcher,query,...options});
- return {preview,previewPage,apply,state,parents,variation,variations,first,second,includes,pagesRead,mutations,links,reads};
+ return {preview,previewPage,apply,state,parents,variation,variations,first,second,includes,pagesRead,mutations,links,reads,wooSkuReads,renamedReads};
 }
 
 test('product-link IDs accept a bounded unique set of positive ASCII safe integers',()=>{
@@ -186,6 +204,85 @@ test('conflicting existing marker and SKU ownership are held without modifying p
  assert.equal(f.second.metafield,null);
  assert.deepEqual(f.links,[]);
  assert.equal((await f.preview()).rows[0].reason,'source_identity_conflict');
+});
+
+test('renamed handles require exact ID opt-in and exact ownership before one marker write',async()=>{
+ const f=fixture();
+ f.first.handle='shopify-11';
+ f.second.handle='shopify-22';
+ const baseline=structuredClone(f.first);
+ await assert.rejects(f.previewPage(1,{checkRenamedHandles:true}),/exact product IDs/);
+ const ordinary=await f.preview([11]);
+ assert.equal(ordinary.rows[0].reason,'shopify_product_missing');
+ assert.deepEqual(f.renamedReads,[]);
+ assert.deepEqual(f.wooSkuReads,[]);
+
+ const plan=await f.preview([22,11],{checkRenamedHandles:true});
+ assert.deepEqual(plan.rows.map(({sourceId,status,sourceHandle,targetHandle})=>[sourceId,status,sourceHandle,targetHandle]),[
+  [11,'ready','fixture-11','shopify-11'],[22,'ready','fixture-22','shopify-22'],
+ ]);
+ assert.deepEqual(f.renamedReads,['sku:"LINK-11"','sku:"LINK-22"']);
+ assert.deepEqual(f.wooSkuReads,[['LINK-11'],['LINK-22']]);
+ assert.deepEqual(f.pagesRead,[]);
+ assert.deepEqual(f.mutations,[]);
+ await assert.rejects(f.apply(plan,[11],{confirmed:false}),/Confirm/);
+ assert.deepEqual(f.mutations,[]);
+
+ assert.deepEqual(selectedStatuses(await f.apply(plan)),[[11,'linked']]);
+ assert.deepEqual(f.links,[{ownerId:f.first.id,namespace:'$app',key:'storeclone_source_identity',type:'json',compareDigest:null,value:marker(11)}]);
+ assert.deepEqual(f.mutations,['WriteAppField','StoreCloneLinkSource','WriteAppField']);
+ assert.deepEqual(f.first,{...baseline,metafield:{value:marker(11)},updatedAt:'after'});
+ assert.equal(f.second.metafield,null);
+ assert.deepEqual(f.reads.at(-1),[f.first.id,marker(11)]);
+
+ assert.deepEqual(selectedStatuses(await f.apply(plan)),[[11,'already_linked']]);
+ assert.equal(f.links.length,1);
+ assert.equal((await f.preview([11])).rows[0].status,'linked');
+});
+
+test('renamed product linking holds ambiguous source or Shopify ownership and nonmatching variants',async()=>{
+ const cases=[
+  ['Woo SKU collision',f=>{f.state.wooSkuRows=rows=>[...rows,{id:222,parent_id:22,sku:'LINK-11'}]}],
+  ['Woo wrong variation parent',f=>{f.state.wooSkuRows=rows=>rows.map(row=>({...row,parent_id:22}))}],
+  ['multiple Shopify SKU owners',f=>{f.state.renamedConflict=true}],
+  ['Shopify target claimed by another source',f=>{f.first.metafield={value:marker(333)}}],
+  ['different selected options',f=>{f.first.variants.nodes[0].selectedOptions[0].value='Peach'}],
+  ['different variant barcode',f=>{f.first.variants.nodes[0].barcode='040000291452'}],
+ ];
+ for(const [description,change] of cases){
+  const f=fixture();
+  f.first.handle='shopify-11';
+  change(f);
+  const plan=await f.preview([11],{checkRenamedHandles:true});
+  assert.equal(plan.rows[0].status,'review',description);
+  await assert.rejects(f.apply(plan),/Choose verified products/,description);
+  assert.deepEqual(f.mutations,[],description);
+ }
+});
+
+test('renamed product linking rechecks handle occupancy and Woo SKU ownership at confirmation',async()=>{
+ const changedHandle=fixture();
+ changedHandle.first.handle='shopify-11';
+ const earlier=await changedHandle.preview([11],{checkRenamedHandles:true});
+ changedHandle.second.handle='fixture-11';
+ await assert.rejects(changedHandle.apply(earlier),/Source page changed/);
+ assert.deepEqual(changedHandle.mutations,[]);
+
+ const changedSku=fixture();
+ changedSku.first.handle='shopify-11';
+ const reviewed=await changedSku.preview([11],{checkRenamedHandles:true});
+ changedSku.state.wooSkuRows=(rows,reads)=>reads<=2?rows:[...rows,{id:222,parent_id:22,sku:'LINK-11'}];
+ assert.deepEqual(selectedStatuses(await changedSku.apply(reviewed)),[[11,'review']]);
+ assert.deepEqual(changedSku.wooSkuReads,[['LINK-11'],['LINK-11'],['LINK-11']]);
+ assert.equal(changedSku.first.metafield,null);
+ assert.deepEqual(changedSku.links,[]);
+
+ const lateHandle=fixture();
+ lateHandle.first.handle='shopify-11';
+ const preview=await lateHandle.preview([11],{checkRenamedHandles:true});
+ lateHandle.state.lateHandle={id:lateHandle.second.id};
+ assert.deepEqual(selectedStatuses(await lateHandle.apply(preview)),[[11,'review']]);
+ assert.deepEqual(lateHandle.links,[]);
 });
 
 test('product link preview exposes verified blockers and sanitizes ambiguous or unknown failures',async()=>{

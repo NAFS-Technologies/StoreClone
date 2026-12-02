@@ -30,6 +30,7 @@ function TargetedProductLinks(){
  const [input,setInput]=useState('');
  const [page,setPage]=useState('1');
  const [sample,setSample]=useState(false);
+ const [checkRenamedHandles,setCheckRenamedHandles]=useState(false);
  const [inputError,setInputError]=useState('');
  const [plan,setPlan]=useState(null);
  const [selected,setSelected]=useState(new Set());
@@ -86,7 +87,7 @@ function TargetedProductLinks(){
   if(running.current)return;
   reset();
   let selection;
-  try{selection=scope==='ids'?{productIds:parseProductLinkIds(input)}:{page:parseProductLinkPage(page),sample}}
+  try{selection=scope==='ids'?{productIds:parseProductLinkIds(input),checkRenamedHandles}:{page:parseProductLinkPage(page),sample}}
   catch(cause){setInputError(cause.message);return;}
   return run('preview',async options=>{
    const next=await previewProductLinks(connection,{...options,...selection});
@@ -126,9 +127,12 @@ function TargetedProductLinks(){
      <s-option value="ids">Exact product IDs</s-option>
      <s-option value="page">Source page</s-option>
     </s-select>
-    {scope==='ids'?<s-text-area label="WooCommerce product IDs" rows={3} value={input} error={inputError} disabled={!!busy}
+    {scope==='ids'?<><s-text-area label="WooCommerce product IDs" rows={3} value={input} error={inputError} disabled={!!busy}
      details="Enter 1 to 25 product IDs separated by commas, spaces, or line breaks."
-     onInput={event=>{setInput(event.currentTarget.value);reset()}}/>:<>
+     onInput={event=>{setInput(event.currentTarget.value);reset()}}/>
+     <s-checkbox label="Check products with a different Shopify handle" checked={checkRenamedHandles} disabled={!!busy}
+      onChange={event=>{setCheckRenamedHandles(event.currentTarget.checked);reset()}}/>
+    </>:<>
      <s-number-field label="WooCommerce source page" min={1} max={10000} value={page} error={inputError} disabled={!!busy}
       details="Each page contains up to 100 products." onInput={event=>{setPage(event.currentTarget.value);reset()}}/>
      <s-checkbox label="Sample five products" checked={sample} disabled={!!busy} onChange={event=>{setSample(event.currentTarget.checked);reset()}}/>
@@ -149,7 +153,8 @@ function TargetedProductLinks(){
       }}/>}
      {plan.rows.map(row=>{
       const label=`WooCommerce product ${row.sourceId}`;
-      return row.status==='ready'?<s-checkbox key={row.sourceId} label={`${label} · Ready`} details={row.label}
+      const details=row.sourceHandle?`${row.label} · WooCommerce handle ${row.sourceHandle} · Shopify handle ${row.targetHandle}. Title, variants and SKU ownership verified.`:row.label;
+      return row.status==='ready'?<s-checkbox key={row.sourceId} label={`${label} · Ready`} details={details}
        checked={selected.has(row.sourceId)} onChange={event=>choose(row.sourceId,event.currentTarget.checked)}/>:
        <s-stack key={row.sourceId} gap="small">
         <s-text type="strong">{label} · {row.status==='linked'?'Already linked':'Review'}</s-text>

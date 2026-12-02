@@ -19,6 +19,7 @@ import {adminQuery,readDestination,readOrderCatalog,readMappedCollectionMembers,
 import {descriptionHtml,normalizedCatalogTitle,publicHttps} from './catalog.js';
 import {normalizeCustomer,normalizeOrder,normalizeCoupon,normalizedPhone,cents,reviewExport,refundExport,exportCsv,customerSourceTags,orderAddressName,unsupportedCustomerAddress} from './history-normalize.js';
 import {customerDistrictProjection,districtInput,customerDistrictAudit,emptyDistrictChecks,reviewDistrictChecks} from './customer-districts.js';
+import {confirmRenamedProduct,findRenamedProduct} from './renamed-product-link.js';
 
 const productLinkScope=typeof STORECLONE_TARGETED_PRODUCT_LINKS==='undefined'||STORECLONE_TARGETED_PRODUCT_LINKS;
 export const modules={customers:translate('r2'),orders:translate('r3'),reviews:translate('r4'),refund_archive:translate('r5'),coupons:translate('r6'),pages:translate('r7'),posts:translate('r8'),redirects:translate('r9'),product_updates:translate('ra'),collection_merge:translate('z33'),customer_merge:translate('rb'),orders_audit:translate('rc'),category_menu:translate('rd'),media:translate('re'),configuration:translate('rf'),...(productLinkScope?{product_links:translate('z62a')}:{})};
@@ -293,8 +294,10 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
     const key=wooProductKey(conn.url,r.id),owned=catalog.productMappings.get(key);
     if(!owned&&catalog.productMappings.has(key))throw Error(translate('z62'));
     const id=owned?.id??catalog.products.get(r.slug);
-    record.payload=await previewMappedProduct(r,conn.url,{id},read,query,{fields:{},linkExisting:true});
-    record.label=r.name+' · '+record.payload.handle;
+    const renamed=!id&&options.productIds&&options.checkRenamedHandles===true?await findRenamedProduct(r,read,query,stop):null;
+    record.payload=await previewMappedProduct(r,conn.url,renamed??{id},read,query,{fields:{},linkExisting:true});
+    if(renamed)Object.assign(record.payload,{sourceHandle:r.slug,sourceSkuOwners:renamed.owners});
+    if(!renamed)record.label=r.name+' · '+record.payload.handle;
    }
    else if(entity==='orders_audit')record.payload=await archiveHistoricalOrderAudit(r,tag,shop,read,query,destinationPlan);
    else if(entity==='media')record.payload=await mediaInput(r,conn.url,token);
@@ -819,8 +822,9 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
    for(const {issue,payload} of plan.records){
     if(issue||!payload)continue;
     const key=wooProductKey(plan.origin,payload.sourceId);
-    const id=productMappings.has(key)?productMappings.get(key)?.id:products.get(payload.handle);
-    if(id!==payload.id)throw Error(translate('z4k'));
+    const hasMarker=productMappings.has(key);
+    const id=hasMarker?productMappings.get(key)?.id:products.get(payload.sourceHandle||payload.handle);
+    if(id!==payload.id&&(hasMarker||id||!payload.sourceHandle))throw Error(translate('z4k'));
    }
   }
  }
@@ -859,6 +863,8 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
    let created,reason,attempted=false;
    try{
     try{
+     if(productLinkScope&&plan.entity==='product_links'&&row.payload?.sourceHandle)
+      await confirmRenamedProduct(row.payload,wooRead(sourceConnection,fetcher),query,stop);
      const write=await action(plan,row,query,fetcher);
      if(recheck&&(row.skip||remembered&&plan.entity!=='collection_merge')&&write)throw review(translate(recheck));
      if(write){
