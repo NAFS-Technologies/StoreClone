@@ -11,7 +11,7 @@ const DYNAMIC={
  ]
 };
 export function hostedDocuments(root){
- const roots=root?[root]:['app-home','customer-audit','customer-district-backfill','catalog-audit','order-audit','discount-audit'].map(handle=>new URL('../shopify-hosted/extensions/'+handle+'/src/',import.meta.url));
+ const roots=root?[root]:['app-home','customer-audit','customer-district-backfill','targeted-product-links','catalog-audit','order-audit','discount-audit'].map(handle=>new URL('../shopify-hosted/extensions/'+handle+'/src/',import.meta.url));
  const documents=[],seen=new Set();
  for(const directory of roots)for(const file of readdirSync(directory).filter(f=>/\.(?:js|jsx)$/.test(f))){
   const source=readFileSync(new URL(file,directory),'utf8');

@@ -32,6 +32,7 @@ export async function readBulkRows(response,consume,{expected,maxRows=MAX,maxByt
  }finally{await reader.cancel().catch(()=>{});}
 }
 export async function bulkCatalog(kind,query,{fetcher=fetch,stop=()=>false,progress=()=>{},delay=sleep,polls=120,collectTitles=false}={}){
+ if(typeof STORECLONE_TARGETED_PRODUCT_LINKS!=='undefined'&&STORECLONE_TARGETED_PRODUCT_LINKS)throw Error('This action uses targeted catalog reads.');
  if(!Object.hasOwn(docs,kind))throw Error(translate('e_bulk_84'));
  if(stop())throw Error(translate('q2b'));
  const {bulkOperationRunQuery:r}=await query('mutation CatalogBulkRead($document:String!){bulkOperationRunQuery(query:$document){bulkOperation{id status} userErrors{field code}}}',{document:docs[kind]});

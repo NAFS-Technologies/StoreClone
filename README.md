@@ -31,6 +31,8 @@ Open **Products → More actions → StoreClone catalog audit** to compare curre
 
 For older WooCommerce imports, the catalog CSV can show provisional comparisons when handle, title and unique variant evidence agree. Verify the source link before using these records in a sync.
 
+Open **Products → More actions → StoreClone link products by Woo ID** to preview up to 25 exact WooCommerce product IDs, including IDs reported by the order audit. Choose verified matches and confirm the source identity for each selected Shopify product. StoreClone rechecks WooCommerce products and variations and the native Shopify ownership before saving the identity. Prices, inventory, and historical orders stay intact.
+
 Select **Shopify storefront** as the source platform for a comparison to a public Shopify source. The report separates exact source links, legacy candidates, and the source catalog outside the observed import footprint. It can check members of corresponding collections. Public data leaves exact stock, hidden records, native video and image byte identity unverified.
 
 For WooCommerce, **Include product redirects** verifies stored Shopify paths and targets for current mapped product permalinks. Public redirect delivery and historical plugin rules are outside the comparison.

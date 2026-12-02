@@ -1,0 +1,11 @@
+api_version = "2026-10"
+
+[[extensions]]
+name = "StoreClone link products by Woo ID"
+handle = "targeted-product-links"
+uid = "a6aa2947-2156-817d-d3cc-da4e40a277e0dec09339"
+type = "ui_extension"
+
+[[extensions.targeting]]
+module = "./src/TargetedProductLinks.jsx"
+target = "admin.product-index.action.render"

@@ -25,6 +25,8 @@ export const exportOnly=k=>['reviews','refund_archive','orders_audit','customers
 const quote=s=>'"'+String(s).replace(/\\/g,'\\\\').replace(/"/g,'\\"')+'"';
 const CUSTOMER_REVIEW=translate('z0');
 const ORDER_VARIANT_REVIEW=translate('zc');
+const productLinkScope=typeof STORECLONE_TARGETED_PRODUCT_LINKS==='undefined'||STORECLONE_TARGETED_PRODUCT_LINKS;
+const productLinkOnly=typeof STORECLONE_TARGETED_PRODUCT_LINKS!=='undefined'&&STORECLONE_TARGETED_PRODUCT_LINKS;
 const review=(reason=ORDER_VARIANT_REVIEW)=>Object.assign(Error(reason),{reviewReason:reason});
 const orderAddressStatus=(expected,actual)=>expected?actual?(addressKey(expected)===addressKey(actual)?'matched':'review'):'missing':'';
 const orderDetailChecks=(input,actual)=>({
@@ -206,6 +208,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  if(!positiveId(page)||page>10000)throw Error(translate('zg'));
  const shop=await verifyAccess(query,entity);
  const params=cutoverWindow(options.modifiedAfter,options.modifiedBefore);
+ if(productLinkScope&&entity==='product_links'&&options.productIds)params.include=options.productIds.join(',');
  if(params.modified_after&&!['orders','orders_audit','product_updates'].includes(entity))throw Error(translate('zh'));
  // Keep dependency digests in the targeted preview, including variants and refunds.
  const orderRecords=entity==='orders'||entity==='orders_audit';
@@ -639,6 +642,10 @@ export async function clearHistoryLock(query=adminQuery,confirmed=false){
 // Preview only current run's own still-draft products; never delete records.
 async function action(plan,row,query){
  const {entity}=plan,p=row.payload;
+ if(productLinkOnly){
+  if(entity!=='product_links')throw Error(translate('z2'));
+  return productLinkAction(p,query);
+ }
  if(entity==='collection_merge')return collectionMembershipAction(p.row,plan.origin,p.ids,query,p.missing);
  if(entity==='product_links')return productLinkAction(p,query);
  if(entity==='product_updates')return mappedProductAction(p,query);
@@ -755,6 +762,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
   if(sourceConnection?.url!==plan.origin)throw Error(translate('z4k'));
   if(plan.entity!=='category_menu'){
    const window=cutoverWindow(plan.options.modifiedAfter,plan.options.modifiedBefore);
+   if(productLinkScope&&plan.entity==='product_links'&&plan.options.productIds)window.include=plan.options.productIds.join(',');
    if(window.modified_after&&!windowProof)windowProof=await sourceWindow(sourceConnection,plan.entity,fetcher,window,stop);
    if(windowProof?.fingerprint!==plan.windowFingerprint)throw Error(translate('z4k'));
    const current=await sourcePage(sourceConnection,plan.entity,plan.page,fetcher,window,100,windowProof);
@@ -809,7 +817,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
      if(recheck&&(row.skip||remembered&&plan.entity!=='collection_merge')&&write)throw review(translate(recheck));
      if(write){
       let stagedUrl;
-      if(plan.entity==='media'&&row.payload.contentType==='VIDEO'){
+      if(!productLinkOnly&&plan.entity==='media'&&row.payload.contentType==='VIDEO'){
        try{stagedUrl=await stageVideo(row.payload,query,fetcher)}
        catch{throw review(translate('z1d'))}
       }
