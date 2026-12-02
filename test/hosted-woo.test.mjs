@@ -13,6 +13,18 @@ test('hosted WooCommerce direct REST preview maps product, category, stock and s
  assert.deepEqual(plan.collections.map(c=>c.handle),['skin','brand-brand']);
  assert.equal(JSON.stringify(plan).includes(conn.secret),false);
 });
+test('WooCommerce catalog preview holds negative tracked quantity only with Shopify stock sync',async()=>{
+ const rows=[-1,0,7].map((quantity,i)=>({...item,id:i+1,slug:'stock-'+i,name:'Stock '+i,sku:'STOCK-'+i,stock_quantity:quantity}));
+ const fetch=async(url,options)=>new URL(url).pathname.endsWith('/products')?
+  Response.json(rows,{headers:{'X-WP-Total':'3','X-WP-TotalPages':'1'}}):fetcher(url,options);
+ const preview=options=>prepareWooImport(conn,options,dest,fetch);
+ const {products}=await preview({location:dest().locations[0].id});
+ assert.match(products[0].issue,/stock is unknown|negative/i);
+ assert.equal(products[0].input,undefined);
+ assert.deepEqual(products.slice(1).map(row=>row.input.variants[0].inventoryQuantities[0].quantity),[0,7]);
+ const withoutStock=await preview({});
+ assert.ok(withoutStock.products.every(row=>row.input && !row.input.variants[0].inventoryQuantities));
+});
 test('WooCommerce flags legacy title, SKU and barcode matches without taking over mappings',async()=>{
  const sourceRows=[
   item,

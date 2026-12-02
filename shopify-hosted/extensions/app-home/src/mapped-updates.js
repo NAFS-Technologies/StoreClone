@@ -90,7 +90,7 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
   if(v.downloadable||source.type==='variable'&&v.status&&v.status!=='publish')throw Error(translate('z7o'));
   if(location){
    if(source.type==='variable'&&(v.manage_stock==='parent'||source.manage_stock===true&&v.manage_stock!==true))throw Error(translate('z68'));
-   if(v.manage_stock===true&&!Number.isSafeInteger(v.stock_quantity))throw Error(translate('z69'));
+   if(v.manage_stock===true&&(!Number.isSafeInteger(v.stock_quantity)||v.stock_quantity<0))throw Error(translate('z69'));
   }
   const sku=text(v.sku);if(sku&&sourceSkus.has(sku))throw Error(translate('z6a'));if(sku)sourceSkus.add(sku);
   if(linkExisting&&!sku)throw productLinkError('source_sku_missing');

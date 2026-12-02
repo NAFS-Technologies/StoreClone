@@ -58,7 +58,7 @@ test('reads every source page and sees changes to effective child fields with id
 });
 
 test('reads only the requested parents and projects their complete child and stock evidence',async()=>{
- const children=[variation(1000),variation(1001,{stock_quantity:12,backorders:'yes'})];
+ const children=[variation(1000,{stock_quantity:-1,stock_status:'outofstock'}),variation(1001,{stock_quantity:12,backorders:'yes'})];
  const {fetcher,calls}=fixture({products:[variable(children),product(7)],'products/1/variations':children},undefined,{productInclude:'1,7'});
  const requested=[7,1];
  const {products,counts}=await readWooCatalogAudit(conn,{fetcher,productIds:requested});
@@ -68,7 +68,7 @@ test('reads only the requested parents and projects their complete child and sto
  assert.deepEqual(products.map(row=>row.id),[1,7]);
  assert.equal(products[0].variationEvidence,'verified');
  assert.deepEqual(products[0].variants.map(row=>[row.id,row.parentId,row.stock.quantity,row.expected.inventoryPolicy]),[
-  [1000,1,7,'DENY'],
+  [1000,1,-1,'DENY'],
   [1001,1,12,'CONTINUE'],
  ]);
 });

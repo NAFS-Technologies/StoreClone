@@ -94,7 +94,7 @@ function normalized(p,vars,fx,location){
     let quantity=null;
     if(location){
       if(isVariable&&(v.manage_stock==='parent'||p.manage_stock===true&&v.manage_stock!==true))throw Error(translate('z68'));
-      if(v.manage_stock===true){if(!Number.isSafeInteger(v.stock_quantity))throw Error(translate('z7s'));quantity=v.stock_quantity}
+      if(v.manage_stock===true){if(!Number.isSafeInteger(v.stock_quantity)||v.stock_quantity<0)throw Error(translate('z7s'));quantity=v.stock_quantity}
     }
     stock.push({quantity,policy:wooInventoryPolicy(v.backorders??p.backorders)??'DENY'});
     const out={price,compare_at_price:compareAtPrice,sku:v.sku,barcode:v.global_unique_id,featured_image:v.image?.id?{id:v.image.id}:undefined};

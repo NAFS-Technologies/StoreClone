@@ -267,6 +267,39 @@ test('missing variants cannot silently replace unknown or shared source inventor
  }
 });
 
+test('mapped stock previews hold negative tracked quantity for existing and added variants only when stock sync is selected',async()=>{
+ const m=mappedFixture(),location='gid://shopify/Location/1';
+ m.dest.options=[{id:'gid://shopify/ProductOption/1',name:'Size'}];
+ m.dest.variants.nodes[0].selectedOptions=[{name:'Size',value:'Small'}];
+ const source={...m.source,type:'variable',variations:[1,2],attributes:[{id:1,name:'Size',variation:true}]};
+ const query=async(q)=>{
+  if(q.startsWith('query CutoverStock'))return {nodes:[{
+   id:m.dest.variants.nodes[0].inventoryItem.id,tracked:true,inventoryLevel:{quantities:[{name:'available',quantity:4}]},
+  }]};
+  if(q.startsWith('query StoreCloneVariantIdentifiers'))return {productVariants:connectionPage([])};
+  return m.query(q);
+ };
+ const preview=(existing,added,stockLocation=location)=>{
+  const rows=[
+   {id:1,sku:'ONE',price:'10',regular_price:'10',manage_stock:true,stock_quantity:existing,attributes:[{id:1,option:'Small'}]},
+   {id:2,sku:'TWO',price:'15',regular_price:'20',manage_stock:true,stock_quantity:added,attributes:[{id:1,option:'Large'}]},
+  ];
+  return previewMappedProduct(source,origin,{id:productId},async()=>({body:rows,total:'2',pages:'1'}),query,
+   {location:stockLocation,fields:{addVariants:true}});
+ };
+ await assert.rejects(preview(-1,0),/stock is unknown|negative/i);
+ await assert.rejects(preview(0,-1),/stock is unknown|negative/i);
+ for(const [existing,added] of [[0,7],[7,0]]){
+  const plan=await preview(existing,added);
+  assert.deepEqual(plan.quantities.map(row=>[row.changeFromQuantity,row.quantity]),[[4,existing]]);
+  assert.deepEqual(plan.additions[0].inventoryQuantities,[{locationId:location,availableQuantity:added}]);
+ }
+ const withoutStock=await preview(-1,-2,'');
+ assert.deepEqual(withoutStock.quantities,[]);
+ assert.equal(withoutStock.additions[0].inventoryQuantities,undefined);
+ assert.equal(m.writes,0);
+});
+
 test('mapped variant additions stop all writes when a SKU or barcode becomes occupied after preview',async t=>{
  const otherVariant='gid://shopify/ProductVariant/2',barcode='036000291452';
  for(const [label,owner] of [['SKU',{id:otherVariant,sku:'TWO',barcode:null}],['barcode',{id:otherVariant,sku:'OTHER',barcode}]]){
