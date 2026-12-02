@@ -1,4 +1,5 @@
 import {translate} from './i18n.js';
+import {sleep} from './values.js';
 const PAGE_SIZE = 250;
 const MAX_PAGES = 200;
 const handlePattern = /^[a-z0-9][a-z0-9_-]{0,254}$/i;
@@ -37,7 +38,7 @@ export function storefrontRequests(fetchPage) {
     for (let attempt = 0; ; attempt++) {
       const turn = queue.then(async () => {
         while (!rateLimitError && nextStart > Date.now()) {
-          await new Promise(resolve => setTimeout(resolve, nextStart - Date.now()));
+          await sleep(nextStart - Date.now());
         }
         nextStart = Date.now() + spacing;
       });

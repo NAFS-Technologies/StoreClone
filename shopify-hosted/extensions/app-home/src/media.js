@@ -1,5 +1,6 @@
 import {translate} from './i18n.js';
 import {publicHttps} from './catalog.js';
+import {sleep} from './values.js';
 
 const sameVideo=(file,input)=>/^gid:\/\/shopify\/Video\/\d+$/.test(file.id)&&file.filename===input.filename;
 export function readyMedia(file,input){
@@ -52,7 +53,7 @@ export async function createReadyMedia(input,query,stagedUrl){
  if(r?.userErrors?.length||r?.files?.length!==1||!r.files[0].id)throw Error(translate('shared_image_submission'));
  let file=r.files[0];const id=file.id;
  for(let i=0;i<8&&(file.fileStatus==='UPLOADED'||file.fileStatus==='PROCESSING'||file.status==='PROCESSING'||file.status==='UPLOADED');i++){
-  await new Promise(r=>setTimeout(r,Math.min(500*2**i,4000)));
+  await sleep(Math.min(500*2**i,4000));
   const result=await query('query StoreCloneSharedImageStatus($id:ID!){node(id:$id){... on File{id fileStatus alt} ... on MediaImage{image{url}} ... on Video{filename status originalSource{mimeType} sources{mimeType}}}}',{id});file=result.node;
   if(file?.id!==id)throw Error(translate('q2d'));
  }

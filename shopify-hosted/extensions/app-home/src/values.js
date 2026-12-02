@@ -1,3 +1,5 @@
+export const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+export const reviewError=reason=>Object.assign(Error(reason),{reviewReason:reason});
 export const list=value=>Array.isArray(value)?value:[];
 export const text=value=>typeof value==='string'?value.trim():'';
 export const boundedText=(value,limit=255)=>text(value).slice(0,limit);

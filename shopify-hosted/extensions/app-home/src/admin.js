@@ -1,4 +1,5 @@
 import {translate} from './i18n.js';
+import {reviewError,sleep,text as variantIdentifier} from './values.js';
 import {normalizedCatalogTitle} from './catalog.js';
 import {bulkCatalog} from './bulk-read.js';
 import {sharedImages} from './media.js';
@@ -55,7 +56,7 @@ export async function adminQuery(query, variables) {
       const throttle=extensions?.cost?.throttleStatus,requested=extensions?.cost?.requestedQueryCost;
       const calculated=Number.isFinite(requested)&&Number.isFinite(throttle?.currentlyAvailable)&&throttle?.restoreRate>0?1000*Math.max(0,requested-throttle.currentlyAvailable)/throttle.restoreRate:0;
       const retry=Number(response.headers?.get('retry-after'))*1000;
-      await new Promise(resolve => setTimeout(resolve,Math.min(30000,Math.max(300*2**attempt,calculated,Number.isFinite(retry)?retry:0))));
+      await sleep(Math.min(30000,Math.max(300*2**attempt,calculated,Number.isFinite(retry)?retry:0)));
       continue;
     }
     if (errors?.length) throw new Error(errors.map(error => error.message).join(' '));
@@ -94,7 +95,6 @@ export async function readDiscountCatalog(query) {
   return {domain:shop.myshopifyDomain,productMappings:products.productMappings,collectionMappings:collections.identities};
 }
 
-const variantIdentifier = value => typeof value==='string'?value.trim():'';
 async function readVariantIdentifiers(query,stop) {
   const skus=new Set(),barcodes=new Set(),ids=new Set(),cursors=new Set();
   let after=null;
@@ -188,14 +188,27 @@ function collectionSources(ids,title,numbered=false){
  return sources;
 }
 
-export async function collectionMembershipAction(row,origin,ids,query,approvedMissing){
+export async function checkMappingTargets(ids,query,check){
+ for(let i=0;i<ids.length;i+=100){
+  const chunk=ids.slice(i,i+100);
+  const {nodes}=await query('query StoreCloneCollectionMembers($ids:[ID!]!){nodes(ids:$ids){id ... on Product{handle} ... on HasMetafields{metafield(namespace:"$app",key:"storeclone_source_identity"){value}}}}',{ids:chunk});
+  const records=new Map(nodes.filter(Boolean).map(record=>[record.id,record]));
+  for(const [j,id] of chunk.entries()){
+   const issue=check(records.get(id),i+j);
+   if(issue)return issue;
+  }
+ }
+}
+
+export async function collectionMembershipAction(row,origin,ids,query,approvedMissing,verify){
  if(ids.some(id=>!id))throw Error(translate('yy26'));
  const {members:before,linked}=await readMappedCollectionMembers(row,origin,query),wanted=new Set(ids);
+ await verify?.();
  const add=[...wanted].filter(id=>!before.has(id));
  if(!linked&&(!before.size||[...before].some(id=>!wanted.has(id))))throw Error(translate('y2c'));
  if(linked&&!add.length)return null;
  if(approvedMissing&&add.some(id=>!approvedMissing.includes(id))){
-  const reason=translate('z6h');throw Object.assign(Error(reason),{reviewReason:reason});
+  throw reviewError(translate('z6h'));
  }
  if(add.length>2500)throw Error(translate('y2d'));
  const sourcesToCreate=collectionSources(add,'StoreClone additions');
@@ -208,7 +221,7 @@ export async function collectionMembershipAction(row,origin,ids,query,approvedMi
   if(add.length){
    const {collectionUpdate:r}=await query('mutation MergeCollectionMembers($collection:CollectionUpdateInput!){collectionUpdate(collection:$collection){collection{id} job{id done} userErrors{field}}}',{collection:{id:row.existingId,sourcesToCreate}});
    if(r?.userErrors?.length||r?.collection?.id!==row.existingId)throw Error(translate('y2e'));
-   if(r.job&&!r.job.done){let done=false;for(let i=0;i<20;i++){const {job}=await query('query MergeCollectionJob($id:ID!){job(id:$id){done}}',{id:r.job.id});if(job?.done){done=true;break;}await new Promise(r=>setTimeout(r,500))}if(!done)throw Error(translate('y2f'));}
+   if(r.job&&!r.job.done){let done=false;for(let i=0;i<20;i++){const {job}=await query('query MergeCollectionJob($id:ID!){job(id:$id){done}}',{id:r.job.id});if(job?.done){done=true;break;}await sleep(500)}if(!done)throw Error(translate('y2f'));}
    const after=await readMappedCollectionMembers(row,origin,query);if(!after.linked||[...before,...add].some(id=>!after.members.has(id)))throw Error(translate('yy27'));
   }
   return {id:row.existingId,handle:row.handle};
@@ -242,16 +255,11 @@ export async function importCatalog(plan, progress, query = adminQuery, {stop=()
   async function checkMembers(handles,ids){
     if(ids.some(id=>!id))return translate('y2k');
     if(!persistent&&!woo)return;
-    for(let i=0;i<ids.length;i+=100){
-      const chunk=ids.slice(i,i+100);
-      const {nodes}=await query('query StoreCloneCollectionMembers($ids:[ID!]!){nodes(ids:$ids){... on Product{id handle metafield(namespace:"$app",key:"storeclone_source_identity"){value}}}}',{ids:chunk});
-      const records=new Map(nodes.filter(Boolean).map(p=>[p.id,p]));
-      for(const [j,id] of chunk.entries()){
-        const handle=handles[i+j],row=productRows.get(handle),current=records.get(id);
-        if(current?.handle!==(row?.destinationHandle||handle))return translate('y2j');
-        if(woo&&(!row?.sourceId||current.metafield?.value!==identity(row)))return translate('z4e');
-      }
-    }
+    return checkMappingTargets(ids,query,(current,i)=>{
+      const handle=handles[i],row=productRows.get(handle);
+      if(current?.handle!==(row?.destinationHandle||handle))return translate('y2j');
+      if(woo&&(!row?.sourceId||current.metafield?.value!==identity(row)))return translate('z4e');
+    });
   }
 
   async function run(rows, kind, create) {

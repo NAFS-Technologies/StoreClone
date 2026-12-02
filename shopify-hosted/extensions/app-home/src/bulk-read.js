@@ -1,4 +1,5 @@
 import {translate} from './i18n.js';
+import {sleep} from './values.js';
 import {normalizedCatalogTitle} from './catalog.js';
 // Optional read-only Shopify Bulk API acceleration. The returned signed URL
 // is never retained or logged. No customer/order data and no bulk writes.
@@ -7,7 +8,6 @@ const docs={
  collections:'query BulkCatalogCollections{collections{edges{node{id handle title metafield(namespace:"$app",key:"storeclone_source_identity"){value}}}}}'
 };
 const MAX=250000,MAX_BYTES=64*1024*1024;
-const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 export function bulkResultUrl(raw){
  const u=new URL(raw);
  if(u.protocol!=='https:'||u.username||u.password||u.port||u.hash||!['storage.googleapis.com','shopify-bulk-operations.storage.googleapis.com'].includes(u.hostname))throw Error(translate('unexpected_shopify_bulk'));

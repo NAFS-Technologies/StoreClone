@@ -73,7 +73,7 @@ const privateProperties=[
  'changeCount variantIds patches scalar defaultId identityOnly extraMembers multipleAddresses',
  'warnings inlineFiles pageProcessed pageTotal maxBytes districts roles windowFingerprint',
  'identity amounts savedWindowAfter clearBlock hasPrevious authorized collectTitles onFallback sourceBarcode',
- 'issues dependencies'
+ 'issues dependencies scopeKeys'
 ].join(' ').split(' ');
 // Each request sends one operation without an operationName. Keep original
 // names in the debug map while using anonymous operations in the bundle.

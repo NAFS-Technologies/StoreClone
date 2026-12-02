@@ -2,7 +2,7 @@ import {translate} from './i18n.js';
 import {wooDuplicateMatch,wooSourceConflicts} from './admin.js';
 import {sourceSeo,shippingMetadata,metadata,plainDescription} from './fidelity.js';
 import {publicHttps,toProduct,selectProducts,descriptionHtml} from './catalog.js';
-import {list as arr,positiveId as isId} from './values.js';
+import {list as arr,positiveId as isId,sleep} from './values.js';
 
 const PAGE=100,MAX=50000;
 const str=x=>typeof x==='string'?x:'';
@@ -29,7 +29,7 @@ export function wooRead(conn,fetcher=fetch){
     const url=new URL(conn.url+'/wp-json/wc/v3/'+path);
     for(const [k,v] of Object.entries(params))url.searchParams.set(k,String(v));
     for(let attempt=0;attempt<4;attempt++){
-      if(attempt)await new Promise(r=>setTimeout(r,300*2**(attempt-1)));
+      if(attempt)await sleep(300*2**(attempt-1));
       let response;
       try{response=await fetcher(url.href,{method:'GET',headers:{Authorization:basic,Accept:'application/json'},credentials:'omit',redirect:'error',signal:AbortSignal.timeout(30000)})}
       catch{if(attempt===3)throw Error(translate('z79'));continue}

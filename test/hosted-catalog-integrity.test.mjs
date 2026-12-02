@@ -92,6 +92,7 @@ test('one collection preview adds only approved mapped members and preserves exi
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'write_products'}]}};
   if(q.startsWith('query Destination'))return {shop};
   if(q.startsWith('query ProductHandles'))return {products:connectionPage(mapped.map((id,i)=>({id,handle:'product-'+i,metafield:{value:JSON.stringify([origin,'woo:'+(i+1)])}})))};
+  if(q.startsWith('query StoreCloneCollectionMembers'))return {nodes:v.ids.map(id=>mapped.includes(id)?{id,metafield:{value:JSON.stringify([origin,'woo:'+(mapped.indexOf(id)+1)])}}:null)};
   if(q.startsWith('query CollectionHandles'))return {collections:connectionPage([collection])};
   if(q.startsWith('query MappedCollectionMembers')){
    assert.equal(v.id,collectionId);

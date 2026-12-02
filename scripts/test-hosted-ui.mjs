@@ -190,6 +190,7 @@ try{
    const historicalScopes=['read_orders','read_all_orders','read_products','read_customers'].map(handle=>({handle}));
    const orderCatalogProduct={...legacy,metafield:orderAction?catalogProduct.metafield:legacy.metafield};
    const extraProduct={id:'gid://shopify/Product/88',handle:'new-member',metafield:{value:JSON.stringify(['https://source.example.com','woo:88'])}};
+   const collectionProducts=[{...legacy,metafield:{value:JSON.stringify(['https://source.example.com','woo:87'])}},extraProduct];
    const oneCollection={id:'gid://shopify/Collection/88',handle:'sample',updatedAt:'before',metafield:{value:JSON.stringify(['https://source.example.com','woo:category:3'])}};
    const collectionMembers=[{id:legacy.id}];
    const inlineSource={id:21,media_type:'image',mime_type:'image/webp',source_url:'https://source.example.com/wp-content/uploads/guide.webp',alt_text:'Attachment title'};
@@ -383,9 +384,13 @@ try{
         nodes:catalogAction?[{id:warehouse,name:'Audit warehouse',isActive:true},{id:'gid://shopify/Location/45',name:'Other warehouse',isActive:true}]:[],
         pageInfo:{hasNextPage:false}
        }};
-       else if(query.startsWith('query ProductHandles'))data={products:{nodes:isCollectionFixture()?[{...legacy,metafield:{value:JSON.stringify(['https://source.example.com','woo:87'])}},extraProduct]:isOrderAuditFixture()?[orderCatalogProduct]:isLinkFixture()||targetedLinkAction?[legacy]:[],pageInfo:{hasNextPage:false}}};
+       else if(query.startsWith('query ProductHandles'))data={products:{nodes:isCollectionFixture()?collectionProducts:isOrderAuditFixture()?[orderCatalogProduct]:isLinkFixture()||targetedLinkAction?[legacy]:[],pageInfo:{hasNextPage:false}}};
        else if(query.startsWith('query CollectionHandles'))data={collections:{nodes:isCollectionFixture()?[oneCollection]:[],pageInfo:{hasNextPage:false}}};
        else if(query.startsWith('query MappedCollectionMembers'))data={collection:{...oneCollection,products:{nodes:collectionMembers,pageInfo:{hasNextPage:false}}}};
+       else if(query.startsWith('query StoreCloneCollectionMembers')){
+         if(history?.pending?.entity!=='collection_merge')throw Error('Collection mapping read before claim');
+         data={nodes:variables.ids.map(id=>collectionProducts.find(product=>product.id===id)||null)};
+       }
        else if(query.startsWith('mutation MergeCollectionMembers')){
          const {id,sourcesToCreate}=variables.collection;
          const [item]=sourcesToCreate[0].source.inclusion.selections;

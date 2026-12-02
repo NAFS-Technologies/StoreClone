@@ -1,6 +1,6 @@
 import {translate} from './i18n.js';
 import {readAppField,writeAppField} from './app-storage.js';
-import {list,positiveId,sameJson,text} from './values.js';
+import {list,positiveId,reviewError as review,sameJson,sleep,text} from './values.js';
 import {fingerprint,customerSourceTag} from './run-ledger.js';
 import {developmentRepairs,lifecycleAction} from './order-lifecycle.js';
 import {orderSourceMatch,reconcileHistoricalOrder} from './order-reconcile.js';
@@ -14,7 +14,7 @@ import {reviewExtras,orderArchive,cutoverWindow,categoryMenu,mediaInput} from '.
 import {readWooWindow,readWooWindowPage} from './woo-window.js';
 import {sourceConfiguration} from './configuration.js';
 import {previewMappedProduct,mappedProductAction,productLinkAction,previewCustomerMerge,customerMergeAction,customerProfileMatches,readCustomerProfile,customerFieldChecks,auditFieldsMatch,addressKey,normalizedProductTitle,verifyUniqueVariantSkus} from './mapped-updates.js';
-import {adminQuery,readDestination,readOrderCatalog,readMappedCollectionMembers,collectionMembershipAction} from './admin.js';
+import {adminQuery,readDestination,readOrderCatalog,readMappedCollectionMembers,collectionMembershipAction,checkMappingTargets} from './admin.js';
 import {descriptionHtml,normalizedCatalogTitle,publicHttps} from './catalog.js';
 import {normalizeCustomer,normalizeOrder,normalizeCoupon,normalizedPhone,cents,reviewExport,refundExport,exportCsv,customerSourceTags,orderAddressName,unsupportedCustomerAddress} from './history-normalize.js';
 import {customerDistrictProjection,districtInput,customerDistrictAudit,emptyDistrictChecks,reviewDistrictChecks} from './customer-districts.js';
@@ -27,7 +27,6 @@ const CUSTOMER_REVIEW=translate('z0');
 const ORDER_VARIANT_REVIEW=translate('zc');
 const productLinkScope=typeof STORECLONE_TARGETED_PRODUCT_LINKS==='undefined'||STORECLONE_TARGETED_PRODUCT_LINKS;
 const productLinkOnly=typeof STORECLONE_TARGETED_PRODUCT_LINKS!=='undefined'&&STORECLONE_TARGETED_PRODUCT_LINKS;
-const review=(reason=ORDER_VARIANT_REVIEW)=>Object.assign(Error(reason),{reviewReason:reason});
 const orderAddressStatus=(expected,actual)=>expected?actual?(addressKey(expected)===addressKey(actual)?'matched':'review'):'missing':'';
 const orderDetailChecks=(input,actual)=>({
  billing_address_match:actual?orderAddressStatus(input?.billingAddress,actual.billingAddress):'',
@@ -192,14 +191,15 @@ async function previewCollectionMembers(origin,shop,options,read,query,stop){
  const current=await readMappedCollectionMembers(row,origin,query).catch(()=>null);
  if(!current)return {...result,records:[{...record,issue:translate('y2c')}]};
  const {members,linked}=current;
- const ids=products.map(p=>productMappings.get(wooProductKey(origin,p.id))?.id).filter(Boolean);
+ const scopeKeys=products.map(p=>wooProductKey(origin,p.id));
+ const ids=scopeKeys.map(key=>productMappings.get(key)?.id).filter(Boolean);
  const wanted=new Set(ids),missing=ids.filter(id=>!members.has(id)),unmapped=products.length-ids.length;
  const extra=[...members].filter(id=>!wanted.has(id)).length;
  record.label+=' · '+(ids.length-missing.length)+' present · '+missing.length+' to add · '+unmapped+' unmapped · '+extra+' unmatched';
  if(unmapped||wanted.size!==ids.length||!linked&&(!members.size||extra))record.issue=translate('z4h');
  else {
   if(!linked)record.label+=' · '+translate('link_collection');
-  Object.assign(record,{payload:{row,ids,missing},skip:linked&&!missing.length});
+  Object.assign(record,{payload:{row,ids,missing,scopeKeys},skip:linked&&!missing.length});
  }
  return {...result,records:[record]};
 }
@@ -212,7 +212,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  if(params.modified_after&&!['orders','orders_audit'].includes(entity))throw Error(translate('zh'));
  // Keep dependency digests in the targeted preview, including variants and refunds.
  const orderRecords=entity==='orders'||entity==='orders_audit';
- const request=wooRead(conn,fetcher),sourceChecks=crossCheck||orderRecords||entity==='product_updates'||entity==='product_links'?[]:undefined;
+ const request=wooRead(conn,fetcher),sourceChecks=crossCheck||orderRecords||entity==='coupons'||entity.startsWith('product_')?[]:undefined;
  const read=sourceChecks?async(...args)=>{
   const response=await request(...args);
   sourceChecks.push([args,await fingerprint(response)]);
@@ -257,7 +257,17 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
     record.payload=options.preserveCustomerDistricts===true?await customerDistrictProjection(customer):customer;
    }
    else if(entity==='orders'){record.payload=await normalizeHistorical(r,tag,shop.currencyCode,read,options.terminalOrders===true);record.sourceId=r.id;}
-   else if(entity==='coupons'){record.payload=normalizeCoupon(r,shop.currencyCode,sourceCurrency,{productIds:list(r.product_ids).map(id=>mappedProduct(mapping,conn.url,id).id),collectionIds:list(r.product_categories).map(id=>{const c=catalog?.collectionMappings?.get(JSON.stringify([conn.url,'woo:category:'+id]));if(!c?.id)throw Error(translate('zo'));return c.id})});record.payload.input.tags=[...(record.payload.input.tags||[]),tag];record.payload.sourceTag=tag;record.payload.currency=shop.currencyCode;}
+   else if(entity==='coupons'){
+    const scopeKeys=[];
+    const ids=(values,targets,prefix)=>[...new Set(list(values).map(id=>{
+     const key=JSON.stringify([conn.url,prefix+id]);
+     scopeKeys.push(key);
+     return targets.get(key)?.id;
+    }).filter(Boolean))];
+    const payload=normalizeCoupon(r,shop.currencyCode,sourceCurrency,{productIds:ids(r.product_ids,mapping,'woo:'),collectionIds:ids(r.product_categories,catalog.collectionMappings,'woo:category:')});
+    payload.input.tags=[...(payload.input.tags||[]),tag];
+    record.payload=Object.assign(payload,{sourceTag:tag,currency:shop.currencyCode,scopeKeys});
+   }
    else if(entity==='reviews'){
     record.payload={...reviewExport(r,mappedProduct(mapping,conn.url,r.product_id).handle),...reviewExtras(r,conn.url,options),source_review_id:baseToken};
     record.payload.source_review_revision=await reviewRevision(record.payload,reviewTarget);record.payload.source_review_target=reviewTarget;
@@ -375,7 +385,7 @@ async function cancelImportedUnpaid(query,id){
  for(let i=0;i<20;i++){
   const a=await orderMoneyCheck(query,id);
   if(a.cancelledAt){if(cents(a.totalReceivedSet.shopMoney.amount)!==0||cents(a.totalRefundedSet.shopMoney.amount)!==0)throw Error(translate('zv'));return a;}
-  await new Promise(resolve=>setTimeout(resolve,500));
+  await sleep(500);
  }
  throw Error(translate('zw'));
 }
@@ -562,7 +572,7 @@ async function orderProductMappings(origin,orders,catalog,read,stop){
     const options=new Map(list(row.attributes).map(a=>[text(a?.name),text(a?.option)]));
     const names=[...options.keys()].sort(),shape=JSON.stringify(names);
     if(!options.size||options.size>3||options.size!==row.attributes.length||
-       names.some(name=>!name||!options.get(name))||optionNames&&optionNames!==shape)throw review();
+       names.some(name=>!name||!options.get(name))||optionNames&&optionNames!==shape)throw review(ORDER_VARIANT_REVIEW);
     optionNames=shape;
     const tuple=JSON.stringify(names.map(name=>options.get(name)));
     const sku=text(row.sku);
@@ -579,7 +589,7 @@ async function historicalLines(plan,lines,query,checks){
  const hold=(issue,line,message)=>{
   if(checks)Object.assign(checks,{catalog_mapping_issue:issue,catalog_source_product_id:line?.sourceProductId,
    catalog_source_variation_id:line?.sourceVariationId});
-  throw review(message);
+  throw review(message??ORDER_VARIANT_REVIEW);
  };
  for(const line of lines){
   const {sourceProductId,sourceVariationId,originalSubtotal,...input}=line;
@@ -640,6 +650,9 @@ export async function clearHistoryLock(query=adminQuery,confirmed=false){
  if(!confirmed)throw Error(translate('z17'));
  const lock=await readHistoryLock(query);if(lock.pending){if(Date.now()-(lock.pending.started||0)<15*60*1000)throw Error(translate('z18'));await writeLock(query,lock,null);}
 }
+async function verifyMappingTargets(ids,scopeKeys,query){
+ if(await checkMappingTargets(ids,query,(record,i)=>record?.metafield?.value!==scopeKeys[i]))throw review(translate('z4e'));
+}
 // Preview only current run's own still-draft products; never delete records.
 async function action(plan,row,query){
  const {entity}=plan,p=row.payload;
@@ -647,7 +660,7 @@ async function action(plan,row,query){
   if(entity!=='product_links')throw Error(translate('z2'));
   return productLinkAction(p,query);
  }
- if(entity==='collection_merge')return collectionMembershipAction(p.row,plan.origin,p.ids,query,p.missing);
+ if(entity==='collection_merge')return collectionMembershipAction(p.row,plan.origin,p.ids,query,p.missing,()=>verifyMappingTargets(p.ids,p.scopeKeys,query));
  if(entity==='product_links')return productLinkAction(p,query);
  if(entity==='product_updates')return mappedProductAction(p,query);
  if(entity==='customer_merge'){
@@ -726,7 +739,11 @@ async function action(plan,row,query){
    return result;
   };
  }
- if(entity==='coupons')return couponAction(p,query,plan.options?.updateCoupons===true);
+ if(entity==='coupons'){
+  const items=p.input.customerGets.items;
+  await verifyMappingTargets(items.products?.productsToAdd||items.collections?.add||[],p.scopeKeys,query);
+  return couponAction(p,query,plan.options?.updateCoupons===true);
+ }
  if(entity==='pages'||entity==='posts'){
   if(p.inlineFiles?.length){
    const files=await mediaFiles(query,p.inlineFiles.map(([, ,url])=>imageFilename(url)));
@@ -823,7 +840,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
        catch{throw review(translate('z1d'))}
       }
       // Shopify limits order creation to five per minute on development and trial stores.
-      if(paceOrders&&lock.orderAt){const wait=12500-Math.max(0,Date.now()-lock.orderAt);if(wait>0)await new Promise(resolve=>setTimeout(resolve,wait));}
+      if(paceOrders&&lock.orderAt){const wait=12500-Math.max(0,Date.now()-lock.orderAt);if(wait>0)await sleep(wait);}
       attempted=true;
       created=await write(stagedUrl);
      }

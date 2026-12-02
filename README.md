@@ -88,6 +88,8 @@ For existing Shopify products that lack a StoreClone source ID, use **Additional
 
 Use **Additional data → Add collection members** to preview one WooCommerce category in its mapped Shopify collection. Enter the category slug, such as `bronzer`. The preview shows existing matches, proposed additions, unmapped products and unmatched Shopify members. Link unresolved products first, then confirm the proposed additions.
 
+Collection additions and scoped WooCommerce coupons recheck the selected Shopify records' source links under the migration claim. Changed or missing links go to review. Coupon confirmation also rechecks the WooCommerce coupon page and its currency.
+
 Open **Incremental migration**, authorize the same WooCommerce source, select modules and choose **Use last reconciled change window**. The window covers modified orders and order reconciliation, with a five-minute overlap. A module advances its saved timestamp only when all its records have been accounted for without exceptions. Interrupted runs, demo runs and gaps leave the timestamp in place. If no common timestamp exists, enter both UTC dates manually or scan without a window. Only the most recent source's watermarks are retained.
 
 Mapped product updates scan the full source catalog, check source variations before processing each page, and write only the selected fields that differ. A variation can change independently of its parent timestamp. Older product watermarks remain readable in saved reports. Close any older paused product-update run through recovery and preview a fresh scan.

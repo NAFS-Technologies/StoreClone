@@ -1,7 +1,7 @@
 import {translate} from './i18n.js';
-import {sameJson} from './values.js';
+import {reviewError,sameJson} from './values.js';
 import {cents} from './history-normalize.js';
-const conflict=()=>Object.assign(Error(translate('y3a')),{reviewReason:translate('y3a')});
+const conflict=()=>reviewError(translate('y3a'));
 export const valueEqual=(v,w,c)=>w.percentage!==undefined?v?.__typename==='DiscountPercentage'&&v.percentage===w.percentage:v?.__typename==='DiscountAmount'&&v.amount.currencyCode===c&&cents(v.amount.amount)===cents(w.discountAmount.amount)&&v.appliesOnEachItem===w.discountAmount.appliesOnEachItem;
 const matches=(v,p)=>valueEqual(v.customerGets.value,p.input.customerGets.value,p.currency)&&v.appliesOncePerCustomer===p.input.appliesOncePerCustomer&&v.usageLimit===(p.input.usageLimit??null);
 const sameCode=(v,p)=>v?.tags?.includes(p.sourceTag)&&v.codes.nodes.length===1&&!v.codes.pageInfo.hasNextPage&&v.codes.nodes[0].code.toLowerCase()===p.input.code.toLowerCase();
