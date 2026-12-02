@@ -811,7 +811,9 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
 }
 export function additionalCsv(plan,confirmed=false){
  if(!confirmed||!exportOnly(plan.entity))throw Error(translate('z1u'));
- return exportCsv(plan.records.filter(r=>r.payload&&!r.issue&&!r.skip).map(r=>r.payload));
+ const payloads=plan.records.filter(r=>r.payload&&!r.issue&&!r.skip).map(r=>r.payload);
+ if(plan.entity!=='reviews')return exportCsv(payloads);
+ return exportCsv(payloads.map(({source_review_id,source_review_revision,source_review_target,...review})=>review));
 }
 
 

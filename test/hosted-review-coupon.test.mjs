@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {fingerprint} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
 import {reviewManifest,readReviewManifests,reviewRevision} from '../shopify-hosted/extensions/app-home/src/review-delta.js';
 import {couponAction} from '../shopify-hosted/extensions/app-home/src/coupon-sync.js';
+import {additionalCsv} from '../shopify-hosted/extensions/app-home/src/additional.js';
+import {reviewExport} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
 const domain='target.myshopify.com',tag='scwoo-'+'a'.repeat(48);
 test('review manifests contain only scoped hashes and reject wrong destination or conflicting revisions',async()=>{
  const payload={body:'private review',reviewer_email:'private@example.com',source_review_id:'b'.repeat(64)},target=await fingerprint(domain),revision=await reviewRevision(payload,target);
@@ -12,6 +14,18 @@ test('review manifests contain only scoped hashes and reject wrong destination o
  await assert.rejects(readReviewManifests([new Blob([csv]),new Blob([csv.replace(revision,'c'.repeat(64))])],domain),/manifest/i);
  assert.notEqual(await reviewRevision({...payload,body:'edit'},target),revision);
  assert.equal(reviewManifest([{...rows[0],skip:true}]),'');
+});
+test('the Judge.me template keeps moderation and product mapping separate from the replay manifest',async()=>{
+ const review=reviewExport({status:'approved',rating:4,review:'Good shade',date_created_gmt:'2026-11-21T21:01:00'},'renamed-product');
+ const target=await fingerprint(domain),id='b'.repeat(64);
+ const payload={...review,picture_urls:'',source_review_id:id};
+ payload.source_review_revision=await reviewRevision(payload,target);
+ payload.source_review_target=target;
+ const records=[{payload},{payload:{...payload,body:'Already imported'},skip:true}];
+ const csv=additionalCsv({entity:'reviews',records},true);
+ assert.equal(csv,'product_handle,title,body,rating,review_date,reviewer_name,reviewer_email,curated,picture_urls\r\n"renamed-product","","Good shade","4","21/11/2026","","","not-yet",""\r\n');
+ const baseline=await readReviewManifests([new Blob([reviewManifest(records)])],domain);
+ assert.equal(baseline[id],payload.source_review_revision);
 });
 const startsAt='2099-01-01T00:00:00.000Z',p={sourceTag:tag,currency:'BDT',input:{code:'summer',startsAt,tags:[tag],customerGets:{items:{all:true},value:{percentage:0.2}},appliesOncePerCustomer:false,usageLimit:10}};
 function fixture(patch={}){
