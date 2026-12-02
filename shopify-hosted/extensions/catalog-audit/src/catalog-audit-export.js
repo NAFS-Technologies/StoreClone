@@ -170,8 +170,9 @@ export function parseStockAuditIds(value) {
 }
 
 export async function prepareStockAudit(conn, {query = adminQuery, ...options} = {}) {
-  const {rows, stockCounts, warnings} = await readTargetedStockAudit(conn, {...options, query});
-  return {stockCounts, warnings, files:catalogAuditFiles(rows, FILE_BYTES, 'storeclone-stock-audit')};
+  const {rows, stockCounts, trackingCounts, warnings} = await readTargetedStockAudit(conn, {...options, query});
+  const name = options.trackingPreview ? 'storeclone-stock-tracking-preview' : 'storeclone-stock-audit';
+  return {stockCounts, trackingCounts, warnings, files:catalogAuditFiles(rows, FILE_BYTES, name)};
 }
 
 export async function prepareWordPressAudit(conn, {scope, query = adminQuery, fetcher = fetch, blogHandle = '', attachmentIds, stop = () => false, onProgress = () => {}} = {}) {

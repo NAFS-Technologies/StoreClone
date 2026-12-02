@@ -6,8 +6,9 @@ import {parseStockAuditIds, prepareStockAudit} from '../shopify-hosted/extension
 const conn = connection('https://example.com', 'ck_' + 'a'.repeat(40), 'cs_' + 'b'.repeat(40));
 const shop = {id:'gid://shopify/Shop/1',name:'Destination',myshopifyDomain:'destination.myshopify.com',currencyCode:'BDT'};
 const location = {id:'gid://shopify/Location/2',name:'Fulfillment',isActive:true};
+const states = ['available','on_hand','committed','incoming','reserved','damaged','safety_stock','quality_control'];
 
-function fixture({drift = false} = {}) {
+function fixture({drift = false, tracking = false, extraOwner = false, incoming = 0, changes = false, active = true} = {}) {
   const requests = [], operations = [];
   const product = {id:87,type:'simple',status:'publish',slug:'legacy-cream',name:'Cream',sku:'SKU-87',
     price:'80',regular_price:'80',virtual:false,manage_stock:true,stock_quantity:0,stock_status:'outofstock',backorders:'no'};
@@ -16,15 +17,29 @@ function fixture({drift = false} = {}) {
       product:{id:`gid://shopify/Product/${id}`,handle:`cream-${id}`,status:'ACTIVE'},
       inventoryItem:{id:`gid://shopify/InventoryItem/${id}`,tracked,requiresShipping,inventoryLevel}};
   }
-  const nodes = [
+  const untracked = {...owner(3,false,null),inventoryQuantity:0};
+  const nodes = tracking ? (extraOwner ? [owner(1,true,null),untracked] : [untracked]) : [
     owner(1,true,{location:{id:location.id},quantities:[{name:'available',quantity:0}]}),
     owner(2,true,null),
     owner(3,false,null,false),
   ];
+  let observations = 0;
   const query = async (document, variables) => {
     const name = /^query (\w+)/.exec(document)?.[1];
     operations.push(name);
     if (name === 'StoreCloneStockAuditTarget') return {shop};
+    if (name === 'StoreCloneStockTrackingEvidence') {
+      assert.deepEqual(variables.ids,[untracked.id]);
+      assert.match(document,/includeInactive\s*:\s*true/);
+      observations++;
+      const level = (id,locationId,isActive,stock) => ({id:`gid://shopify/InventoryLevel/${id}?inventory_item_id=3`,isActive,
+        location:{id:locationId,isActive},quantities:states.map(name=>({name,quantity:name==='incoming' ? stock : 0}))});
+      return {shop,nodes:[{...untracked,availableForSale:true,selectedOptions:[{name:'Title',value:'Default Title'}],
+        product:{...untracked.product,metafield:{value:JSON.stringify([conn.url,'woo:87'])}},inventoryItem:{...untracked.inventoryItem,
+          sku:untracked.sku,trackedEditable:{locked:false},inventoryLevels:{nodes:[
+            level(10,location.id,active,0),level(11,'gid://shopify/Location/4',false,incoming + Number(changes && observations > 1)),
+          ],pageInfo:{hasNextPage:false,endCursor:null}}}}]};
+    }
     assert.equal(name,'StoreCloneTargetedStockOwners');
     assert.deepEqual(variables,{location:location.id,q:'sku:"SKU-87"',first:100});
     return {shop,location,productVariants:{nodes,pageInfo:{hasNextPage:false}}};
@@ -69,4 +84,27 @@ test('exports exact location stock for every SKU owner and distinguishes zero, m
 test('holds the export when WooCommerce changes stock during the destination read', async () => {
   const options = fixture({drift:true});
   await assert.rejects(prepareStockAudit(conn,{...options,location:location.id,productIds:[87]}),/stock, variant ownership, or shipping fields changed/);
+});
+
+test('previews only the linked zero-stock item and reports inactive inventory, missing active levels and duplicate SKU ownership', async () => {
+  for (const [options,verdict,candidates,identityReview,inventoryReview] of [
+    [{},'candidate',1,0,0],
+    [{incoming:2},'nonzero_or_unverified_stock',0,0,1],
+    [{extraOwner:true},'source_identity_review',0,1,0],
+    [{active:false},'no_active_level_at_selected_location',0,0,1],
+  ]) {
+    const {operations,...transport} = fixture({tracking:true,...options});
+    const report = await prepareStockAudit(conn,{...transport,location:location.id,productIds:[87],trackingPreview:true});
+    assert.deepEqual(report.trackingCounts,{candidates,identityReview,inventoryReview,unavailable:0});
+    assert.equal(report.files[0].name,'storeclone-stock-tracking-preview-1.csv');
+    assert.match(report.files[0].csv,new RegExp('"'+verdict+'"'));
+    assert.match(report.files[0].csv,/shopify_all_inventory_levels/);
+    assert.match(report.files[0].csv,/gid:\/\/shopify\/Location\/4/);
+    assert.equal(operations.filter(name=>name==='StoreCloneStockTrackingEvidence').length,2);
+  }
+});
+
+test('withholds the preview when an inactive level changes on recheck', async () => {
+  const options = fixture({tracking:true,changes:true});
+  await assert.rejects(prepareStockAudit(conn,{...options,location:location.id,productIds:[87],trackingPreview:true}),/Shopify stock or source links changed/);
 });

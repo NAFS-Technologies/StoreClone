@@ -1,4 +1,6 @@
-import {fingerprint, positiveId, text} from '../../app-home/src/values.js';
+import {fingerprint, positiveId, sameJson, text} from '../../app-home/src/values.js';
+import {catalogSourceMarker, shopifyVariantOptionKey, sourceVariantOptionKey} from './compare-catalog-audit.js';
+import {readStockTrackingEvidence} from './stock-tracking-evidence.js';
 import {readShopifyStockOwners} from './targeted-shopify-stock.js';
 import {readWooCatalogAudit} from './woo-catalog-audit.js';
 
@@ -6,7 +8,7 @@ const TARGET = 'query StoreCloneStockAuditTarget{shop{myshopifyDomain}}';
 const LOCATION_ID = /^gid:\/\/shopify\/Location\/[1-9]\d*$/;
 const skuKey = value => text(value).toLowerCase();
 
-function stockFacts(source) {
+function stockFacts(source, trackingPreview) {
   return source.products.flatMap(parent => {
     const base = {
       woo_product_id:parent.id, woo_handle:text(parent.raw.slug), woo_product_status:text(parent.raw.status),
@@ -14,16 +16,20 @@ function stockFacts(source) {
     if (parent.variationEvidence !== 'verified' || !parent.variants.length) {
       return [{...base,source_state:'stock_scope_unverified'}];
     }
-    return parent.variants.map(({id,raw,stock}) => ({
-      ...base, woo_variation_id:parent.raw.type==='variable' ? id : '',
-      woo_variant_status:text(raw.status), woo_sku:text(raw.sku),
-      woo_stock_quantity:stock.tracked===true && Number.isSafeInteger(stock.quantity) ? stock.quantity : '',
-      woo_inventory_tracked:stock.tracked ?? '', woo_stock_status:text(stock.status),
-      woo_requires_shipping:typeof raw.virtual==='boolean' ? !raw.virtual : '',
-      woo_backorders:text(raw.backorders ?? parent.raw.backorders),
-      woo_inventory_policy:stock.policy ?? '',
-      source_state:'observed',
-    }));
+    return parent.variants.map(variant => {
+      const {id,raw,stock} = variant;
+      return {
+        ...base, woo_variation_id:parent.raw.type==='variable' ? id : '',
+        woo_variant_status:text(raw.status), woo_sku:text(raw.sku),
+        woo_stock_quantity:stock.tracked===true && Number.isSafeInteger(stock.quantity) ? stock.quantity : '',
+        woo_inventory_tracked:stock.tracked ?? '', woo_stock_status:text(stock.status),
+        woo_requires_shipping:typeof raw.virtual==='boolean' ? !raw.virtual : '',
+        woo_backorders:text(raw.backorders ?? parent.raw.backorders),
+        woo_inventory_policy:stock.policy ?? '',
+        source_state:'observed',
+        ...(trackingPreview ? {woo_option_key:sourceVariantOptionKey(variant) ?? ''} : {}),
+      };
+    });
   });
 }
 
@@ -91,8 +97,64 @@ export function compareStockOwners(sourceRows, native) {
   };
 }
 
+function needsTrackingEvidence(row) {
+  return row.source_state === 'observed' && row.woo_product_status === 'publish' && row.woo_variant_status === 'publish' &&
+    row.woo_inventory_tracked === true && row.woo_stock_quantity === 0 && row.woo_stock_status === 'outofstock' &&
+    row.woo_backorders === 'no' && row.woo_inventory_policy === 'DENY' && row.woo_requires_shipping === true &&
+    row.shopify_inventory_tracked === false && ['ACTIVE', 'UNLISTED'].includes(row.shopify_product_status);
+}
+
+function trackingVerdict(row, evidence, linked, optionsMatch) {
+  const {inventoryItem:item, product} = evidence;
+  if (item.id !== row.shopify_inventory_item_id || item.tracked !== row.shopify_inventory_tracked ||
+      item.requiresShipping !== row.shopify_requires_shipping || evidence.sku !== row.shopify_sku ||
+      product.id !== row.shopify_product_id || product.handle !== row.shopify_product_handle ||
+      product.status !== row.shopify_product_status || evidence.inventoryPolicy !== row.shopify_inventory_policy ||
+      evidence.inventoryQuantity !== (row.shopify_aggregate_quantity === '' ? null : row.shopify_aggregate_quantity)) {
+    throw Error('A Shopify SKU owner or inventory item changed during the tracking preview. Run a fresh audit.');
+  }
+  if (!evidence.availableForSale) return 'already_unavailable';
+  if (row.source_sku_occurrences !== 1 || item.sku !== row.woo_sku || evidence.sku !== row.woo_sku) return 'source_sku_review';
+  if (item.requiresShipping !== true || evidence.inventoryPolicy !== 'DENY') return 'shopify_policy_review';
+  if (item.trackedEditable.locked) return 'tracking_locked';
+  if (evidence.inventoryQuantity !== 0 || item.levels.some(level=>level.quantities.some(quantity=>quantity.quantity !== 0))) {
+    return 'nonzero_or_unverified_stock';
+  }
+  if (!item.levels.some(level => level.isActive && level.location.isActive && level.location.id === row.shopify_location_id)) {
+    return 'no_active_level_at_selected_location';
+  }
+  return linked && optionsMatch && row.shopify_sku_owners === 1 ? 'candidate' : 'source_identity_review';
+}
+
+function attachTrackingPreview(report, inventory, origin) {
+  const counts = {candidates:0, identityReview:0, inventoryReview:0, unavailable:0};
+  for (const row of report.rows) {
+    const evidence = inventory.get(row.shopify_variant_id);
+    if (!evidence || !needsTrackingEvidence(row)) {
+      row.tracking_preview = row.source_state === 'observed' ? 'not_applicable' : 'source_scope_unverified';
+      continue;
+    }
+    const linked = catalogSourceMarker(evidence.product) === JSON.stringify([origin, `woo:${row.woo_product_id}`]);
+    const optionsMatch = Boolean(row.woo_option_key) && shopifyVariantOptionKey(evidence) === row.woo_option_key;
+    const verdict = trackingVerdict(row, evidence, linked, optionsMatch);
+    Object.assign(row, {
+      tracking_preview:verdict,
+      shopify_available_for_sale:evidence.availableForSale,
+      shopify_tracking_locked:evidence.inventoryItem.trackedEditable.locked,
+      shopify_source_link_match:linked ? 'matched' : 'review',
+      shopify_selected_options_match:optionsMatch ? 'matched' : 'review',
+      shopify_all_inventory_levels:JSON.stringify(evidence.inventoryItem.levels),
+    });
+    if (verdict === 'candidate') counts.candidates++;
+    else if (verdict === 'source_identity_review' || verdict === 'source_sku_review') counts.identityReview++;
+    else if (verdict === 'already_unavailable') counts.unavailable++;
+    else counts.inventoryReview++;
+  }
+  return counts;
+}
+
 export async function readTargetedStockAudit(conn,{
-  productIds,location,query,fetcher,stop=()=>false,onProgress=()=>{},
+  productIds,location,query,fetcher,stop=()=>false,onProgress=()=>{},trackingPreview=false,
 }={}) {
   if (!Array.isArray(productIds) || !productIds.length || productIds.length>25 ||
       ![...productIds].every(positiveId) || new Set(productIds).size!==productIds.length) {
@@ -101,18 +163,26 @@ export async function readTargetedStockAudit(conn,{
   if (!LOCATION_ID.test(location ?? '')) throw Error('Select the Shopify inventory location.');
   const {shop}=await query(TARGET);
   const options={productIds,fetcher,stop,onProgress};
-  const first=await readWooCatalogAudit(conn,options), sourceRows=stockFacts(first);
+  const first=await readWooCatalogAudit(conn,options), sourceRows=stockFacts(first, trackingPreview);
   const proof=await fingerprint(sourceRows);
   const skus=[...new Set(sourceRows.map(row=>text(row.woo_sku)).filter(Boolean))];
   const native=await readShopifyStockOwners(shop.myshopifyDomain,{skus,location,query,stop,onProgress});
+  const report=compareStockOwners(sourceRows,native);
+  const variantIds=trackingPreview ? [...new Set(report.rows.filter(needsTrackingEvidence).map(row=>row.shopify_variant_id))] : [];
+  const evidence=variantIds.length ? await readStockTrackingEvidence(native.shop,variantIds,{query,stop,onProgress,pass:'scan'}) : new Map();
   onProgress({phase:'verifyStock'});
   const second=await readWooCatalogAudit(conn,{...options,onProgress:()=>{}});
-  if (second.currency!==first.currency || await fingerprint(stockFacts(second))!==proof) {
+  if (second.currency!==first.currency || await fingerprint(stockFacts(second, trackingPreview))!==proof) {
     throw Error('WooCommerce stock, variant ownership, or shipping fields changed during the audit. Run a fresh audit.');
+  }
+  if (variantIds.length) {
+    const latest=await readStockTrackingEvidence(native.shop,variantIds,{query,stop,onProgress,pass:'verify'});
+    if (!sameJson([...evidence],[...latest])) throw Error('Shopify stock or source links changed during the tracking preview. Run a fresh audit.');
   }
   if (stop()) throw Error('Stock ownership audit stopped.');
   return {
-    ...compareStockOwners(sourceRows,native),
+    ...report,
+    ...(trackingPreview ? {trackingCounts:attachTrackingPreview(report,evidence,first.origin)} : {}),
     warnings:first.warnings.filter(warning=>warning.startsWith('WooCommerce variation membership')),
   };
 }

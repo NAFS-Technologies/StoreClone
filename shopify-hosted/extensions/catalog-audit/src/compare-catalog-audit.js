@@ -43,6 +43,7 @@ function optionTuple(rows, name, value) {
 }
 const sourceOption = row => optionTuple(row.expected?.optionValues, 'optionName', 'name');
 const shopifyOption = row => optionTuple(row.selectedOptions, 'name', 'value');
+export {marker as catalogSourceMarker, sourceOption as sourceVariantOptionKey, shopifyOption as shopifyVariantOptionKey};
 const sourceSku = row => text(row.raw?.sku ?? row.expected?.inventoryItem?.sku);
 const skuKey = value => text(value).toLowerCase();
 const shopifySku = row => text(row.sku);

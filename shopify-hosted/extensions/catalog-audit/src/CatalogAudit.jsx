@@ -17,6 +17,7 @@ function progressText({phase, kind, done, total, parentsDone, parentsTotal, pass
   if (phase === 'shopify-catalog') return `Destination Shopify ${kind} ${done} of ${total}`;
   if (phase === 'shopify-catalog-details') return 'Verifying Shopify catalog media, barcodes, and inventory';
   if (phase === 'shopify-stock-owners') return `${pass === 'verify' ? 'Rechecking' : 'Reading'} Shopify SKU owners and stock · ${done} of ${total} SKUs`;
+  if (phase === 'shopify-stock-tracking') return `${pass === 'verify' ? 'Rechecking' : 'Reading'} all Shopify inventory levels · ${done} of ${total} variants`;
   if (phase === 'verifyStock') return 'Rechecking WooCommerce variants and stock';
   if (phase === 'storefront-collections') return `Shopify collections compared ${done} of ${total}`;
   if (phase === 'redirects') return `Shopify redirects ${done} of ${total}`;
@@ -51,8 +52,10 @@ function CatalogAudit() {
   const file = report?.files[part];
   const href = useMemo(() => file ? csvDownloadUrl(file.csv) : '', [file]);
   const storefront = platform === 'shopify';
-  const stockAudit = !storefront && scope === 'stock';
+  const trackingPreview = !storefront && scope === 'tracking';
+  const stockAudit = !storefront && (scope === 'stock' || trackingPreview);
   const actionLabel = storefront ? (includeCollections ? 'Audit storefront and collections' : 'Audit Shopify storefront')
+    : trackingPreview ? 'Preview zero-stock tracking'
     : stockAudit ? 'Audit stock and SKU owners'
     : scope === 'content' ? 'Audit WordPress content' : scope === 'media' ? 'Audit WordPress media'
     : includeCollections && includeRedirects ? 'Audit catalog, collections, and redirects'
@@ -106,7 +109,7 @@ function CatalogAudit() {
       let result;
       if (storefront) result = await prepareStorefrontCatalogAudit(storefrontUrl.trim(), {...options, includeCollections, sourceCurrency: sourceCurrency.trim().toUpperCase()});
       else if (scope === 'catalog') result = await prepareCatalogAudit(connection, {...options, location, includeCollections, includeRedirects});
-      else if (stockAudit) result = await prepareStockAudit(connection, {...options, location, productIds});
+      else if (stockAudit) result = await prepareStockAudit(connection, {...options, location, productIds, trackingPreview});
       else result = await prepareWordPressAudit(connection, {...options, scope, blogHandle: blogHandle.trim(), attachmentIds: selectedAttachmentIds});
       if (active.current && !stop.current) setReport(result);
     } catch (cause) {
@@ -134,9 +137,11 @@ function CatalogAudit() {
         <s-select label="Audit data" value={scope} disabled={busy} onChange={event => { setScope(event.currentTarget.value); setReport(null); setError(''); }}>
           <s-option value="catalog">Products and variants</s-option>
           <s-option value="stock">Stock and SKU ownership</s-option>
+          <s-option value="tracking">Zero-stock tracking preview</s-option>
           <s-option value="content">WordPress content</s-option>
           <s-option value="media">WordPress media</s-option>
         </s-select>
+        {trackingPreview && <s-paragraph>Check every inventory level, including inactive locations, for untracked Shopify variants whose WooCommerce stock is zero. The preview is read-only.</s-paragraph>}
         {stockAudit && <s-text-area label="WooCommerce product IDs" rows={3} value={stockIds} error={stockIdError} disabled={busy}
           details="Enter up to 25 parent product IDs, separated by commas or spaces. Variations are included."
           onInput={event => { setStockIds(event.currentTarget.value); setStockIdError(''); setError(''); setReport(null); }} />}
@@ -175,6 +180,10 @@ function CatalogAudit() {
             <s-text>Shopify variants · {report.stockCounts.nativeVariants}</s-text>
             <s-text>SKUs with multiple Shopify owners · {report.stockCounts.sharedSkus}</s-text>
           </>}
+          {report.trackingCounts && <>
+            <s-text>{report.trackingCounts.candidates} tracking candidates · {report.trackingCounts.identityReview} need SKU or source link review</s-text>
+            <s-text>{report.trackingCounts.inventoryReview} need inventory review · {report.trackingCounts.unavailable} already unavailable</s-text>
+          </>}
           {report.storefrontCollectionCounts && <>
             <s-text>{report.storefrontCollectionCounts.source} public source collections · {report.storefrontCollectionCounts.destination} Shopify collections</s-text>
             {report.storefrontCollectionCoverage.productScope === 'observed_product_links' ? <>
@@ -209,7 +218,7 @@ function CatalogAudit() {
             {report.files.length > 1 && <s-select label={scope === 'catalog' ? 'Catalog CSV file' : 'Audit CSV file'} value={String(part)} onChange={event => setPart(Number(event.currentTarget.value))}>
               {report.files.map((row, i) => <s-option key={row.name} value={String(i)}>File {i + 1} · {row.rows} records</s-option>)}
             </s-select>}
-            <s-button href={href} download={file.name}>Download {scope} audit CSV</s-button>
+            <s-button href={href} download={file.name}>{trackingPreview ? 'Download tracking preview CSV' : `Download ${scope} audit CSV`}</s-button>
           </>}
         </>}
     </s-stack>

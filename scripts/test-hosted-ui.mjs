@@ -125,6 +125,7 @@ try{
    const closedPage=nodes=>({nodes,pageInfo:{hasNextPage:false}}),emptyPage=closedPage([]);
    const auditCategory={id:3,name:'Audit category',slug:'audit-category',description:'',image:null,count:1};
    const includesAuditCollections=()=>sessionStorage.getItem('mock-audit-collections')==='yes';
+   const zeroStockPreview=()=>sessionStorage.getItem('mock-zero-stock-preview')==='yes';
    const catalogProduct={...legacy,updatedAt:catalogStamp,publishedAt:catalogStamp,status:'ACTIVE',variantsCount:exactOne,tags:[],productType:auditCategory.name,
     options:[{name:'Color',position:1,optionValues:[{name:'Pink'}]}],metafield:{value:JSON.stringify(['https://source.example.com','woo:87'])},
     metafields:emptyPage,media:emptyPage};
@@ -243,7 +244,7 @@ try{
          if(!/^mutation StoreCloneLinkSource\b/.test(query)&&
             !(/^mutation WriteAppField\b/.test(query)&&variables.fields?.[0]?.key==='history_pending_v1'))throw Error('Targeted links admitted an unrelated write');
        }
-       if(catalogAction&&/^query StoreClone(?:Catalog|Collection|Redirect|StockAudit|TargetedStock)/.test(query))catalogReads.push({name:/^query (\w+)/.exec(query)[1],variables});
+       if(catalogAction&&/^query StoreClone(?:Catalog|Collection|Redirect|StockAudit|TargetedStock|StockTracking)/.test(query))catalogReads.push({name:/^query (\w+)/.exec(query)[1],variables});
        if(orderAction)orderReads.push(/^query (\w+)/.exec(query)?.[1]);
        if(discountAction&&query.startsWith('query DiscountAudit'))discountReads.push(/^query (\w+)/.exec(query)[1]);
        if(query.startsWith('query HostedIdentity')||query.startsWith('query Destination')||query.startsWith('query FullStoreIdentity'))data={shop};
@@ -255,8 +256,16 @@ try{
            inventoryItem:{...catalogVariant.inventoryItem,inventoryLevel:{location:{id:warehouse},quantities:[{name:'available',quantity:7}]}}};
          const duplicate={...owner,id:'gid://shopify/ProductVariant/88',inventoryQuantity:0,
            product:{id:'gid://shopify/Product/88',handle:'other-copy',status:'ACTIVE'},
-           inventoryItem:{id:'gid://shopify/InventoryItem/88',tracked:false,requiresShipping:false,inventoryLevel:null}};
+           inventoryItem:{id:'gid://shopify/InventoryItem/88',tracked:false,requiresShipping:zeroStockPreview(),inventoryLevel:null}};
          data={shop:auditShop,location,productVariants:closedPage([owner,duplicate])};
+       }
+       else if(catalogAction&&query.startsWith('query StoreCloneStockTrackingEvidence')){
+         if(JSON.stringify(variables.ids)!==JSON.stringify(['gid://shopify/ProductVariant/88'])||!/includeInactive\s*:\s*true/.test(query))throw Error('Unexpected stock tracking targets');
+         const quantities=['available','on_hand','committed','incoming','reserved','damaged','safety_stock','quality_control'].map(name=>({name,quantity:0}));
+         const level={id:'gid://shopify/InventoryLevel/91?inventory_item_id=88',isActive:true,location:{id:warehouse,isActive:true},quantities};
+         data={shop:auditShop,nodes:[{...catalogVariant,id:'gid://shopify/ProductVariant/88',inventoryQuantity:0,
+           product:{id:'gid://shopify/Product/88',handle:'other-copy',status:'ACTIVE',metafield:null},
+           inventoryItem:{id:'gid://shopify/InventoryItem/88',sku:catalogVariant.sku,tracked:false,requiresShipping:true,trackedEditable:{locked:false},inventoryLevels:closedPage([level])}}]};
        }
        else if(catalogAction&&/^query StoreClone(?:ContentAuditTarget|WordPressMediaShop)\b/.test(query))data={shop:auditShop};
        else if(catalogAction&&query.startsWith('query StoreCloneContentAuditBlogs'))data={blogs:closedPage([])};
@@ -546,7 +555,7 @@ try{
        const parent={...linkSource,type:'variable',permalink:'https://source.example.com'+redirectPath+'/',date_modified_gmt,tax_status:'taxable',description:'',tags:[],brands:[],categories:[auditCategory],
         attributes:[{id:1,name:'Color',variation:true}],variations:[880]};
        const variation={id:880,parent_id:87,sku:linkVariant.sku,date_modified_gmt,status:'publish',price:'10.00',regular_price:'10.00',
-        virtual:false,manage_stock:true,stock_quantity:changed?9:7,stock_status:'instock',backorders:'no',attributes:[{id:1,name:'Color',option:color}]};
+        virtual:false,manage_stock:true,stock_quantity:zeroStockPreview()?0:changed?9:7,stock_status:zeroStockPreview()?'outofstock':'instock',backorders:'no',attributes:[{id:1,name:'Color',option:color}]};
        if(!['products','products/87/variations'].includes(path))throw Error('Unexpected WooCommerce catalog endpoint');
        wooStamps.push([path,date_modified_gmt]);
        const include=u.searchParams.get('include');
@@ -1201,6 +1210,16 @@ try{
   [['880','2','7','12','matched','matched'],['880','2','','0','shopify_untracked','different']]);
  assert.equal(await page.evaluate(()=>window.__catalogReads.filter(row=>row.name==='StoreCloneTargetedStockOwners').length),2);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.evaluate(()=>sessionStorage.setItem('mock-zero-stock-preview','yes'));
+ await field('Audit data','tracking');
+ await action('Preview zero-stock tracking');
+ await page.getByText('0 tracking candidates · 1 need SKU or source link review',{exact:true}).waitFor({state:'attached'});
+ const trackingPreview=await csvRows(page.locator('s-button[download="storeclone-stock-tracking-preview-1.csv"]'));
+ assert.deepEqual(trackingPreview.map(row=>row.tracking_preview),['not_applicable','source_identity_review']);
+ assert.ok(trackingPreview[1].shopify_all_inventory_levels.includes('gid://shopify/InventoryLevel/91?inventory_item_id=88'));
+ assert.equal(await page.evaluate(()=>window.__catalogReads.filter(row=>row.name==='StoreCloneStockTrackingEvidence').length),2);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.evaluate(()=>sessionStorage.removeItem('mock-zero-stock-preview'));
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);
  await page.goto(base+'/catalog-audit');
