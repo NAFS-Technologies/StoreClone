@@ -184,7 +184,7 @@ export async function verifyUniqueVariantSkus(variants,query,preview=false){
  }
 }
 
-async function verifyVariantIdentifierOwners(rows,query){
+export async function verifyVariantIdentifierOwners(rows,query){
  const key=(field,value)=>field+':'+(field==='sku'?value.toLowerCase():value);
  const owners=new Map();
  for(const row of rows)for(const field of ['sku','barcode']){

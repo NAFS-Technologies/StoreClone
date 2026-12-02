@@ -102,7 +102,9 @@ function TargetedProductLinks(){
   setConfirmed(false);
  }
 
- return <s-admin-action heading={task==='link'?'Link WooCommerce products by ID':'Correct duplicate stock tracking'}>
+ const retainedLink=task==='retain';
+ return <s-admin-action heading={task==='link'?'Link WooCommerce products by ID':retainedLink?
+  'Link retained product after correction':'Correct duplicate stock tracking'}>
   <s-stack gap="base">
    {task==='link'&&<s-paragraph>Preview matches, then save the WooCommerce source identity on selected Shopify products.</s-paragraph>}
    {error&&<s-banner tone="critical">{error}</s-banner>}
@@ -115,6 +117,7 @@ function TargetedProductLinks(){
     }}>
      <s-option value="link">Link products</s-option>
      <s-option value="correct">Correct duplicate stock tracking</s-option>
+     <s-option value="retain">Link retained product after correction</s-option>
     </s-select>
     {task==='link'&&<>
     <s-select label="Products to preview" value={scope} disabled={!!busy} onChange={event=>{setScope(event.currentTarget.value);reset()}}>
@@ -182,7 +185,8 @@ function TargetedProductLinks(){
     </>}
    </>}
   </s-stack>
-  {connection&&task==='correct'&&<DuplicateStockCorrection connection={connection} running={running} stop={stop} onBusyChange={setCorrectionBusy}/>}
+  {connection&&(task==='correct'||retainedLink)&&<DuplicateStockCorrection connection={connection}
+   linkMode={retainedLink} running={running} stop={stop} onBusyChange={setCorrectionBusy}/>}
   {connection&&task==='link'&&(plan&&ready.length?<s-button slot="primary-action" variant="primary" onClick={apply}
    disabled={!confirmed||!selected.size}>Save product links</s-button>:
    <s-button slot="primary-action" variant="primary" disabled={!!busy} loading={!!busy} onClick={preview}>

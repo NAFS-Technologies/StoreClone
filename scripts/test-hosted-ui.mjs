@@ -468,7 +468,8 @@ try{
         nodes:catalogAction?[{id:warehouse,name:'Audit warehouse',isActive:true},{id:'gid://shopify/Location/45',name:'Other warehouse',isActive:true}]:[],
         pageInfo:{hasNextPage:false}
        }};
-       else if(query.startsWith('query ProductHandles'))data={products:{nodes:isCollectionFixture()?collectionProducts:isOrderAuditFixture()?[orderCatalogProduct]:isLinkFixture()||targetedLinkAction?[legacy]:[],pageInfo:{hasNextPage:false}}};
+       else if(query.startsWith('query ProductHandles'))data={products:{nodes:isCollectionFixture()?collectionProducts:isOrderAuditFixture()?[orderCatalogProduct]:
+        targetedLinkAction?[legacy,...correctionVariants.map(row=>row.product)]:isLinkFixture()?[legacy]:[],pageInfo:{hasNextPage:false}}};
        else if(query.startsWith('query CollectionHandles'))data={collections:{nodes:isCollectionFixture()?[oneCollection]:[],pageInfo:{hasNextPage:false}}};
        else if(query.startsWith('query MappedCollectionMembers'))data={collection:{...oneCollection,products:{nodes:collectionMembers,pageInfo:{hasNextPage:false}}}};
        else if(query.startsWith('query StoreCloneCollectionMembers')){
@@ -481,6 +482,10 @@ try{
          if(id!==oneCollection.id||item.productId!==extraProduct.id||!history?.pending||collectionMembers.length!==1)throw Error('Unexpected collection update');
          collectionMembers.push({id:item.productId});writes.push({updated:id});
          data={collectionUpdate:{collection:{id},job:null,userErrors:[]}};
+       }
+       else if(targetedLinkAction&&query.startsWith('query CutoverProduct')&&variables.id===correctionVariants[0].product.id){
+         const retained=correctionVariants[0];
+         data={product:{...retained.product,title:correctionProduct.name,updatedAt:catalogStamp,variants:closedPage([retained])}};
        }
        else if(query.startsWith('query CutoverProduct')){
          if(targetedLinkAction){
@@ -510,7 +515,7 @@ try{
        }
        else if(targetedLinkAction&&query.startsWith('query StoreCloneDuplicateTrackingScope')){
          data={shop:{id:auditShop.id,myshopifyDomain:auditShop.myshopifyDomain},
-          currentAppInstallation:{id:correctionInstall,accessScopes:[{handle:'write_inventory'}]}};
+          currentAppInstallation:{id:correctionInstall,accessScopes:[{handle:'write_inventory'},{handle:'write_products'}]}};
        }
        else if(targetedLinkAction&&query.startsWith('query StoreCloneDuplicateTrackingOwners')){
          if(variables.q!=='sku:"'+correctionSku+'"')throw Error('Unexpected duplicate SKU search');
@@ -521,6 +526,11 @@ try{
          if(JSON.stringify(variables.ids)!==JSON.stringify(correctionVariants.map(row=>row.id)))throw Error('Unexpected duplicate evidence target');
          data={shop:{id:auditShop.id,myshopifyDomain:auditShop.myshopifyDomain},nodes:correctionVariants};
        }
+       else if(targetedLinkAction&&query.startsWith('query StoreCloneRetainedLinkBarcodes')){
+         if(JSON.stringify(variables.ids)!==JSON.stringify(correctionVariants.map(row=>row.id)))throw Error('Unexpected retained barcode check');
+         data={shop:{id:auditShop.id,myshopifyDomain:auditShop.myshopifyDomain},currentAppInstallation:{id:correctionInstall},
+          nodes:correctionVariants.map(({id,sku})=>({id,sku,barcode:null,barcodes:closedPage([])}))};
+       }
        else if(targetedLinkAction&&query.startsWith('mutation StoreCloneEnableDuplicateTracking')){
          const duplicate=correctionVariants[1];
          if(duplicate.inventoryItem.tracked||variables.id!==duplicate.inventoryItem.id||JSON.stringify(variables.input)!=='{"tracked":true}')
@@ -529,6 +539,15 @@ try{
          duplicate.availableForSale=false;
          writes.push({tracking:variables.id});
          data={inventoryItemUpdate:{inventoryItem:{id:variables.id,tracked:true},userErrors:[]}};
+       }
+       else if(targetedLinkAction&&query.startsWith('mutation StoreCloneLinkSource')&&variables.fields[0]?.ownerId===correctionVariants[0].product.id){
+         const retained=correctionVariants[0],duplicate=correctionVariants[1],value=JSON.stringify(['https://source.example.com','woo:90']);
+         const expected={ownerId:retained.product.id,namespace:'$app',key:'storeclone_source_identity',type:'json',value,compareDigest:null};
+         if(JSON.stringify(variables.fields)!==JSON.stringify([expected])||retained.product.metafield||!duplicate.inventoryItem.tracked)
+           throw Error('Unexpected retained source link');
+         retained.product.metafield={value};
+         writes.push({linked:retained.product.id});
+         data={metafieldsSet:{metafields:[{value}],userErrors:[]}};
        }
        else if(query.startsWith('mutation StoreCloneLinkSource')){
          const f=variables.fields[0];
@@ -1096,6 +1115,12 @@ try{
  await field('WooCommerce product ID','90');
  await field('Retained Shopify variant ID','90');
  await field('Duplicate Shopify variant ID','91');
+ await field('Task','retain');
+ const retainedPanel=page.locator('s-admin-action[heading="Link retained product after correction"]');
+ await action('Preview retained link');
+ await retainedPanel.getByText('Complete the duplicate stock correction before linking the retained product.',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[{linked:expectedProductId}]);
+ await field('Task','correct');
  await action('Preview correction');
  const confirmCorrection='I confirm enabling inventory tracking on this duplicate variant';
  const correctionPanel=page.locator('s-admin-action[heading="Correct duplicate stock tracking"]');
@@ -1120,6 +1145,22 @@ try{
  await correctionPanel.getByText('Inventory tracking is already enabled on the duplicate variant.',{exact:true}).waitFor({state:'attached'});
  assert.equal(await correctionConfirmBox.count(),0);
  assert.deepEqual(await page.evaluate(()=>window.__writes),correctionWrites);
+ await field('Task','retain');
+ await action('Preview retained link');
+ const retainedConfirmLabel='I confirm saving the WooCommerce source identity on this retained Shopify product';
+ const retainedConfirm=retainedPanel.locator('s-checkbox[label="'+retainedConfirmLabel+'"]');
+ await retainedConfirm.waitFor({state:'attached'});
+ assert.equal(await retainedPanel.getByText('Save retained product link',{exact:true}).evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),correctionWrites);
+ await field(retainedConfirmLabel,true);
+ await action('Save retained product link');
+ await retainedPanel.getByText('WooCommerce source identity saved on the retained product.',{exact:true}).waitFor({state:'attached'});
+ const retainedWrites=[...correctionWrites,{linked:'gid://shopify/Product/90'}];
+ assert.deepEqual(await page.evaluate(()=>window.__writes),retainedWrites);
+ await action('Preview retained link');
+ await retainedPanel.getByText('The retained product already has this WooCommerce source identity.',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await retainedConfirm.count(),0);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),retainedWrites);
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);
  await page.goto(base+'/catalog-audit');
