@@ -39,15 +39,17 @@ test('customer CSV holds shared identity groups and preserves matching Shopify p
     customer(3,'duplicate-b@example.test','+8801711111111'),customer(4,'other@example.test','01722222222'),
     {...customer(5,'addresses@example.test'),billing:{country:'BD',address_1:'First street'},shipping:{country:'BD',address_1:'Second street'}},
     {...customer(6,'invalid@example.test'),first_name:'=1+1',last_name:'Test'},
-    {...customer(7,'ready@example.test','01733333333'),first_name:'মিনা',last_name:'দাস',billing:{country:'BD',phone:'01733333333',city:'Dhaka',address_1:'Street 3'}},
+    {...customer(7,'ready@example.test','01733333333'),first_name:'মিনা',last_name:'দাস',billing:{first_name:'মিনা',last_name:'দাস',country:'BD',phone:'01733333333',city:'Dhaka',address_1:'Street 3'}},
     {...customer(8,'another@example.test'),first_name:'Another',last_name:'Customer'},customer(9,'changed@example.test'),
-    {...customer(10,'first-only@example.test'),first_name:'First'},customer(11,'nameless@example.test'),
+    {...customer(10,'first-only@example.test'),first_name:'First'},
+    {...customer(11,'nameless@example.test'),billing:{country:'BD',city:'Dhaka',address_1:'Street 11'}},
     {...customer(12,'link@example.test'),first_name:'https://example.test',last_name:'Link'},
     {...customer(13,'district@example.test'),first_name:'District',last_name:'Example',billing:{country:'BD',address_1:'District street',state:'BD-13'}},
     customer(14,'invalid contact'),
     {...customer(15,'multi-district@example.test'),first_name:'District',last_name:'Example',
       billing:{country:'BD',address_1:'District street',state:'BD-13'},shipping:{country:'BD',address_1:'Second street'}},
     {...customer(16,'incomplete-district@example.test'),first_name:'District',last_name:'Example',billing:{country:'BD',state:'BD-13'}},
+    {...customer(17,'recipient@example.test'),first_name:'Profile',last_name:'Example',billing:{first_name:'Recipient',last_name:'Example',country:'BD',address_1:'Street 17'}},
   ];
   const seen=[];
   const result=await prepareMissingCustomerCsv(conn,{
@@ -55,19 +57,22 @@ test('customer CSV holds shared identity groups and preserves matching Shopify p
     fetcher:async(url,options)=>{assert.match(url,/\/wp-json\/wc\/v3\/customers\?/);assert.equal(options.credentials,'omit');return customerResponse(url,rows)},
     progress:(read,total)=>seen.push([read,total]),maxBytes:520,
   });
-  assert.deepEqual(seen,[[16,16]]);
-  assert.deepEqual(result.counts,{source:16,destination:2,existing:2,conflicts:3,multipleAddresses:2,invalid:7,eligible:2});
+  assert.deepEqual(seen,[[17,17]]);
+  assert.deepEqual(result.counts,{source:17,destination:2,existing:2,conflicts:3,multipleAddresses:2,invalid:6,eligible:4});
   assert.deepEqual(result.eligibility,{
-    nativeEligible:7,normalizationHold:2,districtHold:2,
-    csvOnly:{multipleAddresses:1,missingNames:2,urlNames:1,formulaText:1}
+    nativeEligible:8,normalizationHold:2,districtHold:2,districtMetadataEligible:2,
+    csvOnly:{multipleAddresses:1,addressRecipient:1,urlNames:1,formulaText:1}
   });
-  assert.equal(result.files.length,2);
-  assert.ok(result.files.every(file=>file.rows===1&&file.bytes===Buffer.byteLength(file.csv)&&file.bytes<=520));
+  assert.ok(result.files.length>1);
+  assert.equal(result.files.reduce((total,file)=>total+file.rows,0),4);
+  assert.ok(result.files.every(file=>file.bytes===Buffer.byteLength(file.csv)&&file.bytes<=520));
   const text=result.files.map(file=>file.csv).join('');
   assert.match(text,/First Name,Last Name,Email,Phone,Accepts Email Marketing,Accepts SMS Marketing/);
   assert.match(text,/"মিনা","দাস","ready@example.test","\+8801733333333","no","no"/);
   assert.match(text,new RegExp(await tag(7)));
-  assert.doesNotMatch(text,/"(?:existing@|duplicate-|other@|addresses@|invalid@|changed@|first-only@|nameless@|link@|district@|multi-district@|incomplete-district@)|fixture-secret/);
+  assert.match(text,/"First","","first-only@example.test"/);
+  assert.match(text,/"","","nameless@example.test".*,"Street 11",/);
+  assert.doesNotMatch(text,/"(?:existing@|duplicate-|other@|addresses@|invalid@|changed@|link@|district@|multi-district@|incomplete-district@|recipient@)|fixture-secret/);
 });
 
 test('customer CSV rejects incomplete inventory and a repeated source ID',async()=>{
@@ -78,6 +83,23 @@ test('customer CSV rejects incomplete inventory and a repeated source ID',async(
     const page=new URL(url).searchParams.get('page');
     return page==='1'?wooResponse(Array.from({length:100},(_,i)=>customer(i+1,`c${i}@example.test`)),101):wooResponse([customer(100,'repeated@example.test')],101);
   }}));
+});
+
+test('district metadata prechecks exclude invalid mappings and existing identities',async()=>{
+ const address={country:'BD',address_1:'Street',postcode:'1207',state:'BD-13'};
+ const rows=[
+  {...customer(1,'recoverable@example.test'),billing:address},
+  {...customer(2,'invalid-district@example.test'),billing:{...address,state:'BD-99'}},
+  {...customer(3,'ambiguous-district@example.test'),billing:address,shipping:{...address,state:'BD-47'}},
+  {...customer(4,'existing@example.test'),billing:address},
+ ];
+ const result=await prepareMissingCustomerCsv(conn,{
+  query:shopQuery([destination(1,rows[3].email)]),fetcher:async url=>customerResponse(url,rows),
+ });
+ assert.equal(result.counts.existing,1);
+ assert.equal(result.eligibility.districtHold,3);
+ assert.equal(result.eligibility.districtMetadataEligible,1);
+ assert.deepEqual(result.files,[]);
 });
 
 test('missing-customer CSV holds omitted contact data after checking all identities',async()=>{

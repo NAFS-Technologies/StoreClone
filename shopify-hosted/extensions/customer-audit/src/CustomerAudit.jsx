@@ -134,6 +134,8 @@ function CustomerAudit(){
        {report.eligibility&&<>
         <s-text>{report.eligibility.nativeEligible} missing customers pass StoreClone’s direct import prechecks.</s-text>
         <s-text>{report.eligibility.districtHold} have a Bangladesh district Shopify cannot preserve on a customer address · {report.eligibility.normalizationHold} have unsupported contact or address data</s-text>
+        {!!report.eligibility.districtMetadataEligible&&<s-text>{report.eligibility.districtMetadataEligible} pass prechecks for Keep Bangladesh district metadata in Additional data → Customers.</s-text>}
+        {!!report.eligibility.csvOnly.addressRecipient&&<s-text>{report.eligibility.csvOnly.addressRecipient} need direct import to preserve the address recipient’s name.</s-text>}
        </>}
       </>:<s-text>{report.counts.matched} matched · {report.counts.missing} missing · {report.counts.review} review</s-text>}
      </>}

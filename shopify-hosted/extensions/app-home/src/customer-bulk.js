@@ -1,5 +1,6 @@
 import {adminQuery} from './admin.js';
 import {pageCheck,sourcePage,verifyAccess} from './additional.js';
+import {customerDistrictProjection} from './customer-districts.js';
 import {normalizeCustomerForImport,normalizedPhone,customerSourceTags,unsupportedCustomerAddress} from './history-normalize.js';
 import {customerSourceTag} from './run-ledger.js';
 import {translate} from './i18n.js';
@@ -91,8 +92,8 @@ export async function* customerCohort(conn,fetcher,stop,fields){
 function customerCsvRow(input,address={}){
   const {firstName,lastName,email,phone,tags}=input;
   const {company,address1,address2,city,provinceCode,countryCode,zip,phone:addressPhone}=address;
-  // Shopify's CSV importer rejects profiles with either name missing.
-  if(!firstName||!lastName)return {csvHold:'missingNames'};
+  // Shopify copies the profile name to the default address, including blank names.
+  if(address1&&(address.firstName!==firstName||address.lastName!==lastName))return {csvHold:'addressRecipient'};
   if([firstName,lastName].some(name=>/https?:\/\/|www\./i.test(name)))return {csvHold:'urlNames'};
   const fields=[firstName,lastName,email,phone,'no','no',company,address1,address2,city,provinceCode,countryCode,zip,addressPhone,tags.join(',')];
   // This is an import file. Preserve valid E.164 values and hold formula-like text without rewriting it.
@@ -118,8 +119,9 @@ export async function prepareMissingCustomerCsv(conn,{query=adminQuery,fetcher=f
       try{payload=normalizeCustomerForImport(row,tag)}catch{/* Invalid contact or address data remains on hold. */}
       const multiple=(payload?.addresses.length||0)>1;
       const nativeHold=!payload?'normalizationHold':payload.addresses.some(unsupportedCustomerAddress)?'districtHold':null;
+      const districtMetadataEligible=nativeHold==='districtHold'&&!!(await customerDistrictProjection(payload).catch(()=>null))?.districts;
       const csv=!nativeHold&&!multiple&&customerCsvRow(payload.input,payload.addresses[0]);
-      candidates.push({ids,email,stableTag,multiple,nativeHold,...csv});
+      candidates.push({ids,email,stableTag,multiple,nativeHold,districtMetadataEligible,...csv});
     }
     progress(candidates.length,total);
   }
@@ -128,7 +130,7 @@ export async function prepareMissingCustomerCsv(conn,{query=adminQuery,fetcher=f
   const latestShop=await verifyAccess(query,'customers');
   if(latestShop.myshopifyDomain!==shop.myshopifyDomain)throw Error(translate('z6h'));
   const counts={source:candidates.length,destination:destination.count,existing:0,conflicts:0,multipleAddresses:0,invalid:0,eligible:0};
-  const eligibility={nativeEligible:0,normalizationHold:0,districtHold:0,csvOnly:{multipleAddresses:0,missingNames:0,urlNames:0,formulaText:0}};
+  const eligibility={nativeEligible:0,normalizationHold:0,districtHold:0,districtMetadataEligible:0,csvOnly:{multipleAddresses:0,addressRecipient:0,urlNames:0,formulaText:0}};
   const files=[];
   let lines=[],size=headerBytes;
   const flush=()=>{
@@ -145,7 +147,10 @@ export async function prepareMissingCustomerCsv(conn,{query=adminQuery,fetcher=f
       else counts.conflicts++;
       continue;
     }
-    if(row.nativeHold)eligibility[row.nativeHold]++;
+    if(row.nativeHold){
+      eligibility[row.nativeHold]++;
+      if(row.districtMetadataEligible)eligibility.districtMetadataEligible++;
+    }
     else{
       eligibility.nativeEligible++;
       if(row.multiple)eligibility.csvOnly.multipleAddresses++;
