@@ -211,7 +211,7 @@ test('a failed WooCommerce page drains pending reads and prevents destination re
    return wooResponse(Array.from({length:100},(_,i)=>customer((page-1)*100+i+1,`cohort-${page}-${i}@example.test`)),500);
   }
  }));
- assert.deepEqual(started,[1,2,3,4]);
+ assert.deepEqual(started,[1,2,3,4,2,2,2]);
  assert.deepEqual(completed,[1,3,4]);
  assert.equal(indexStarts,1);
 });

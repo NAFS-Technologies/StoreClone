@@ -306,7 +306,7 @@ test('a failed source recheck retains completed peers without marking unverified
   };
   const loadIdentity=async()=>({hasCandidate:()=>false,verify:async()=>{}});
   const result=await prepareOrderAuditCsv(conn,{fetcher,query:native().query,loadIdentity});
-  assert.deepEqual(attempts,[1,101,201,301]);
+  assert.deepEqual(attempts,[1,101,201,301,101,101,101]);
   assert.deepEqual(result.counts,{source:601,audited:601,matched:0,review:301,missing:300,ambiguous:0});
   assert.deepEqual(result.coverage,{details:0,indexedMissing:300,sourceVerified:300,sourceChanged:0,sourceUnrechecked:301,complete:false});
   const rows=readCsv(result.files);

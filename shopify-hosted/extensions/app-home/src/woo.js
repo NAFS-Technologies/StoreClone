@@ -28,18 +28,21 @@ export function wooRead(conn,fetcher=fetch){
     if(!/^(?:products(?:\/(?:categories|brands|reviews|\d+\/variations))?|settings\/(?:general\/woocommerce_(?:currency|calc_taxes)|products\/woocommerce_(?:weight|dimension)_unit|tax\/woocommerce_prices_include_tax)|orders(?:\/\d+\/refunds)?|customers|coupons|taxes(?:\/classes)?|shipping\/zones(?:\/\d+\/(?:locations|methods))?)$/.test(path))throw Error(translate('z78'));
     const url=new URL(conn.url+'/wp-json/wc/v3/'+path);
     for(const [k,v] of Object.entries(params))url.searchParams.set(k,String(v));
-    let response;
     for(let attempt=0;attempt<4;attempt++){
+      if(attempt)await new Promise(r=>setTimeout(r,300*2**(attempt-1)));
+      let response;
       try{response=await fetcher(url.href,{method:'GET',headers:{Authorization:basic,Accept:'application/json'},credentials:'omit',redirect:'error',signal:AbortSignal.timeout(30000)})}
-      catch{throw Error(translate('z79'))}
-      if(![429,502,503,504].includes(response.status))break;
-      if(attempt<3)await new Promise(r=>setTimeout(r,300*2**attempt));
+      catch{if(attempt===3)throw Error(translate('z79'));continue}
+      if(!response.ok){
+        if(attempt<3&&[429,502,503,504].includes(response.status))continue;
+        throw Error(translate('t10')+response.status+translate('z7a'));
+      }
+      // Repeat only the read that failed. Keep upstream bodies and errors out of diagnostics.
+      let body;
+      try{body=await response.json()}catch{if(attempt===3)throw Error(translate('z7c'));continue}
+      if(!body||typeof body!=='object'||body.code)throw Error(translate('z7c'));
+      return {body,total:response.headers?.get('x-wp-total'),pages:response.headers?.get('x-wp-totalpages')};
     }
-    if(!response.ok)throw Error(translate('t10')+response.status+translate('z7a'));
-    // Keep upstream bodies and errors out of UI diagnostics.
-    let body;try{body=await response.json()}catch{throw Error(translate('z7c'))}
-    if(!body||typeof body!=='object'||body.code)throw Error(translate('z7c'));
-    return {body,total:response.headers?.get('x-wp-total'),pages:response.headers?.get('x-wp-totalpages')};
   }
 }
 export async function wooPages(read,path,{cap=MAX,params={},onPage=()=>{},stop=()=>false,limit=cap}={}){

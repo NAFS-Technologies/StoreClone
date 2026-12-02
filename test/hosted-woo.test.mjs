@@ -94,7 +94,40 @@ test('hosted demo is bounded and never creates collections',async()=>{
 });
 test('WooCommerce credentials are never sent in query strings or surfaced on failure',async()=>{
  assert.throws(()=>connection('http://example.com',conn.key,conn.secret));
- const read=wooRead(conn,async()=>{throw Error(conn.secret)});await assert.rejects(read('products'),e=>!e.message.includes(conn.secret));
+ let attempts=0;
+ const read=wooRead(conn,async()=>{attempts++;throw Error(conn.secret)});
+ await assert.rejects(read('products'),e=>!e.message.includes(conn.secret));
+ assert.equal(attempts,4);
+});
+test('WooCommerce GET retry recovers from transport rejection and truncated JSON with the same request policy',async()=>{
+ const requests=[];
+ const read=wooRead(conn,async(url,options)=>{
+  requests.push({url,options});
+  if(requests.length===1)throw Error('Fixture socket closed');
+  if(requests.length===2)return new Response('[{"id":42');
+  return new Response('[{"id":42}]',{headers:{'X-WP-Total':'101','X-WP-TotalPages':'2'}});
+ });
+ assert.deepEqual(await read('customers',{page:2,per_page:100,_fields:'id,billing.country'}),{body:[{id:42}],total:'101',pages:'2'});
+ assert.equal(requests.length,3);
+ for(const {url,options} of requests){
+  assert.equal(url,'https://example.com/wp/wp-json/wc/v3/customers?page=2&per_page=100&_fields=id%2Cbilling.country');
+  assert.equal(options.method,'GET');
+  assert.equal(options.credentials,'omit');
+  assert.equal(options.redirect,'error');
+  assert.deepEqual(options.headers,{Authorization:'Basic '+btoa(conn.key+':'+conn.secret),Accept:'application/json'});
+  assert.ok(options.signal instanceof AbortSignal);
+ }
+ assert.equal(new Set(requests.map(({options})=>options.signal)).size,requests.length);
+});
+test('WooCommerce GET retry stops on explicit HTTP 401 without reading the body',async()=>{
+ let requests=0,bodyReads=0;
+ const read=wooRead(conn,async()=>{
+  requests++;
+  return {ok:false,status:401,json:async()=>{bodyReads++;throw Error(conn.secret)}};
+ });
+ await assert.rejects(read('customers'),e=>/401/.test(e.message)&&!e.message.includes(conn.secret));
+ assert.equal(requests,1);
+ assert.equal(bodyReads,0);
 });
 test('selection, aggregate reconciliation and history remain summary-only',async()=>{
  const plan=await prepareWooImport(conn,{},dest,fetcher);
