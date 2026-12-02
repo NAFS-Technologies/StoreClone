@@ -63,6 +63,7 @@ function DiscountAudit() {
           <s-text>{report.counts.source} WooCommerce coupons · {report.counts.destination} Shopify discounts</s-text>
           <s-text>{report.counts.matched} matched · {report.counts.missing} missing · {report.counts.review} need review</s-text>
           <s-text>{report.counts.legacy} unlinked · {report.counts.conflict} identity conflicts · {report.counts.unsupported} unsupported</s-text>
+          <s-text>{report.counts.missingScheduledCandidates} missing coupons pass scheduled-import configuration and scope checks.</s-text>
           {file && <>
             {report.files.length > 1 && <s-select label="Discount audit CSV file" value={String(part)} onChange={event => setPart(Number(event.currentTarget.value))}>
               {report.files.map((row, index) => <s-option key={row.name} value={String(index)}>File {index + 1} · {row.rows} coupons</s-option>)}

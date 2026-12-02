@@ -1,5 +1,5 @@
 import {adminQuery,readDiscountCatalog} from '../../app-home/src/admin.js';
-import {sameScopedItems,valueEqual} from '../../app-home/src/coupon-sync.js';
+import {couponOwnerTags,sameScopedItems,valueEqual} from '../../app-home/src/coupon-sync.js';
 import {cents,exportCsv,normalizeCoupon} from '../../app-home/src/history-normalize.js';
 import {fingerprint,list,positiveId,text,utf8} from '../../app-home/src/values.js';
 import {wooPages,wooProductKey,wooRead} from '../../app-home/src/woo.js';
@@ -75,7 +75,7 @@ function recordKey(index,key,id){
 }
 
 async function readNative(query,stop,onProgress){
- const rows=new Map(),tags=new Map(),codes=new Map(),cursors=new Set();
+ const rows=new Map(),tags=new Map(),codes=new Map(),cursors=new Set(),noncanonicalOwners=new Set();
  let after=null,moreCodes=false;
  do{
   checkStop(stop);
@@ -89,7 +89,11 @@ async function readNative(query,stop,onProgress){
    if(!Array.isArray(discount.tags)||!Array.isArray(connection?.nodes)||connection.nodes.length>2||
      typeof connection.pageInfo?.hasNextPage!=='boolean')throw incomplete();
    moreCodes||=connection.pageInfo.hasNextPage;
-   for(const tag of discount.tags)if(SOURCE_TAG.test(tag))recordKey(tags,tag,id);
+   for(const tag of couponOwnerTags(discount.tags)){
+    const canonical=tag.toLowerCase();
+    if(SOURCE_TAG.test(tag))recordKey(tags,tag,id);
+    else if(SOURCE_TAG.test(canonical))noncanonicalOwners.add(canonical);
+   }
    for(const {code} of connection.nodes){
     const key=codeKey(code);
     if(!key)throw incomplete();
@@ -101,7 +105,7 @@ async function readNative(query,stop,onProgress){
   if(page.pageInfo.hasNextPage&&(!after||cursors.has(after)||!page.nodes.length))throw incomplete();
   if(after)cursors.add(after);
  }while(after);
- return {rows,tags,codes,moreCodes};
+ return {rows,tags,codes,moreCodes,noncanonicalOwners};
 }
 
 async function resolveRemainingCodes(source,native,query,stop){
@@ -131,18 +135,23 @@ function sourceExpiry(raw){
  return Number.isFinite(time)&&Number.isFinite(calendar.getTime())&&calendar.toISOString().slice(0,19)===raw.slice(0,19)?time:NaN;
 }
 
-function expectedItems(row,mapping,origin){
- if(!Array.isArray(row.product_ids)||!Array.isArray(row.product_categories))return null;
+function expectedScope(row,mapping,origin){
+ if(row.exclude_sale_items===true||list(row.excluded_product_ids).length||list(row.excluded_product_categories).length||
+   Number(row.limit_usage_to_x_items)>0)return {status:'unsupported'};
+ if(!Array.isArray(row.product_ids)||!Array.isArray(row.product_categories)||
+   !Array.isArray(row.excluded_product_ids)||!Array.isArray(row.excluded_product_categories)||
+   typeof row.exclude_sale_items!=='boolean')return {status:'unverified'};
  const products=row.product_ids,collections=row.product_categories;
- if(!products.length&&!collections.length)return {all:true};
- if(products.length&&collections.length)return null;
+ if(!products.length&&!collections.length)return {status:'mapped',items:{all:true}};
+ if(products.length&&collections.length)return {status:'unsupported'};
  const ids=products.length?products:collections;
- if(ids.length>250||ids.some(id=>!positiveId(id))||new Set(ids).size!==ids.length)return null;
+ if(ids.length>250)return {status:'unsupported'};
+ if(ids.some(id=>!positiveId(id))||new Set(ids).size!==ids.length)return {status:'unverified'};
  const mapped=ids.map(id=>products.length?mapping?.productMappings.get(wooProductKey(origin,id))?.id:
   mapping?.collectionMappings.get(JSON.stringify([origin,'woo:category:'+id]))?.id);
- const idPattern=products.length?/^gid:\/\/shopify\/Product\/\d+$/:/^gid:\/\/shopify\/Collection\/\d+$/;
- if(mapped.some(id=>!idPattern.test(id))||new Set(mapped).size!==mapped.length)return null;
- return products.length?{products:{productsToAdd:mapped}}:{collections:{add:mapped}};
+ const idPattern=products.length?/^gid:\/\/shopify\/Product\/[1-9]\d*$/:/^gid:\/\/shopify\/Collection\/[1-9]\d*$/;
+ if(mapped.some(id=>typeof id!=='string'||!idPattern.test(id))||new Set(mapped).size!==mapped.length)return {status:'unmapped'};
+ return {status:'mapped',items:products.length?{products:{productsToAdd:mapped}}:{collections:{add:mapped}}};
 }
 
 function sourceSupport(row,currency,sourceCurrency){
@@ -175,25 +184,25 @@ function minimumMatch(source,actual,currency,sourceCurrency){
 
 function identityFor(row,tag,native,uniqueCode){
  const key=codeKey(row.code),tagged=native.tags.get(tag),coded=native.codes.get(key);
- if(tagged===null||coded===null||!uniqueCode)return {identity:'conflict',id:null};
+ if(tagged===null||coded===null||!uniqueCode||native.noncanonicalOwners.has(tag))return {identity:'conflict',id:null};
  if(tagged){
   const discount=native.rows.get(tagged);
-  const ownerTags=discount.tags.filter(value=>SOURCE_TAG.test(value));
+  const ownerTags=couponOwnerTags(discount.tags);
   if(tagged!==coded||ownerTags.length!==1||discount.codes.pageInfo.hasNextPage||discount.codes.nodes.length!==1)
    return {identity:'conflict',id:null};
   return {identity:'matched',id:tagged};
  }
  if(coded){
   const discount=native.rows.get(coded);
-  return discount.tags.some(value=>SOURCE_TAG.test(value))?{identity:'conflict',id:null}:{identity:'legacy',id:coded};
+  return couponOwnerTags(discount.tags).length?{identity:'conflict',id:null}:{identity:'legacy',id:coded};
  }
  return {identity:key?'unmapped':'unverified',id:null};
 }
 
-async function compare(row,id,native,mapping,conn,currency,sourceCurrency,query){
+async function compare(row,id,native,scope,currency,sourceCurrency,query){
  const d=native.rows.get(id);
  if(d?.__typename!=='DiscountCodeBasic')return {...EMPTY_FIELDS};
- const items=expectedItems(row,mapping,conn.url),expiry=sourceExpiry(row.date_expires_gmt);
+ const {items,status}=scope,expiry=sourceExpiry(row.date_expires_gmt);
  const expiryTags=d.tags.filter(tag=>tag.startsWith(EXPIRY_PREFIX));
  const expiryTag=Number.isFinite(expiry)?EXPIRY_PREFIX+new Date(expiry).toISOString().slice(0,10):null;
  const expiryMatch=Number.isNaN(expiry)?'unverified':verdict(expiryTag?expiryTags.length===1&&expiryTags[0]===expiryTag:!expiryTags.length);
@@ -203,7 +212,7 @@ async function compare(row,id,native,mapping,conn,currency,sourceCurrency,query)
  const perBuyer=Number(row.usage_limit_per_user??0);
  return {
   amount_match:amountMatch(row,d.customerGets?.value,currency,sourceCurrency),
-  scope_match:items?verdict(items.all?d.customerGets?.items?.__typename==='AllDiscountItems':await sameScopedItems(id,items,query)):'unmapped',
+  scope_match:items?verdict(items.all?d.customerGets?.items?.__typename==='AllDiscountItems':await sameScopedItems(id,items,query)):status,
   buyer_match:Array.isArray(row.email_restrictions)?row.email_restrictions.length?'unsupported':verdict(d.context?.__typename==='DiscountBuyerSelectionAll'):'unverified',
   minimum_match:minimumMatch(row,d.minimumRequirement,currency,sourceCurrency),
   combinations_match:row.individual_use===true?verdict(d.combinesWith?.orderDiscounts===false&&d.combinesWith?.productDiscounts===false&&d.combinesWith?.shippingDiscounts===false):'unsupported',
@@ -230,21 +239,23 @@ export async function prepareDiscountAuditCsv(conn,{query=adminQuery,fetcher=fet
   const code=codeKey(row.code);
   if(code)codeCounts.set(code,(codeCounts.get(code)||0)+1);
  }
- const counts={source:source.length,destination:native.rows.size,matched:0,missing:0,review:0,legacy:0,conflict:0,unsupported:0};
+ const counts={source:source.length,destination:native.rows.size,matched:0,missing:0,review:0,legacy:0,conflict:0,unsupported:0,missingScheduledCandidates:0};
  const rows=[];
  for(const row of source){
   checkStop(stop);
   const hash=await fingerprint([conn.url,'coupons',row.id]),tag='scwoo-'+hash.slice(0,48);
   const {identity,id}=identityFor(row,tag,native,(codeCounts.get(codeKey(row.code))||0)<=1);
   const support=sourceSupport(row,shop.currencyCode,sourceCurrency);
-  const fields=await compare(row,id,native,mapping,conn,shop.currencyCode,sourceCurrency,query);
+  const scope=expectedScope(row,mapping,conn.url);
+  const fields=await compare(row,id,native,scope,shop.currencyCode,sourceCurrency,query);
   const match=identity==='unmapped'?'missing':identity==='matched'&&support==='supported'&&
    Object.values(fields).every(status=>status==='matched'||status==='metadata_only')?'matched':'review';
   counts[match]++;
+  if(match==='missing'&&support==='supported'&&scope.status==='mapped')counts.missingScheduledCandidates++;
   if(identity==='legacy'||identity==='conflict')counts[identity]++;
   if(support==='unsupported')counts.unsupported++;
   const ownerHash=await fingerprint([shop.myshopifyDomain,hash]);
-  rows.push({source_coupon_hash:ownerHash,match,identity_match:identity,source_support:support,...fields});
+  rows.push({source_coupon_hash:ownerHash,match,identity_match:identity,source_support:support,source_scope_mapping:scope.status,...fields});
   onProgress({phase:'compare',done:rows.length,total:source.length});
  }
  checkStop(stop);

@@ -1365,12 +1365,14 @@ try{
  await action('Audit all discounts');
  await page.getByText('2 WooCommerce coupons · 2 Shopify discounts',{exact:true}).waitFor({state:'attached'});
  await page.getByText('1 matched · 0 missing · 1 need review',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('0 missing coupons pass scheduled-import configuration and scope checks.',{exact:true}).waitFor({state:'attached'});
  const discountsDownload=page.locator('s-button[download="storeclone-discount-audit-1.csv"]').filter({hasText:'Download discount audit CSV'});
  const auditedDiscounts=await csvRows(discountsDownload);
  assert.deepEqual(auditedDiscounts.map(row=>[row.match,row.amount_match]),[['matched','matched'],['review','review']]);
  for(const [i,row] of auditedDiscounts.entries()){
   const ownerHash=createHash('sha256').update(JSON.stringify(['destination.myshopify.com',discountCases[i].hash])).digest('hex');
   assert.equal(row.source_coupon_hash,ownerHash);
+  assert.equal(row.source_scope_mapping,'mapped');
   for(const key of ['identity_match','scope_match','schedule_match','original_expiry_match','usage_limit_match','recorded_usage_match'])assert.equal(row[key],'matched',key);
   assert.equal(row.native_expiry_match,'metadata_only');
  }

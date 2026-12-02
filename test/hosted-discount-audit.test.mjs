@@ -77,7 +77,7 @@ test('discount audit proves exact identity, records independent field drift and 
   {id:'gid://shopify/DiscountAutomaticNode/1',discount:{__typename:'DiscountAutomaticBasic'}}
  ];
  const result=await prepareDiscountAuditCsv(conn,{query:queryFor(actual),fetcher:sourceFetcher(rows)});
- assert.deepEqual(result.counts,{source:7,destination:7,matched:1,missing:1,review:5,legacy:1,conflict:2,unsupported:2});
+ assert.deepEqual(result.counts,{source:7,destination:7,matched:1,missing:1,review:5,legacy:1,conflict:2,unsupported:2,missingScheduledCandidates:1});
  const [exact,drift,legacy,wrongTag,wrongCode,missing,expired]=reportRows(result);
  assert.equal(exact.source_coupon_hash,await fingerprint([shop.myshopifyDomain,await stableHash(1)]));
  assert.equal(exact.native_expiry_match,'metadata_only');
@@ -112,7 +112,7 @@ test('discount audit resolves codes beyond a Shopify redeem-code page and holds 
   native(5,rows[4],[await tag(5),'scwoo-'+'f'.repeat(48)])
  ];
  const result=await prepareDiscountAuditCsv(conn,{query:queryFor(actual,{lookup:{[rows[0].code]:codeId(1)}}),fetcher:sourceFetcher(rows)});
- assert.deepEqual(result.counts,{source:5,destination:4,matched:0,missing:0,review:5,legacy:1,conflict:4,unsupported:0});
+ assert.deepEqual(result.counts,{source:5,destination:4,matched:0,missing:0,review:5,legacy:1,conflict:4,unsupported:0,missingScheduledCandidates:0});
  assert.equal(reportRows(result)[0].identity_match,'legacy');
 });
 
@@ -123,6 +123,7 @@ test('discount audit verifies all Woo and Shopify pages, fails closed on a gap, 
  const result=await prepareDiscountAuditCsv(conn,{query:queryFor(actual),fetcher:sourceFetcher(rows,101,observed)});
  assert.deepEqual(observed,[1,2]);
  assert.equal(result.counts.missing,101);
+ assert.equal(result.counts.missingScheduledCandidates,101);
  assert.equal(result.counts.destination,41);
  assert.equal(reportRows(result).length,101);
  await assert.rejects(prepareDiscountAuditCsv(conn,{query:queryFor(actual),fetcher:sourceFetcher(rows.slice(0,-1),101)}),/census/);
@@ -138,7 +139,13 @@ test('discount audit resolves exact product and collection scope and reports unm
  const rows=[
   source(1,{discount_type:'fixed_product',product_ids:[10]}),
   source(2,{product_categories:[20]}),
-  source(3,{product_ids:[30]})
+  source(3,{product_ids:[30]}),
+  source(4,{product_ids:[10]}),
+  source(5,{product_categories:[20]}),
+  source(6,{product_ids:[30]}),
+  source(7,{product_ids:[40]}),
+  source(8,{excluded_product_categories:undefined}),
+  source(9,{date_expires_gmt:'2090-02-30T17:00:00'})
  ];
  const productId='gid://shopify/Product/101',collectionId='gid://shopify/Collection/201';
  const actual=[
@@ -152,7 +159,10 @@ test('discount audit resolves exact product and collection scope and reports unm
  const query=(document,vars)=>{
   assert.match(document,/^query /);
   if(document.startsWith('query Destination'))return {shop};
-  if(document.startsWith('query ProductHandles'))return {products:page([{id:productId,handle:'product',metafield:{value:JSON.stringify([conn.url,'woo:10'])}}])};
+  if(document.startsWith('query ProductHandles'))return {products:page([
+   {id:productId,handle:'product',metafield:{value:JSON.stringify([conn.url,'woo:10'])}},
+   {id:'gid://shopify/ProductVariant/105',handle:'invalid',metafield:{value:JSON.stringify([conn.url,'woo:40'])}}
+  ])};
   if(document.startsWith('query CollectionHandles'))return {collections:page([{id:collectionId,handle:'collection',metafield:{value:JSON.stringify([conn.url,'woo:category:20'])}}])};
   if(document.startsWith('query CouponScope')){
    assert.equal(vars.first,1);
@@ -165,7 +175,49 @@ test('discount audit resolves exact product and collection scope and reports unm
  };
  const result=await prepareDiscountAuditCsv(conn,{query,fetcher:sourceFetcher(rows)});
  assert.deepEqual(reads,[codeId(1),codeId(2)]);
- assert.deepEqual(reportRows(result).map(row=>[row.amount_match,row.scope_match,row.match]),[
-  ['matched','matched','matched'],['matched','matched','matched'],['matched','unmapped','review']
+ assert.equal(result.counts.missing,6);
+ assert.equal(result.counts.unsupported,1);
+ assert.equal(result.counts.missingScheduledCandidates,2);
+ assert.deepEqual(reportRows(result).map(row=>[row.amount_match,row.scope_match,row.match,row.source_scope_mapping]),[
+  ['matched','matched','matched','mapped'],['matched','matched','matched','mapped'],['matched','unmapped','review','unmapped'],
+  ['','','missing','mapped'],['','','missing','mapped'],['','','missing','unmapped'],['','','missing','unmapped'],['','','missing','unverified'],
+  ['','','missing','mapped']
  ]);
+ assert.equal(reportRows(result).at(-1).source_support,'unsupported');
+ assert.doesNotMatch(JSON.stringify(result),/gid:\/\/shopify\/(Product|Collection)\//i);
+});
+
+test('discount audit cannot claim eligibility parity when WooCommerce excludes eligible items',async()=>{
+ const rows=[
+  source(1,{excluded_product_ids:[10]}),
+  source(2,{excluded_product_categories:[20]}),
+  source(3,{exclude_sale_items:true}),
+  source(4,{limit_usage_to_x_items:2}),
+  source(5,{excluded_product_ids:[10]})
+ ];
+ const actual=await Promise.all(rows.slice(0,4).map(async row=>native(row.id,row,[await tag(row.id)])));
+ const result=await prepareDiscountAuditCsv(conn,{query:queryFor(actual),fetcher:sourceFetcher(rows)});
+ assert.equal(result.counts.missing,1);
+ assert.equal(result.counts.unsupported,5);
+ assert.equal(result.counts.missingScheduledCandidates,0);
+ assert.deepEqual(reportRows(result).map(row=>[row.source_scope_mapping,row.scope_match,row.amount_match]),[
+  ...Array.from({length:4},()=>['unsupported','unsupported','matched']),
+  ['unsupported','','']
+ ]);
+});
+
+test('discount audit holds noncanonical and multiple owner markers away from new candidates',async()=>{
+ const rows=[source(1),source(2),source(3),source(4),source(5)];
+ const actual=[
+  native(1,rows[0],[(await tag(1)).toUpperCase()]),
+  native(2,source(99),[(await tag(2)).toUpperCase()]),
+  native(3,rows[2],[await tag(3),'SCWOO-incomplete']),
+  native(4,rows[3],[await tag(4),'shipping-policy']),
+  native(5,rows[4],['SCWOO-incomplete'])
+ ];
+ const result=await prepareDiscountAuditCsv(conn,{query:queryFor(actual),fetcher:sourceFetcher(rows)});
+ assert.deepEqual(reportRows(result).map(row=>row.identity_match),['conflict','conflict','conflict','matched','conflict']);
+ assert.equal(result.counts.missingScheduledCandidates,0);
+ assert.equal(result.counts.conflict,4);
+ assert.equal(result.counts.legacy,0);
 });

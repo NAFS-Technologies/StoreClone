@@ -30,7 +30,7 @@ test('the Judge.me template keeps moderation and product mapping separate from t
 const startsAt='2099-01-01T00:00:00.000Z',p={sourceTag:tag,currency:'BDT',input:{code:'summer',startsAt,tags:[tag],customerGets:{items:{all:true},value:{percentage:0.2}},appliesOncePerCustomer:false,usageLimit:10}};
 function fixture(patch={}){
  let node={id:'discount',codeDiscount:{__typename:'DiscountCodeBasic',tags:[tag],status:'SCHEDULED',startsAt,endsAt:null,updatedAt:'2026-01-01',asyncUsageCount:0,usageLimit:5,appliesOncePerCustomer:false,codes:{nodes:[{code:'summer'}],pageInfo:{hasNextPage:false}},minimumRequirement:null,context:{__typename:'DiscountBuyerSelectionAll'},combinesWith:{orderDiscounts:false,productDiscounts:false,shippingDiscounts:false},customerGets:{items:{__typename:'AllDiscountItems'},value:{__typename:'DiscountPercentage',percentage:0.1}},...patch}},writes=0;
- return {get writes(){return writes},query:async(q,v)=>{
+ return {get writes(){return writes},setTags(tags){node.codeDiscount.tags=tags},query:async(q,v)=>{
   if(q.startsWith('query HistoryCoupon'))return {codeDiscountNodeByCode:{id:node.id}};
   if(q.startsWith('query MappedCoupon'))return {codeDiscountNodes:{nodes:[structuredClone(node)],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('mutation UpdateMappedCoupon')){writes++;assert.equal(v.input.startsAt,undefined);assert.equal(v.input.customerGets.items,undefined);node.codeDiscount.customerGets.value.percentage=v.input.customerGets.value.percentage;node.codeDiscount.usageLimit=v.input.usageLimit;return {discountCodeBasicUpdate:{codeDiscountNode:{id:node.id},userErrors:[]}}}
@@ -41,6 +41,20 @@ test('coupon updates require explicit consent and same mapped inactive unused el
  const d=fixture();await assert.rejects(couponAction(p,d.query,false),/discount/i);assert.equal(d.writes,0);
  await (await couponAction(p,d.query,true))();assert.equal(d.writes,1);assert.equal(await couponAction(p,d.query,true),null);
  for(const patch of [{status:'ACTIVE'},{asyncUsageCount:1},{tags:[]},{context:{__typename:'DiscountCustomers'}},{minimumRequirement:{__typename:'DiscountMinimumSubtotal'}}]){const d=fixture(patch);await assert.rejects(couponAction(p,d.query,true),/discount/i);assert.equal(d.writes,0)}
+});
+
+test('coupon writes hold multiple source owners at preview and immediately before update',async()=>{
+ const other='scwoo-'+'b'.repeat(48);
+ for(const tags of [[tag,other],[tag,other.toUpperCase()],[tag,'scwoo-invalid']]){
+  const held=fixture({tags});
+  await assert.rejects(couponAction(p,held.query,true),/discount/i);
+  assert.equal(held.writes,0);
+ }
+ const changed=fixture({tags:[tag,'merchant tag']});
+ const update=await couponAction(p,changed.query,true);
+ changed.setTags([tag,other]);
+ await assert.rejects(update(),/discount/i);
+ assert.equal(changed.writes,0);
 });
 
 test('coupon creation verifies the mutation result without waiting for search indexing',async()=>{

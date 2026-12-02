@@ -133,7 +133,7 @@ export function normalizeCoupon(c,currency,sourceCurrency,mapping){
   const code=text(c.code,100),value=cents(c.amount);
   if(!code||value<=0||c.discount_type==='percent'&&value>10000||c.discount_type!=='percent'&&sourceCurrency!==currency)throw Error(translate('z5r'));
   const endsAt=date(c.date_expires_gmt);
-  if(endsAt&&new Date(endsAt)<=new Date())throw Error(translate('z5s'));
+  if(c.date_expires_gmt!=null&&c.date_expires_gmt!==''&&(!endsAt||new Date(endsAt)<=new Date()))throw Error(translate('z5s'));
   const startsAt='2099-01-01T00:00:00.000Z';
   const items=products.length?{products:{productsToAdd:mapping.productIds}}:collections.length?{collections:{add:mapping.collectionIds}}:{all:true};
   const input={title:code,code,startsAt,customerSelection:{all:true},customerGets:{items,value:c.discount_type==='percent'?{percentage:value/10000}:{discountAmount:{amount:amount(value),appliesOnEachItem:c.discount_type==='fixed_product'}}},appliesOncePerCustomer:Number(c.usage_limit_per_user)===1};

@@ -2,9 +2,14 @@ import {translate} from './i18n.js';
 import {reviewError,sameJson} from './values.js';
 import {cents} from './history-normalize.js';
 const conflict=()=>reviewError(translate('y3a'));
+export const couponOwnerTags=tags=>Array.isArray(tags)?tags.filter(tag=>typeof tag==='string'&&/^scwoo-/i.test(tag)):[];
+const hasCouponOwner=(v,expected)=>{
+ const owners=couponOwnerTags(v?.tags);
+ return owners.length===1&&owners[0]===expected;
+};
 export const valueEqual=(v,w,c)=>w.percentage!==undefined?v?.__typename==='DiscountPercentage'&&v.percentage===w.percentage:v?.__typename==='DiscountAmount'&&v.amount.currencyCode===c&&cents(v.amount.amount)===cents(w.discountAmount.amount)&&v.appliesOnEachItem===w.discountAmount.appliesOnEachItem;
 const matches=(v,p)=>valueEqual(v.customerGets.value,p.input.customerGets.value,p.currency)&&v.appliesOncePerCustomer===p.input.appliesOncePerCustomer&&v.usageLimit===(p.input.usageLimit??null);
-const sameCode=(v,p)=>v?.tags?.includes(p.sourceTag)&&v.codes.nodes.length===1&&!v.codes.pageInfo.hasNextPage&&v.codes.nodes[0].code.toLowerCase()===p.input.code.toLowerCase();
+const sameCode=(v,p)=>hasCouponOwner(v,p.sourceTag)&&v.codes.nodes.length===1&&!v.codes.pageInfo.hasNextPage&&v.codes.nodes[0].code.toLowerCase()===p.input.code.toLowerCase();
 export async function sameScopedItems(id,items,query){
  const products=items.products?.productsToAdd,expected=products||items.collections?.add;
  if(!expected?.length||expected.length>250)return false;
@@ -23,7 +28,7 @@ export async function couponAction(p,query,allowUpdate=false){
   const {codeDiscountNodes:found}=await query('query MappedCoupon($q:String!){codeDiscountNodes(first:3,query:$q){nodes{id codeDiscount{__typename ... on DiscountCodeBasic{tags status startsAt endsAt updatedAt asyncUsageCount usageLimit appliesOncePerCustomer codes(first:2){nodes{code} pageInfo{hasNextPage}} minimumRequirement{__typename} context{__typename} combinesWith{orderDiscounts productDiscounts shippingDiscounts} customerGets{items{__typename} value{__typename ... on DiscountPercentage{percentage} ... on DiscountAmount{amount{amount currencyCode} appliesOnEachItem}}}}}} pageInfo{hasNextPage}}}',{q:'tag:'+p.sourceTag});
   if(found.pageInfo.hasNextPage||found.nodes.length>1)throw conflict();
   const mapped=found.nodes[0];
-  if(mapped&&(!mapped.codeDiscount?.tags?.includes(p.sourceTag)||code?.id!==mapped.id)||code&&!mapped)throw conflict();
+  if(mapped&&(!hasCouponOwner(mapped.codeDiscount,p.sourceTag)||code?.id!==mapped.id)||code&&!mapped)throw conflict();
   return mapped;
  };
  if(!/^scwoo-[a-f0-9]{48}$/.test(p.sourceTag||''))throw conflict();
