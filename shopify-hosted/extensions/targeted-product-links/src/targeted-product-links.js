@@ -94,7 +94,8 @@ export async function previewProductLinks(conn,{productIds,page,sample=false,che
     if(record.issue||!target){
       const reason=reviewReasons.has(record.issue)?record.issue:issueReasons.get(record.issue)??'match_unverified';
       if(record.issue)record.issue=reason;
-      return {sourceId,label,status:'review',reason};
+      const skuOwners=reason==='shopify_sku_owner_conflict'?record.skuOwners:null;
+      return {sourceId,label,status:'review',reason,...(skuOwners?{skuOwners}:{})};
     }
     if(targets.get(target)!==1)return {sourceId,label,status:'review',reason:'target_conflict'};
     const {sourceHandle,handle}=record.payload;

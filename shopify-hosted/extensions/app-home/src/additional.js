@@ -314,7 +314,10 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
     const m=mappedProduct(mapping,conn.url,r.id);
     record.payload={id:m.id,input:{path:oldPath(r.permalink,conn.url),target:'/products/'+m.handle}};
    }
-  }catch(e){record.issue=productLinkScope&&entity==='product_links'&&e.linkReviewReason||e.message}
+  }catch(e){
+   record.issue=productLinkScope&&entity==='product_links'&&e.linkReviewReason||e.message;
+   if(productLinkScope&&entity==='product_links'&&e.linkSkuOwners)record.skuOwners=e.linkSkuOwners;
+  }
   if(crossCheck&&record.payload&&!record.issue&&Object.hasOwn(matchIssue,entity)){
    try{
     if(contentIndex){
@@ -322,7 +325,10 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
      if(match==='review')throw Error(translate('z1i'));
      if(match==='existing')record.skip=true;
     }else if(!await action(destinationPlan,record,query,fetcher,true))record.skip=true;
-   }catch(e){record.issue=productLinkScope&&entity==='product_links'&&e.linkReviewReason||e.reviewReason||translate(matchIssue[entity]);}
+   }catch(e){
+    record.issue=productLinkScope&&entity==='product_links'&&e.linkReviewReason||e.reviewReason||translate(matchIssue[entity]);
+    if(productLinkScope&&entity==='product_links'&&e.linkSkuOwners)record.skuOwners=e.linkSkuOwners;
+   }
   }
   records.push(record);
  }
@@ -679,10 +685,10 @@ async function action(plan,row,query,fetcher,preview){
  const {entity}=plan,p=row.payload;
  if(productLinkOnly){
   if(entity!=='product_links')throw Error(translate('z2'));
-  return productLinkAction(p,query);
+  return productLinkAction(p,query,preview);
  }
  if(entity==='collection_merge')return collectionMembershipAction(p.row,plan.origin,p.ids,query,p.missing,()=>verifyMappingTargets(p.ids,p.scopeKeys,query));
- if(productLinkScope&&entity==='product_links')return productLinkAction(p,query);
+ if(productLinkScope&&entity==='product_links')return productLinkAction(p,query,preview);
  if(entity==='product_updates')return mappedProductAction(p,query);
  if(entity==='customer_merge'){
   const id=await exactCustomer(query,p.mail,p.sourceTag,p.phone).catch(e=>{throw review(e.message)});

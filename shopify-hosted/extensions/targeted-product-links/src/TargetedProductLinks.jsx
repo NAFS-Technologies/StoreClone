@@ -143,6 +143,15 @@ function TargetedProductLinks(){
         <s-text type="strong">{label} · {row.status==='linked'?'Already linked':'Review'}</s-text>
         {row.label&&<s-text>{row.label}</s-text>}
         {row.status==='review'&&<s-text>{productLinkReviewText(row.reason)}</s-text>}
+        {row.skuOwners&&<>
+         <s-text>WooCommerce SKU {row.skuOwners.sku} · {row.skuOwners.matchCount} Shopify search matches</s-text>
+         {row.skuOwners.expectedVariant&&<s-text>Expected Shopify variant {row.skuOwners.expectedVariant}</s-text>}
+         {row.skuOwners.owners.map((owner,index)=><s-text key={`${owner.variant}-${index}`}>
+          Shopify product {owner.product} · variant {owner.variant} · {owner.handle} · {owner.status}
+          {owner.sku!==row.skuOwners.sku&&` · SKU ${owner.sku}`}
+         </s-text>)}
+         {row.skuOwners.matchCount>row.skuOwners.owners.length&&<s-text>Showing {row.skuOwners.owners.length} matching variants.</s-text>}
+        </>}
        </s-stack>;
      })}
      {!!selected.size&&<s-checkbox checked={confirmed}

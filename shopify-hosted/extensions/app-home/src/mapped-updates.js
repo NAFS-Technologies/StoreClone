@@ -11,10 +11,22 @@ const money=x=>typeof x==='string'&&/^\d+(\.\d{1,4})?$/.test(x)&&Number.isFinite
 const sameMoney=(a,b)=>a==null||b==null?a===b:Number(a)===Number(b);
 const scalarValue=(p,k,value)=>k==='seo'?Object.fromEntries(Object.keys(value).map(key=>[key,p.seo?.[key]??''])):p[k];
 const idempotency=()=>crypto.randomUUID();
-export function productLinkError(reason){
+const targetedProductLinks=typeof STORECLONE_TARGETED_PRODUCT_LINKS==='undefined'||STORECLONE_TARGETED_PRODUCT_LINKS;
+export function productLinkError(reason,skuOwners){
  const error=Error(translate('z62'));
- if(typeof STORECLONE_TARGETED_PRODUCT_LINKS==='undefined'||STORECLONE_TARGETED_PRODUCT_LINKS)error.linkReviewReason=reason;
+ if(targetedProductLinks){
+  error.linkReviewReason=reason;
+  if(skuOwners)error.linkSkuOwners=skuOwners;
+ }
  return error;
+}
+export function skuOwnerConflict(sku,matches,expectedId){
+ const variantId=value=>/^gid:\/\/shopify\/ProductVariant\/(\d+)$/.exec(value)?.[1];
+ const owners=matches.slice(0,5).flatMap(row=>{
+  const product=/^gid:\/\/shopify\/Product\/(\d+)$/.exec(row.product?.id)?.[1],variant=variantId(row.id);
+  return product&&variant?[{product,variant,sku:text(row.sku),handle:text(row.product.handle),status:text(row.product.status)}]:[];
+ });
+ return productLinkError('shopify_sku_owner_conflict',{sku,matchCount:matches.length,owners,expectedVariant:variantId(expectedId)});
 }
 export const normalizedProductTitle=value=>normalizedCatalogTitle(value).replace(/[–—]/g,'-');
 export function scalarPatch(p){
@@ -146,19 +158,26 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
  quantities.forEach((q,i)=>{q.changeFromQuantity=current[i]});
  return {id:dest.id,origin,sourceId:source.id,handle:dest.handle,updatedAt:dest.updatedAt,scalar,before,patches,variantBefore,quantities,additions,images,variantIds:dest.variants.nodes.map(v=>v.id),changeCount:Object.keys(scalar).length+patches.length+stockChanges(quantities).length+additions.length+images.length};
 }
-export async function verifyUniqueVariantSkus(variants,query){
+const LINK_SKUS='query StoreCloneLinkSkus($q:String!){productVariants(first:100,query:$q){nodes{id sku} pageInfo{hasNextPage}}}';
+const LINK_SKU_OWNERS='query StoreCloneLinkSkusWithOwners($q:String!){productVariants(first:100,query:$q){nodes{id sku product{id handle status}} pageInfo{hasNextPage}}}';
+export async function verifyUniqueVariantSkus(variants,query,preview=false){
+ const showOwners=targetedProductLinks&&preview;
  const skus=new Map(variants.map(v=>[v.sku.toLowerCase(),v]));
  if(!skus.size||skus.size!==variants.length)throw productLinkError('shopify_sku_ownership_unverified');
  const keys=[...skus.keys()];
  for(let i=0;i<keys.length;i+=25){
   const batch=keys.slice(i,i+25),seen=new Set();
   const q=batch.map(sku=>'sku:'+JSON.stringify(skus.get(sku).sku)).join(' OR ');
-  const {productVariants}=await query('query StoreCloneLinkSkus($q:String!){productVariants(first:100,query:$q){nodes{id sku} pageInfo{hasNextPage}}}',{q});
-  if(productVariants.pageInfo.hasNextPage)throw productLinkError('shopify_sku_ownership_unverified');
+  const {productVariants}=await query(showOwners?LINK_SKU_OWNERS:LINK_SKUS,{q});
+  if(productVariants?.pageInfo?.hasNextPage!==false||!Array.isArray(productVariants.nodes))throw productLinkError('shopify_sku_ownership_unverified');
   for(const v of productVariants.nodes){
    const sku=text(v.sku).toLowerCase();
    if(!batch.includes(sku))continue;
-   if(seen.has(sku)||v.id!==skus.get(sku).id)throw productLinkError('shopify_sku_owner_conflict');
+   const expected=skus.get(sku);
+   if(seen.has(sku)||v.id!==expected.id){
+    if(showOwners)throw skuOwnerConflict(expected.sku,productVariants.nodes.filter(row=>text(row.sku).toLowerCase()===sku),expected.id);
+    throw productLinkError('shopify_sku_owner_conflict');
+   }
    seen.add(sku);
   }
   if(seen.size!==batch.length)throw productLinkError('shopify_sku_ownership_unverified');
@@ -192,10 +211,10 @@ function verifyAvailableVariantIdentifiers(additions,query){
  return verifyVariantIdentifierOwners((additions||[]).map(v=>({sku:v.inventoryItem.sku,barcode:v.barcode})),query);
 }
 
-export async function productLinkAction(payload,query){
+export async function productLinkAction(payload,query,preview){
  const {id,origin,sourceId,handle,title,updatedAt,variantBefore,sourceHandle}=payload;
  const value=wooProductKey(origin,sourceId);
- await verifyUniqueVariantSkus(variantBefore,query);
+ await verifyUniqueVariantSkus(variantBefore,query,preview);
  await verifyVariantIdentifierOwners(variantBefore.map(v=>({id:v.id,barcode:v.sourceBarcode})),query);
  const check=async(required)=>{
   const {product:p}=await query(PRODUCT,{id});
