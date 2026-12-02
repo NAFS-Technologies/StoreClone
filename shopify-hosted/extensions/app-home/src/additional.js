@@ -571,7 +571,7 @@ export async function orderProductMappings(origin,orders,catalog,read,stop){
   if(!requested.has(product_id))requested.set(product_id,new Set());
   requested.get(product_id).add(variation_id);
  }
- const ids=[...products].slice(0,1000);
+ const ids=[...products];
  for(let i=0;i<ids.length;i+=100){
   if(stop())throw Error(translate('y1t'));
   const group=ids.slice(i,i+100);
@@ -746,6 +746,11 @@ async function action(plan,row,query,fetcher,preview){
   if((p.expectedDiscount||p.couponCodes?.length)&&!p.input.discountCode)throw review(translate('z1e'));
   const {id:customer,state:customerState}=await historicalCustomer(p,plan.origin,query);
   const lines=await historicalLines(plan,p.lineItems,query);
+  if(preview||row.orderVariantIds){
+   const ids=lines.map(line=>line.variantId??null);
+   if(preview)row.orderVariantIds=ids;
+   else if(!sameJson(row.orderVariantIds,ids))throw review(translate('y2h'));
+  }
   const order={...p.input,lineItems:p.input.discountCode?lines.map((line,i)=>({...line,priceSet:{shopMoney:{amount:(Number(p.lineItems[i].originalSubtotal)/line.quantity).toFixed(2),currencyCode:p.input.currency}}})):lines};
   if(customer&&!customerState)order.customer={toAssociate:{id:customer}};
   // Attaching an address-bearing order during creation can change the customer's default address.

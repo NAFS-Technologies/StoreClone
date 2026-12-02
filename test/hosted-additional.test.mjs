@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
-import {scanAdditional,executeAdditional,executeAdditionalSeries,additionalCsv,clearHistoryLock,customerAudit} from '../shopify-hosted/extensions/app-home/src/additional.js';
+import {scanAdditional,executeAdditional,executeAdditionalSeries,additionalCsv,clearHistoryLock,customerAudit,orderProductMappings} from '../shopify-hosted/extensions/app-home/src/additional.js';
 import {normalizeCustomer,normalizeOrder,reviewExport,refundExport,exportCsv} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
 import {addressKey} from '../shopify-hosted/extensions/app-home/src/mapped-updates.js';
 import {shopifyCustomerFixture} from './helpers/shopify-customer-fixture.mjs';
@@ -523,6 +523,31 @@ test('historical parent-only lines require a verified WooCommerce simple product
    assert.equal(m.writes,0);
   }
  }
+});
+test('historical order mappings verify all 1,001 distinct simple parents in bounded WooCommerce batches',async()=>{
+ const ids=Array.from({length:1001},(_,i)=>i+1);
+ const key=id=>JSON.stringify([conn.url,'woo:'+id]);
+ const snapshot=id=>({sku:'SKU-'+id,virtual:id%2===0});
+ const catalog={products:new Map(),productMappings:new Map(ids.map(id=>[key(id),{id:'gid://shopify/Product/'+id}]))};
+ const lines=[...ids,1].map(product_id=>({product_id,variation_id:0}));
+ const orders=[];
+ for(let i=0;i<lines.length;i+=25)orders.push({line_items:lines.slice(i,i+25)});
+ const requests=[];
+ const read=async(path,{include})=>{
+  const ids=include.split(',').map(Number);
+  requests.push({path,ids});
+  return {
+   body:ids.map(id=>({id,type:'simple',...snapshot(id)})),
+   total:ids.length,
+   pages:1,
+  };
+ };
+ const mapping=await orderProductMappings(conn.url,orders,catalog,read,()=>false);
+ assert.ok(requests.every(({path,ids})=>path==='products'&&ids.length>0&&ids.length<=100));
+ for(const id of ids)assert.deepEqual(mapping.get(key(id))?.orderParent,snapshot(id),'WooCommerce parent '+id);
+ const requested=requests.flatMap(request=>request.ids);
+ assert.equal(requested.length,new Set(requested).size,'Repeated WooCommerce parent ID');
+ assert.deepEqual(requested.sort((a,b)=>a-b),ids);
 });
 test('review and refund CSV are exports only, anonymized and spreadsheet-safe',()=>{
  const row=reviewExport({status:'approved',rating:5,review:'=1+1',date_created_gmt:'2020-01-02T00:00:00',reviewer_email:'private@example.com'},'product');

@@ -543,13 +543,13 @@ test('the order audit requires exact provenance, variant links and customer iden
  }
 });
 
-test('a sibling variation added after preview invalidates the order import before any mutation',async()=>{
+function historicalVariantPreviewFixture(){
  const product='gid://shopify/Product/5',variant='gid://shopify/ProductVariant/6';
  const marker={value:JSON.stringify([conn.url,'woo:5'])};
  const sourceLine={...sourceOrder.line_items[0],product_id:5,variation_id:6,sku:'SAMPLE-SKU'};
  const order={...sourceOrder,line_items:[sourceLine]};
  const sourceVariant={id:6,sku:sourceLine.sku,attributes:[{name:'Shade',option:'Rose'}],virtual:false};
- let collision=false;
+ let collision=false,nativeVariantId=variant;
  const fetcher=async url=>{
   const path=new URL(url).pathname;
   assert.match(path,/\/(orders|products\/5\/variations)$/);
@@ -557,20 +557,62 @@ test('a sibling variation added after preview invalidates the order import befor
   return new Response(JSON.stringify(rows),{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':'1'}});
  };
  const destinationFixture=destination({exists:false});
+ const mutations=[],resourceWrites=[],variantReads=[];
  const query=async(q,v)=>{
-  assert.ok(!q.startsWith('mutation'));
   if(q.startsWith('query Destination'))return {shop};
   if(q.startsWith('query ProductHandles'))return {products:connectionPage([{id:product,handle:'sample',metafield:marker}])};
   if(q.startsWith('query CollectionHandles'))return {collections:connectionPage([])};
-  if(q.startsWith('query HistoryVariants'))return {product:{id:product,metafield:marker,variants:connectionPage([{id:variant,sku:sourceLine.sku,selectedOptions:[{name:'Shade',value:'Rose'}],inventoryItem:{requiresShipping:true}}])}};
+  if(q.startsWith('query HistoryVariants')){
+   assert.equal(v.id,product);
+   variantReads.push(nativeVariantId);
+   return {product:{id:product,metafield:marker,variants:connectionPage([{id:nativeVariantId,sku:sourceLine.sku,selectedOptions:[{name:'Shade',value:'Rose'}],inventoryItem:{requiresShipping:true}}])}};
+  }
+  if(q.startsWith('mutation ')){
+   const name=q.match(/^mutation (\w+)/)[1];
+   mutations.push(name);
+   if(name!=='WriteAppField')resourceWrites.push({name,variantId:v.order?.lineItems[0]?.variantId});
+  }
+  if(q.startsWith('mutation HistoryOrderCreate')){
+   const {sourceIdentifier,tags}=v.order,item=v.order.lineItems[0];
+   Object.assign(destinationFixture.actual,{sourceIdentifier,tags,lineItems:connectionPage([{quantity:item.quantity,variant:{id:item.variantId}}])});
+   Object.assign(destinationFixture.amounts,{sku:item.sku,requiresShipping:item.requiresShipping,variant:{id:item.variantId},customAttributes:lineSource('5','6')});
+  }
   return destinationFixture.query(q,v);
  };
  const options={entity:'orders',authorized:true,crossCheck:true};
- const preview=await scanAdditional(conn,options,query,fetcher);
+ return {variant,variantReads,mutations,resourceWrites,addSourceSibling:()=>{collision=true;},replaceNativeVariant:id=>{nativeVariantId=id;},
+  preview:()=>scanAdditional(conn,options,query,fetcher),
+  execute:preview=>executeAdditional(preview,{confirmed:true,sourceConnection:conn,query,fetcher})};
+}
+
+test('a sibling variation added after preview invalidates the order import before any mutation',async()=>{
+ const m=historicalVariantPreviewFixture(),preview=await m.preview();
  assert.equal(preview.records[0].issue,undefined);
- collision=true;
- await assert.rejects(executeAdditional(preview,{confirmed:true,sourceConnection:conn,query,fetcher}),/Source page changed/);
- assert.ok((await scanAdditional(conn,options,query,fetcher)).records[0].issue);
+ m.addSourceSibling();
+ await assert.rejects(m.execute(preview),/Source page changed/);
+ assert.ok((await m.preview()).records[0].issue);
+ assert.deepEqual(m.mutations,[]);
+});
+
+test('a replacement Shopify variant after preview holds a historical order without writing',async()=>{
+ const stable=historicalVariantPreviewFixture(),unchanged=await stable.preview();
+ assert.equal(unchanged.records[0].issue,undefined);
+ assert.deepEqual(stable.resourceWrites,[]);
+ assert.equal((await stable.execute(unchanged))[0].status,'created');
+ assert.equal((await stable.execute(unchanged))[0].status,'skipped');
+ assert.deepEqual(stable.resourceWrites,[{name:'HistoryOrderCreate',variantId:stable.variant}]);
+
+ const m=historicalVariantPreviewFixture(),preview=await m.preview();
+ assert.equal(preview.records[0].issue,undefined);
+ assert.equal(preview.records[0].skip,undefined);
+ assert.deepEqual(m.variantReads,[m.variant]);
+ assert.deepEqual(m.resourceWrites,[]);
+ const replacement='gid://shopify/ProductVariant/7';
+ m.replaceNativeVariant(replacement);
+ const [result]=await m.execute(preview);
+ assert.ok(m.variantReads.includes(replacement));
+ assert.deepEqual(m.resourceWrites,[]);
+ assert.equal(result.status,'review');
 });
 
 test('development order writes retain rate-limit spacing across batches',async t=>{
