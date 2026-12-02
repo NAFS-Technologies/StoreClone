@@ -9,7 +9,7 @@ const product=(id,extra={})=>({id,type:'simple',status:'publish',slug:`product-$
 const variation=(id,extra={})=>({id,parent_id:1,status:'publish',sku:`SKU-${id}`,price:'80',regular_price:'100',manage_stock:true,stock_quantity:7,backorders:'no',date_modified_gmt:date,attributes:[{id:2,option:`Shade ${id}`}],...extra});
 const variable=(children,extra={})=>product(1,{type:'variable',attributes:[{id:2,name:'Shade',variation:true}],variations:children.filter(v=>['publish','private'].includes(v.status)).map(v=>v.id),...extra});
 
-function fixture(resources,override=()=>{}){
+function fixture(resources,override=()=>{},{productInclude}={}){
  const calls=[];
  const fetcher=async (request,options)=>{
   assert.equal(options.method,'GET');
@@ -20,7 +20,8 @@ function fixture(resources,override=()=>{}){
   calls.push([path,page]);
   if(path==='settings/general/woocommerce_currency')return Response.json({value:'BDT'});
   if(path==='settings/products/woocommerce_weight_unit')return Response.json({value:'g'});
-  assert.deepEqual(Object.fromEntries(url.searchParams),{per_page:'100',page:String(page),orderby:'id',order:'asc',status:'any'});
+  const include=path==='products'&&productInclude?{include:productInclude}:{};
+  assert.deepEqual(Object.fromEntries(url.searchParams),{per_page:'100',page:String(page),orderby:'id',order:'asc',status:'any',...include});
   assert.ok(resources[path],`unexpected path ${path}`);
   const rows=resources[path],body=rows.slice((page-1)*100,page*100);
   const headers={'x-wp-total':String(rows.length),'x-wp-totalpages':String(Math.ceil(rows.length/100))};
@@ -54,6 +55,47 @@ test('reads every source page and sees changes to effective child fields with id
  assert.equal(current.expected.compareAtPrice,'100.00');
  assert.equal(current.expected.inventoryPolicy,'CONTINUE');
  assert.equal(current.stock.quantity,9);
+});
+
+test('reads only the requested parents and projects their complete child and stock evidence',async()=>{
+ const children=[variation(1000),variation(1001,{stock_quantity:12,backorders:'yes'})];
+ const {fetcher,calls}=fixture({products:[variable(children),product(7)],'products/1/variations':children},undefined,{productInclude:'1,7'});
+ const requested=[7,1];
+ const {products,counts}=await readWooCatalogAudit(conn,{fetcher,productIds:requested});
+ assert.deepEqual(requested,[7,1]);
+ assert.deepEqual(calls,[['settings/general/woocommerce_currency',0],['products',1],['products/1/variations',1]]);
+ assert.deepEqual(counts,{products:2,variations:2,unverifiedVariationParents:0});
+ assert.deepEqual(products.map(row=>row.id),[1,7]);
+ assert.equal(products[0].variationEvidence,'verified');
+ assert.deepEqual(products[0].variants.map(row=>[row.id,row.parentId,row.stock.quantity,row.expected.inventoryPolicy]),[
+  [1000,1,7,'DENY'],
+  [1001,1,12,'CONTINUE'],
+ ]);
+});
+
+test('rejects missing, foreign and child records without falling back to a full scan',async()=>{
+ const requested=[1,7];
+ for(const products of [
+  [product(1)],
+  [product(1),product(8)],
+  [product(1),product(7,{type:'variation',parent_id:1})],
+  Array.from({length:101},(_,i)=>product(i+1)),
+ ]){
+  const {fetcher,calls}=fixture({products},undefined,{productInclude:'1,7'});
+  await assert.rejects(readWooCatalogAudit(conn,{fetcher,productIds:requested}),/differs from the requested parent product IDs/);
+  assert.deepEqual(calls,[['settings/general/woocommerce_currency',0],['products',1]]);
+ }
+});
+
+test('rejects invalid targeted product IDs before any network access',async()=>{
+ let calls=0;
+ const fetcher=()=>{calls++;};
+ for(const productIds of [
+  null,[],[1,1],[0],['1'],[1.5],new Array(1),Array.from({length:26},(_,i)=>i+1),
+ ]){
+  await assert.rejects(readWooCatalogAudit(conn,{fetcher,productIds}),/Enter 1 to 25 different WooCommerce parent product IDs/);
+ }
+ assert.equal(calls,0);
 });
 
 test('retains unsupported products and children with raw ownership, plus independent valid fields',async()=>{

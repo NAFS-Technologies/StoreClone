@@ -7,6 +7,7 @@ import {readContentAudit} from './content-audit.js';
 import {readRedirectAudit} from './redirect-audit.js';
 import {readShopifyCatalog} from './shopify-catalog-audit.js';
 import {readShopifyCollections} from './shopify-collection-audit.js';
+import {readTargetedStockAudit} from './targeted-stock-audit.js';
 import {compareStorefrontCatalogAudit, readStorefrontCatalogAudit} from './storefront-catalog-audit.js';
 import {canAuditStorefrontCollections, readStorefrontCollectionAudit} from './storefront-collection-audit.js';
 import {readWooCatalogAudit} from './woo-catalog-audit.js';
@@ -149,14 +150,27 @@ export async function prepareStorefrontCatalogAudit(url, {query = adminQuery, fe
     files: catalogAuditFiles(rows.concat(collectionRows), FILE_BYTES, 'storeclone-storefront-catalog-audit'), warnings};
 }
 
-export function parseMediaAuditIds(value = '') {
+function parseAuditIds(value, maximum, label, allowEmpty = false) {
   const input = typeof value === 'string' ? value.trim() : null;
-  if (input === '') return undefined;
+  if (allowEmpty && input === '') return undefined;
   const ids = input?.length <= 1000 && /^[1-9]\d*(?:(?:\s*,\s*|\s+)[1-9]\d*)*$/.test(input) ? input.split(/[\s,]+/).map(Number) : [];
-  if (!ids.length || ids.length > MAX_ATTACHMENT_IDS || !ids.every(positiveId) || new Set(ids).size !== ids.length) {
-    throw Error(`Enter up to ${MAX_ATTACHMENT_IDS} different WordPress attachment IDs.`);
+  if (!ids.length || ids.length > maximum || !ids.every(positiveId) || new Set(ids).size !== ids.length) {
+    throw Error(`Enter up to ${maximum} different ${label}.`);
   }
   return ids.sort((a,b) => a - b);
+}
+
+export function parseMediaAuditIds(value = '') {
+  return parseAuditIds(value, MAX_ATTACHMENT_IDS, 'WordPress attachment IDs', true);
+}
+
+export function parseStockAuditIds(value) {
+  return parseAuditIds(value, 25, 'WooCommerce product IDs');
+}
+
+export async function prepareStockAudit(conn, {query = adminQuery, ...options} = {}) {
+  const {rows, stockCounts, warnings} = await readTargetedStockAudit(conn, {...options, query});
+  return {stockCounts, warnings, files:catalogAuditFiles(rows, FILE_BYTES, 'storeclone-stock-audit')};
 }
 
 export async function prepareWordPressAudit(conn, {scope, query = adminQuery, fetcher = fetch, blogHandle = '', attachmentIds, stop = () => false, onProgress = () => {}} = {}) {

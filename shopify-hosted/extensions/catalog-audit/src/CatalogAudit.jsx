@@ -3,11 +3,11 @@ import {useEffect, useMemo, useRef, useState} from 'preact/hooks';
 import {destinationLocations} from '../../app-home/src/admin.js';
 import {WooConnect} from '../../app-home/src/WooConnect.jsx';
 import {csvDownloadUrl} from '../../app-home/src/workspace.js';
-import {parseMediaAuditIds, prepareCatalogAudit, prepareStorefrontCatalogAudit, prepareWordPressAudit} from './catalog-audit-export.js';
+import {parseMediaAuditIds, parseStockAuditIds, prepareCatalogAudit, prepareStockAudit, prepareStorefrontCatalogAudit, prepareWordPressAudit} from './catalog-audit-export.js';
 
 export default async () => render(<CatalogAudit />, document.body);
 
-function progressText({phase, kind, done, total, parentsDone, parentsTotal}, scope) {
+function progressText({phase, kind, done, total, parentsDone, parentsTotal, pass}, scope) {
   if (phase === 'products') return `WooCommerce products ${done} of ${total}`;
   if (phase === 'variations') return `WooCommerce products with variations ${parentsDone} of ${parentsTotal}`;
   if (phase === 'wordpress') return `WordPress ${kind} ${done} of ${total}`;
@@ -16,6 +16,8 @@ function progressText({phase, kind, done, total, parentsDone, parentsTotal}, sco
   if (phase === 'source') return `Shopify storefront pages read ${done}`;
   if (phase === 'shopify-catalog') return `Destination Shopify ${kind} ${done} of ${total}`;
   if (phase === 'shopify-catalog-details') return 'Verifying Shopify catalog media, barcodes, and inventory';
+  if (phase === 'shopify-stock-owners') return `${pass === 'verify' ? 'Rechecking' : 'Reading'} Shopify SKU owners and stock · ${done} of ${total} SKUs`;
+  if (phase === 'verifyStock') return 'Rechecking WooCommerce variants and stock';
   if (phase === 'storefront-collections') return `Shopify collections compared ${done} of ${total}`;
   if (phase === 'redirects') return `Shopify redirects ${done} of ${total}`;
   if (phase === 'shopify') return scope === 'catalog' || scope === 'storefront' ? 'Reading Shopify products and variants' : 'Reading Shopify content';
@@ -38,6 +40,8 @@ function CatalogAudit() {
   const [blogHandle, setBlogHandle] = useState('');
   const [attachmentIds, setAttachmentIds] = useState('');
   const [attachmentIdError, setAttachmentIdError] = useState('');
+  const [stockIds, setStockIds] = useState('');
+  const [stockIdError, setStockIdError] = useState('');
   const [report, setReport] = useState(null);
   const [part, setPart] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -47,11 +51,13 @@ function CatalogAudit() {
   const file = report?.files[part];
   const href = useMemo(() => file ? csvDownloadUrl(file.csv) : '', [file]);
   const storefront = platform === 'shopify';
+  const stockAudit = !storefront && scope === 'stock';
   const actionLabel = storefront ? (includeCollections ? 'Audit storefront and collections' : 'Audit Shopify storefront')
+    : stockAudit ? 'Audit stock and SKU owners'
     : scope === 'content' ? 'Audit WordPress content' : scope === 'media' ? 'Audit WordPress media'
     : includeCollections && includeRedirects ? 'Audit catalog, collections, and redirects'
       : includeCollections ? 'Audit catalog and collections' : includeRedirects ? 'Audit products and redirects' : 'Audit all products';
-  const ready = storefront ? Boolean(storefrontUrl.trim()) : Boolean(connection);
+  const ready = storefront ? Boolean(storefrontUrl.trim()) : Boolean(connection && (!stockAudit || location));
 
   useEffect(() => {
     active.current = true;
@@ -76,10 +82,14 @@ function CatalogAudit() {
 
   async function audit() {
     if (!ready || busy || running.current) return;
-    let selectedAttachmentIds;
+    let selectedAttachmentIds, productIds;
     if (!storefront && scope === 'media') {
       try { selectedAttachmentIds = parseMediaAuditIds(attachmentIds); }
       catch (cause) { setAttachmentIdError(cause.message); return; }
+    }
+    if (stockAudit) {
+      try { productIds = parseStockAuditIds(stockIds); }
+      catch (cause) { setStockIdError(cause.message); return; }
     }
     running.current = true;
     setBusy(true);
@@ -87,7 +97,7 @@ function CatalogAudit() {
     setReport(null);
     setPart(0);
     setStatus(storefront ? 'Reading the public Shopify storefront'
-      : scope === 'catalog' ? 'Reading WooCommerce products' : 'Reading the public WordPress API');
+      : scope === 'catalog' || stockAudit ? 'Reading WooCommerce products' : 'Reading the public WordPress API');
     try {
       const options = {
         stop: () => stop.current,
@@ -96,6 +106,7 @@ function CatalogAudit() {
       let result;
       if (storefront) result = await prepareStorefrontCatalogAudit(storefrontUrl.trim(), {...options, includeCollections, sourceCurrency: sourceCurrency.trim().toUpperCase()});
       else if (scope === 'catalog') result = await prepareCatalogAudit(connection, {...options, location, includeCollections, includeRedirects});
+      else if (stockAudit) result = await prepareStockAudit(connection, {...options, location, productIds});
       else result = await prepareWordPressAudit(connection, {...options, scope, blogHandle: blogHandle.trim(), attachmentIds: selectedAttachmentIds});
       if (active.current && !stop.current) setReport(result);
     } catch (cause) {
@@ -122,13 +133,18 @@ function CatalogAudit() {
         <s-text>Source {connection.url}</s-text>
         <s-select label="Audit data" value={scope} disabled={busy} onChange={event => { setScope(event.currentTarget.value); setReport(null); setError(''); }}>
           <s-option value="catalog">Products and variants</s-option>
+          <s-option value="stock">Stock and SKU ownership</s-option>
           <s-option value="content">WordPress content</s-option>
           <s-option value="media">WordPress media</s-option>
         </s-select>
-        {scope === 'catalog' && <><s-select label="Shopify inventory location" value={location} disabled={busy} onChange={event => { setLocation(event.currentTarget.value); setReport(null); }}>
-          <s-option value="">Skip location quantities</s-option>
+        {stockAudit && <s-text-area label="WooCommerce product IDs" rows={3} value={stockIds} error={stockIdError} disabled={busy}
+          details="Enter up to 25 parent product IDs, separated by commas or spaces. Variations are included."
+          onInput={event => { setStockIds(event.currentTarget.value); setStockIdError(''); setError(''); setReport(null); }} />}
+        {(scope === 'catalog' || stockAudit) && <s-select label="Shopify inventory location" value={location} disabled={busy} onChange={event => { setLocation(event.currentTarget.value); setReport(null); }}>
+          <s-option value="">{stockAudit ? 'Choose a location' : 'Skip location quantities'}</s-option>
           {locations.map(option => <s-option key={option.id} value={option.id}>{option.name}</s-option>)}
-        </s-select>
+        </s-select>}
+        {scope === 'catalog' && <>
         <s-checkbox label="Include collections and their members" checked={includeCollections} disabled={busy} onChange={event => { setIncludeCollections(event.currentTarget.checked); setReport(null); }} />
         <s-checkbox label="Include product redirects" checked={includeRedirects} disabled={busy} onChange={event => { setIncludeRedirects(event.currentTarget.checked); setReport(null); }} /></>}
         {scope === 'content' && <s-text-field label="Shopify blog handle" details="Optional. Set this to verify where imported articles belong." value={blogHandle} disabled={busy} onInput={event => { setBlogHandle(event.currentTarget.value); setReport(null); }} />}
@@ -148,6 +164,12 @@ function CatalogAudit() {
             <s-text>{report.storefrontCounts.owned} exact source links · {report.storefrontCounts.legacy} legacy handle candidates · {report.storefrontCounts.ambiguous} conflicts</s-text>
             <s-text>{report.storefrontCounts.matched} passed public field checks · {report.storefrontCounts.sourceOutsideFootprint} source products outside the observed import footprint</s-text>
             {report.storefrontCounts.unobserved > 0 && <s-text>{report.storefrontCounts.unobserved} Shopify products require more source evidence</s-text>}
+          </>}
+          {report.stockCounts && <>
+            <s-text>WooCommerce products · {report.stockCounts.sourceProducts}</s-text>
+            <s-text>WooCommerce variants · {report.stockCounts.sourceVariants}</s-text>
+            <s-text>Shopify variants · {report.stockCounts.nativeVariants}</s-text>
+            <s-text>SKUs with multiple Shopify owners · {report.stockCounts.sharedSkus}</s-text>
           </>}
           {report.storefrontCollectionCounts && <>
             <s-text>{report.storefrontCollectionCounts.source} public source collections · {report.storefrontCollectionCounts.destination} Shopify collections</s-text>

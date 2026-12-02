@@ -7,18 +7,19 @@ const listedVariation=child=>!child.status||liveVariationStatuses.has(child.stat
 const wholeNumber=/^(0|[1-9]\d*)$/;
 const VARIATION_WORKERS=4;
 const PAGE_SIZE=100,SCAN_LIMIT=50000;
+const TARGET_LIMIT=25;
 class CensusError extends Error{}
 const incomplete=(path,reason,details)=>new CensusError(`WooCommerce returned an incomplete catalog census for ${path}. ${reason} (${details}).`);
 function verifyRunning(stop){if(stop())throw Error(translate('y1t'));}
 const headerCount=value=>wholeNumber.test(value)&&Number.isSafeInteger(Number(value))?Number(value):null;
 const headerLabel=(value,count)=>count??(value==null?'missing':'invalid');
 
-async function readPages(read,path,stop,onPage,{observe=()=>{},declared}={}){
+async function readPages(read,path,stop,onPage,{observe=()=>{},declared,include}={}){
  const rows=[],seen=new Set(),eligible=new Set();
  let total,last=0;
  for(let page=1;;page++){
   verifyRunning(stop);
-  const result=await read(path,{per_page:PAGE_SIZE,page,orderby:'id',order:'asc',status:'any'});
+  const result=await read(path,{per_page:PAGE_SIZE,page,orderby:'id',order:'asc',status:'any',...(include?{include:include.join(',')}:{})});
   const body=Array.isArray(result.body)?result.body:null;
   for(const row of body||[]){
    if(!positiveId(row?.id))continue;
@@ -33,6 +34,9 @@ async function readPages(read,path,stop,onPage,{observe=()=>{},declared}={}){
   if(count>SCAN_LIMIT)throw incomplete(path,'Source exceeds the scan limit',details);
   if(total!==undefined&&count!==total)throw incomplete(path,`Pagination total changed from ${total}`,details);
   if(!body||body.length!==expected)throw incomplete(path,'Page size differs from the headers',details);
+  if(include&&(count!==include.length||body.some((row,index)=>row?.id!==include[index]||row.type==='variation'||(row.parent_id!=null&&row.parent_id!==0)))){
+   throw incomplete(path,'The response differs from the requested parent product IDs',details);
+  }
   for(const row of body){
    if(!positiveId(row?.id)||row.id<=last)throw incomplete(path,'IDs are invalid, repeated, or out of order',details);
    last=row.id;
@@ -101,8 +105,16 @@ function project(parent,children,origin,fx,units){
 }
 
 /** A GET-only census of each Woo endpoint as it was read, with stable raw IDs and Shopify-shaped expectations. */
-export async function readWooCatalogAudit(conn,{fetcher=fetch,fx=1,stop=()=>false,onProgress=()=>{}}={}){
+export async function readWooCatalogAudit(conn,{fetcher=fetch,fx=1,stop=()=>false,onProgress=()=>{},productIds}={}){
  if(!Number.isFinite(fx)||fx<=0||fx>1_000_000)throw Error(translate('z7u'));
+ let include;
+ if(productIds!==undefined){
+  if(!Array.isArray(productIds)||!productIds.length||productIds.length>TARGET_LIMIT||
+     ![...productIds].every(positiveId)||new Set(productIds).size!==productIds.length){
+   throw Error(`Enter 1 to ${TARGET_LIMIT} different WooCommerce parent product IDs.`);
+  }
+  include=[...productIds].sort((a,b)=>a-b);
+ }
  let halted=false;
  const stopped=()=>halted||stop();
  const woo=wooRead(conn,(url,options)=>{
@@ -120,7 +132,7 @@ export async function readWooCatalogAudit(conn,{fetcher=fetch,fx=1,stop=()=>fals
  };
  const currency=(await read('settings/general/woocommerce_currency')).body.value;
  if(!/^[A-Z]{3}$/.test(currency||''))throw Error(translate('z42'));
- const {rows:parents}=await readPages(read,'products',stop,(done,total)=>onProgress({phase:'products',done,total}));
+ const {rows:parents}=await readPages(read,'products',stop,(done,total)=>onProgress({phase:'products',done,total}),{include});
  const owners=new Map(parents.map(parent=>[parent.id,null]));
  const groups=parents.map(parent=>[parent,parent.type==='simple'?[parent]:[]]);
  const variableGroups=groups.filter(([parent])=>parent.type==='variable'||parent.variations?.length);
