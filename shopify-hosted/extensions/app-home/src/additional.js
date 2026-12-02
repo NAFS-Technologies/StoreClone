@@ -567,36 +567,47 @@ async function orderProductMappings(origin,orders,catalog,read,stop){
 }
 async function historicalLines(plan,lines,query,checks){
  const cache=new Map(),unlinked=new Map(),out=[];
+ const hold=(issue,line,message)=>{
+  if(checks)Object.assign(checks,{catalog_mapping_issue:issue,catalog_source_product_id:line?.sourceProductId,
+   catalog_source_variation_id:line?.sourceVariationId});
+  throw review(message);
+ };
  for(const line of lines){
   const {sourceProductId,sourceVariationId,originalSubtotal,...input}=line;
   const identity=wooProductKey(plan.origin,sourceProductId),map=plan.mapping?.get(identity);
-  if(sourceVariationId&&!sourceProductId)throw review();
+  if(sourceVariationId&&!sourceProductId)hold('source_product_unverified',line);
   if(sourceProductId){
    const source=sourceVariationId?map?.orderVariants?.get(sourceVariationId):map?.orderParent;
    const sku=input.sku||'';
-   if(!map?.id||source?.sku!==sku||!sku&&map.legacyTitle)throw review();
+   if(!map?.id)hold(map===null?'duplicate_product_marker':'product_mapping_unavailable',line);
+   if(!source)hold(sourceVariationId?'source_variant_unverified':'source_product_unverified',line);
+   if(source.sku!==sku||!sku&&map.legacyTitle)hold('source_sku_conflict',line);
    if(!cache.has(map.id)){
-    const {product}=await query('query HistoryVariants($id:ID!){product(id:$id){id handle title hasOnlyDefaultVariant metafield(namespace:"$app",key:"storeclone_source_identity"){value} variants(first:250){nodes{id sku selectedOptions{name value} inventoryItem{requiresShipping}} pageInfo{hasNextPage}}}}',{id:map.id});
-    cache.set(map.id,product);
+    try{
+     const {product}=await query('query HistoryVariants($id:ID!){product(id:$id){id handle title hasOnlyDefaultVariant metafield(namespace:"$app",key:"storeclone_source_identity"){value} variants(first:250){nodes{id sku selectedOptions{name value} inventoryItem{requiresShipping}} pageInfo{hasNextPage}}}}',{id:map.id});
+     cache.set(map.id,product);
+    }catch{hold('shopify_product_unavailable',line);}
    }
    const product=cache.get(map.id),marker=product?.metafield?.value;
-   if(product?.id!==map.id||(!map.legacyTitle||marker!=null)&&marker!==identity||
-      map.legacyTitle&&(product.handle!==map.handle||normalizedProductTitle(product.title)!==map.legacyTitle)||
-      product.variants?.pageInfo?.hasNextPage!==false||!sourceVariationId&&product.hasOnlyDefaultVariant!==true)throw review();
+   if(product?.id!==map.id)hold('shopify_product_unavailable',line);
+   if((!map.legacyTitle||marker!=null)&&marker!==identity||
+      map.legacyTitle&&(product.handle!==map.handle||normalizedProductTitle(product.title)!==map.legacyTitle))hold('shopify_product_provenance',line);
+   if(product.variants?.pageInfo?.hasNextPage!==false||!Array.isArray(product.variants.nodes)||!sourceVariationId&&product.hasOnlyDefaultVariant!==true)hold('shopify_variant_unverified',line);
    const matches=product.variants.nodes.filter(v=>(v.sku||'')===sku);
-   if(matches.length!==1||typeof matches[0].inventoryItem?.requiresShipping!=='boolean')throw review();
+   if(matches.length!==1)hold(matches.length?'shopify_variant_sku_conflict':'shopify_variant_missing',line);
+   if(typeof matches[0].inventoryItem?.requiresShipping!=='boolean')hold('shopify_variant_unverified',line);
    const options=list(matches[0].selectedOptions);
    if(sourceVariationId&&(options.length!==source.options.length||
-      !source.options.every(([name,value])=>options.some(o=>o.name===name&&o.value===value))))throw review();
+      !source.options.every(([name,value])=>options.some(o=>o.name===name&&o.value===value))))hold('variant_options_conflict',line);
    input.requiresShipping=matches[0].inventoryItem.requiresShipping;
-   if(input.requiresShipping===source.virtual)throw review(translate('q21'));
+   if(input.requiresShipping===source.virtual)hold('shipping_requirement_conflict',line,translate('q21'));
    input.variantId=matches[0].id;
    if(!marker)unlinked.set(input.variantId,matches[0]);
   }
   input.properties=historicalLineProperties({sourceProductId,sourceVariationId,originalSubtotal});
   out.push(input);
  }
- if(unlinked.size)await verifyUniqueVariantSkus([...unlinked.values()],query).catch(()=>{throw review(translate('z62'))});
+ if(unlinked.size)await verifyUniqueVariantSkus([...unlinked.values()],query).catch(()=>hold('legacy_sku_unverified',null,translate('z62')));
  if(checks&&lines.some(line=>line.sourceProductId))checks.catalog_source_link_match=unlinked.size?'missing':'matched';
  return out;
 }

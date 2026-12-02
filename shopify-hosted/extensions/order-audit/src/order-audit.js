@@ -20,9 +20,16 @@ const FIELDS = [
   'shipping_address_match', 'buyer_email_match', 'buyer_phone_match', 'order_note_match',
   'source_attributes_match', 'shipment_tracking_match',
 ];
-const COLUMNS = ['source_order_id', 'source_order_hash', 'match', 'review_reason', ...FIELDS];
+const CATALOG_COLUMNS = ['catalog_mapping_issue', 'catalog_source_product_id', 'catalog_source_variation_id'];
+const CATALOG_ISSUES = new Set([
+  'source_product_unverified', 'source_variant_unverified', 'source_sku_conflict',
+  'product_mapping_unavailable', 'duplicate_product_marker', 'shopify_product_unavailable', 'shopify_product_provenance',
+  'shopify_variant_unverified', 'shopify_variant_missing', 'shopify_variant_sku_conflict', 'variant_options_conflict',
+  'shipping_requirement_conflict', 'legacy_sku_unverified',
+]);
+const COLUMNS = ['source_order_id', 'source_order_hash', 'match', 'review_reason', ...FIELDS, ...CATALOG_COLUMNS];
 const VERDICTS = new Set(['matched', 'review', 'missing', 'ambiguous']);
-const REASONS = new Set(['invalid_source', 'destination_unavailable', 'unverified_reference', 'source_order_unavailable', 'destination_reference_mismatch', 'source_changed', 'source_unrechecked', 'unverifiable_revision']);
+const REASONS = new Set(['invalid_source', 'destination_unavailable', 'unverified_reference', 'source_order_unavailable', 'destination_reference_mismatch', 'source_changed', 'source_unrechecked', 'unverifiable_revision', 'source_dependency_changed', 'source_dependency_unverified']);
 const ORDER_STATUSES = new Set(['completed', 'processing', 'on-hold', 'pending', 'cancelled', 'failed', 'refunded']);
 const sourceChanged = () => Object.assign(Error(translate('z4k')), {code:'SOURCE_CHANGED'});
 const AUDIT_TAG = /^scwoo-[a-f0-9]{48}$/;
@@ -80,6 +87,17 @@ async function census(read, progress) {
   return rows;
 }
 
+function dependencyOrders(rows, [path, params]) {
+  const refund = /^orders\/([1-9]\d*)\/refunds$/.exec(path);
+  if (refund) return [Number(refund[1])];
+  const variation = /^products\/([1-9]\d*)\/variations$/.exec(path);
+  const products = variation ? [Number(variation[1])] :
+    path === 'products' && /^[1-9]\d*(?:,[1-9]\d*)*$/.test(params?.include) ? params.include.split(',').map(Number) : null;
+  if (!products) return rows.map(row => row.id);
+  const ids = new Set(products);
+  return rows.filter(row => Array.isArray(row.line_items) && row.line_items.some(line => ids.has(line?.product_id))).map(row => row.id);
+}
+
 async function auditContext(conn, {query, fetcher, reviewPage, expectedDomain, stop}) {
   const checkStop = () => {if (stop()) throw Error(translate('y1t'));};
   const nativeRead = wooRead(conn, fetcher);
@@ -101,7 +119,31 @@ async function auditContext(conn, {query, fetcher, reviewPage, expectedDomain, s
   };
   const shop = await verifyAccess(readOnlyQuery, 'orders_audit');
   if (!shop.myshopifyDomain || !shop.currencyCode || expectedDomain && expectedDomain !== shop.myshopifyDomain) throw Error(translate('z6h'));
-  const reviewer = reviewPage ?? createHistoricalOrderReviewer(readOnlyQuery);
+  const compare = reviewPage ?? createHistoricalOrderReviewer(readOnlyQuery);
+  const reviewer = async ({read, ...options}) => {
+    const dependencies = [];
+    const records = await compare({...options, read: async (...args) => {
+      const result = await read(...args);
+      dependencies.push([args, await fingerprint(result)]);
+      return result;
+    }});
+    const unverified = new Map();
+    for (const [args, proof] of dependencies) {
+      let reason;
+      try {
+        if (await fingerprint(await read(...args)) !== proof) reason = 'source_dependency_changed';
+      } catch {
+        checkStop();
+        reason = 'source_dependency_unverified';
+      }
+      if (reason) for (const id of dependencyOrders(options.rows, args)) {
+        if (!unverified.has(id) || reason === 'source_dependency_changed') unverified.set(id, reason);
+      }
+    }
+    return records.map(record => unverified.has(record.id)
+      ? {id:record.id, destinationId:record.destinationId, match:'review', reason:unverified.get(record.id)}
+      : record);
+  };
   const verifyShop = async () => {
     const current = await verifyAccess(readOnlyQuery, 'orders_audit');
     if (current.myshopifyDomain !== shop.myshopifyDomain || current.currencyCode !== shop.currencyCode) throw Error(translate('z6h'));
@@ -136,7 +178,10 @@ function appendVerdict(output, counts, identity, record, modified) {
   const matchedFields = fields.every(value => !value || value === 'matched');
   const reason = modified === null ? 'unverifiable_revision' : REASONS.has(record.reason) ? record.reason : '';
   const match = reason || !VERDICTS.has(record.match) || record.match === 'matched' && !matchedFields ? 'review' : record.match;
-  output.append([...identity, match, reason, ...fields]);
+  const issue = !reason && record.catalog_mapping_match === 'review' && CATALOG_ISSUES.has(record.catalog_mapping_issue)
+    ? record.catalog_mapping_issue : '';
+  const sourceIds = CATALOG_COLUMNS.slice(1).map(key => issue && positiveId(record[key]) ? record[key] : '');
+  output.append([...identity, match, reason, ...fields, issue, ...sourceIds]);
   counts[match]++;
   counts.audited++;
 }

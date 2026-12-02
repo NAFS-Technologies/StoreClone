@@ -389,6 +389,7 @@ test('the order audit requires exact provenance, variant links and customer iden
   ['conflicting customer source',{},'review'],
   ['unproved variant',{},'review'],
   ['unproved variant and wrong tax',{},'review'],
+  ['first failing line',{},'review'],
   ['wrong variation from WooCommerce',{},'review'],
   ['duplicate source options',{},'review'],
   ['duplicate source options without SKU',{},'review'],
@@ -404,10 +405,16 @@ test('the order audit requires exact provenance, variant links and customer iden
   const legacy=mode.startsWith('legacy');
   const catalogVariant={id:variant,sku:'SAMPLE-SKU',selectedOptions:[{name:'Shade',value:mode==='wrong variant options'?'Peach':'Rose'},{name:'Finish',value:'Matte'}],inventoryItem:{requiresShipping:mode!=='wrong catalog shipping flag'}};
   const catalogProduct={id:product,handle:'sample',title:'Sample',metafield:legacy?null:{value:JSON.stringify([conn.url,'woo:5'])}};
+  const example=order.line_items[0];
+  const orderRow=mode==='first failing line'?{...order,line_items:[
+   {...example,total:'40.00',subtotal:'40.00',total_tax:'2.00'},
+   {...example,variation_id:9,total:'30.00',subtotal:'30.00',total_tax:'1.50'},
+   {...example,variation_id:10,total:'30.00',subtotal:'30.00',total_tax:'1.50'},
+  ]}:order;
   let variationReads=0,skuReads=0;
   const fetcher=async url=>{
    const path=new URL(url);
-   let rows=[order];
+   let rows=[orderRow];
    if(path.pathname.endsWith('/products/5/variations')){
     assert.equal(path.searchParams.get('include'),null);
     assert.equal(path.searchParams.get('_fields'),'id,sku,attributes,virtual');
@@ -461,9 +468,9 @@ test('the order audit requires exact provenance, variant links and customer iden
   assert.equal(record.payload.destination_order_id,actual.id);
   assert.equal(record.payload.destination_order_closed,true);
   assert.equal(record.payload.destination_merchant_editable,false);
-  const unmapped=['unproved variant','unproved variant and wrong tax','wrong variation from WooCommerce','duplicate source options','duplicate source options without SKU','wildcard source options','inconsistent source options','wrong variant options','wrong catalog shipping flag','legacy duplicate SKU'].includes(mode);
-  const amountDifference=['wrong quantity','wrong allocation','wrong shipping','wrong tax','unproved variant and wrong tax','removed destination line','multiple issues'].includes(mode);
-  const sourceLineDifference=['wrong stored WooCommerce variation','duplicate stored WooCommerce variation','wrong quantity'].includes(mode);
+  const unmapped=['unproved variant','unproved variant and wrong tax','first failing line','wrong variation from WooCommerce','duplicate source options','duplicate source options without SKU','wildcard source options','inconsistent source options','wrong variant options','wrong catalog shipping flag','legacy duplicate SKU'].includes(mode);
+  const amountDifference=['wrong quantity','wrong allocation','wrong shipping','wrong tax','unproved variant and wrong tax','first failing line','removed destination line','multiple issues'].includes(mode);
+  const sourceLineDifference=['wrong stored WooCommerce variation','duplicate stored WooCommerce variation','wrong quantity','first failing line'].includes(mode);
   const lineDifference=amountDifference||sourceLineDifference||['wrong variant','missing native variant','wrong discount code','stale details'].includes(mode);
   const staleIdentity=mode==='changed provenance';
   const customerMismatch=['wrong customer','conflicting customer source','unproved customer','multiple issues'].includes(mode);
@@ -475,6 +482,23 @@ test('the order audit requires exact provenance, variant links and customer iden
   assert.equal(record.payload.closed_at_match,staleIdentity?'':mode==='multiple issues'?'review':'matched',mode);
   assert.equal(record.payload.catalog_mapping_match,staleIdentity?'':unmapped?'review':'matched',mode);
   assert.equal(record.payload.catalog_source_link_match,staleIdentity||unmapped?'':legacy?'missing':'matched',mode);
+  const diagnostic={
+   'unproved variant':'shopify_variant_missing',
+   'unproved variant and wrong tax':'shopify_variant_missing',
+   'first failing line':'source_variant_unverified',
+   'wrong variation from WooCommerce':'source_variant_unverified',
+   'duplicate source options':'source_variant_unverified',
+   'duplicate source options without SKU':'source_variant_unverified',
+   'wildcard source options':'source_variant_unverified',
+   'inconsistent source options':'source_variant_unverified',
+   'wrong variant options':'variant_options_conflict',
+   'wrong catalog shipping flag':'shipping_requirement_conflict',
+   'legacy duplicate SKU':'legacy_sku_unverified',
+  }[mode];
+  const lineDiagnostic=diagnostic&&diagnostic!=='legacy_sku_unverified';
+  assert.equal(record.payload.catalog_mapping_issue||'',diagnostic||'',mode);
+  assert.equal(record.payload.catalog_source_product_id||'',lineDiagnostic?5:'',mode);
+  assert.equal(record.payload.catalog_source_variation_id||'',lineDiagnostic?(mode==='first failing line'?9:6):'',mode);
   assert.equal(record.payload.line_items_match,staleIdentity||unmapped?'':lineDifference?'review':'matched',mode);
   const detailsUnavailable=staleIdentity||mode==='stale details';
   assert.equal(record.payload.line_amounts_match,detailsUnavailable?'':amountDifference?'review':'matched',mode);

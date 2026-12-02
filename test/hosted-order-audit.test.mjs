@@ -110,6 +110,23 @@ test('read-only order audit pins every source ID, exports fixed verdicts, and ex
   assert.deepEqual(progress.at(-1), {phase:'verify',done:101,total:101});
 });
 
+test('catalog diagnostics export only allowed codes and positive Woo IDs', async () => {
+  const reviewPage = ({rows}) => rows.map(({id,billing}) => ({id,match:'review',
+    catalog_mapping_match:'review',
+    catalog_mapping_issue:id===8?billing.email:'source_variant_unverified',
+    catalog_source_product_id:id===4?58:'=2+2',
+    catalog_source_variation_id:id===4?59:-1,
+  }));
+  const result=await prepareOrderAuditCsv(conn,{
+    loadIdentity:null,fetcher:source([order(4),order(8),order(12)]).fetcher,query:native().query,reviewPage,
+  });
+  const keys=['catalog_mapping_issue','catalog_source_product_id','catalog_source_variation_id'];
+  assert.deepEqual(readCsv(result.files).map(row=>keys.map(key=>row[key])),[
+    ['source_variant_unverified','58','59'],['','',''],['source_variant_unverified','',''],
+  ]);
+  assert.doesNotMatch(result.files.map(file=>file.csv).join(''),/buyer@example\.com|=2\+2/);
+});
+
 test('the indexed audit bounds Woo paging and fetches only exact candidates and inconclusive rows', async () => {
   const orders = Array.from({length:601},(_,i)=>order((i+1)*2));
   orders[2].status = 'custom-status';
@@ -325,7 +342,8 @@ test('the hosted reviewer exports missing billing and variant checks without wri
     ...order(id),
     billing:{...order(id).billing,first_name:'Private Buyer',city:'Dhaka',country:'BD'},
     date_created_gmt:'2020-01-01T01:00:00',currency:'BDT',status:id===16?'unsupported':'pending',
-    total:'5.00',total_tax:'0.00',discount_total:'0.00',shipping_total:'0.00',line_items:[line],
+    total:'5.00',total_tax:'0.00',discount_total:'0.00',shipping_total:'0.00',
+    line_items:[id===8?{...line,product_id:0,variation_id:0}:line],
   }));
   const tag = 'scwoo-' + (await fingerprint([conn.url,'orders',4])).slice(0,48);
   const input = normalizeOrder(rows[0],tag,'BDT').input;
@@ -347,9 +365,15 @@ test('the hosted reviewer exports missing billing and variant checks without wri
     }]),
   };
   const orderSource = source(rows);
-  const fetcher = (url, options) => new URL(url).pathname.endsWith('/products/58/variations')
-    ? new Response(JSON.stringify([{id:59,sku:line.sku,virtual:false,attributes:[{name:'Shade',option:'Rose'}]}]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}})
-    : orderSource.fetcher(url,options);
+  let variationReads=0, dependency='', catalogAvailable=true;
+  const fetcher = (url, options) => {
+    if(!new URL(url).pathname.endsWith('/products/58/variations'))return orderSource.fetcher(url,options);
+    assert.equal(options.method,'GET');
+    const reread=++variationReads>1;
+    if(reread&&dependency==='unverified')throw Error('Private buyer road could not be verified.');
+    const value=reread&&dependency==='changed'?'Other shade':'Rose';
+    return new Response(JSON.stringify([{id:59,sku:line.sku,virtual:false,attributes:[{name:'Shade',option:value}]}]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+  };
   let productReads = 0, destination = actual;
   const query = (document, variables) => {
     assert.match(document, /^query /);
@@ -361,9 +385,9 @@ test('the hosted reviewer exports missing billing and variant checks without wri
       case 'ImportedOrderMoney':
         assert.match(document,/processedAt currencyCode presentmentCurrencyCode/);
         return {order:destination};
-      case 'HistoryVariants': return {product:{id:productId,metafield:marker,variants:list([{
+      case 'HistoryVariants': return {product:{id:productId,metafield:marker,variants:list(catalogAvailable?[{
         id:variantId,sku:line.sku,selectedOptions:[{name:'Shade',value:'Rose'}],inventoryItem:{requiresShipping:true},
-      }])}};
+      }]:[])}};
       case 'OrderLineAudit': return {order:details};
       case 'HistoryCustomer': return {customers:list([])};
       default: assert.fail('Unexpected audit operation '+document);
@@ -422,6 +446,29 @@ test('the hosted reviewer exports missing billing and variant checks without wri
   const changedIdentity = await checkSummary({sourceIdentifier:null});
   for (const key of summaryKeys) assert.equal(changedIdentity[key],'',key);
 
+  catalogAvailable=false;
+  const blocked=await checkSummary({});
+  const diagnosticKeys=['catalog_mapping_issue','catalog_source_product_id','catalog_source_variation_id'];
+  assert.deepEqual(diagnosticKeys.map(key=>blocked[key]),['shopify_variant_missing','58','59']);
+  for (const mode of ['changed','unverified']){
+    variationReads=0;dependency=mode;
+    const options={loadIdentity:null,fetcher,query,expectedDomain:shop.myshopifyDomain};
+    const report=mode==='changed'
+      ?await prepareOrderAuditCsv(conn,options)
+      :await prepareImportedOrderAuditCsv(conn,{...options,loadReferences:async()=>({
+        references:[{shopifyId:id,tag,number:4,updatedAt}],count:1,verify:async()=>{},
+      })});
+    const [unverified,unaffected]=readCsv(report.files);
+    assert.ok(variationReads>1,'Woo dependencies must be independently rechecked');
+    assert.equal(unverified.match,'review');
+    assert.equal(unverified.review_reason,'source_dependency_'+mode);
+    assert.equal(unverified.source_order_id,'4');
+    if(mode==='unverified')assert.equal(unverified.destination_order_id,id);
+    else assert.deepEqual([unaffected.source_order_id,unaffected.match,unaffected.review_reason],['8','missing','']);
+    for (const key of [...summaryKeys,...diagnosticKeys,'billing_address_match','catalog_mapping_match'])assert.equal(unverified[key],'',key);
+    assert.doesNotMatch(report.files.map(file=>file.csv).join(''),/Private buyer road|buyer@example\.com/);
+  }
+  catalogAvailable=true;dependency='';
   rows[0].status='cancelled';
   const cancellation = await checkSummary({cancelledAt:'2020-02-02T03:04:05Z',displayFinancialStatus:'VOIDED'});
   assert.equal(cancellation.cancellation_match,'matched');
