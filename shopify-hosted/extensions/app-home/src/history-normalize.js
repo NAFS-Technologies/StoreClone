@@ -47,6 +47,27 @@ export function normalizeCustomer(c,tag){
   const addresses=[billing,shipping].filter(Boolean).filter((value,index,rows)=>rows.findIndex(row=>sameJson(row,value))===index);
   return {input:omitEmpty({email:mail,firstName:text(c.first_name),lastName:text(c.last_name),phone,tags:[tag,'storeclone-woocommerce']}),addresses,roles:[billing,shipping]};
 }
+export function unmappedCustomerAuditFields(source,{input,roles}){
+ const checks={};
+ if(text(source.email)&&!input.email)checks.email_match='review';
+ if(text(source.billing?.phone)&&!input.phone)checks.phone_match='review';
+ for(const [i,role] of ['billing','shipping'].entries()){
+  const raw=source[role],address=roles[i];
+  if(!raw)continue;
+  const incomplete=address?text(raw.phone)&&!address.phone:
+   ['address_1','address_2','city','state','postcode'].some(key=>text(raw[key]))||role==='shipping'&&text(raw.phone);
+  if(incomplete){
+   checks.addresses_match='review';
+   checks[`${role}_address_match`]='review';
+  }
+ }
+ return checks;
+}
+export function normalizeCustomerForImport(source,tag){
+ const payload=normalizeCustomer(source,tag);
+ if(Object.keys(unmappedCustomerAuditFields(source,payload)).length)throw Error(translate('z73'));
+ return payload;
+}
 export function shipmentHistory(o){
  const raw=rows(o.meta_data).find(m=>m.key==='_wc_shipment_tracking_items')?.value;
  return rows(raw).slice(0,20).map(x=>({provider:text(x?.custom_tracking_provider||x?.tracking_provider,60),number:text(x?.tracking_number,100),date:String(x?.date_shipped??'').slice(0,30)})).filter(x=>/^[\w -]{1,100}$/.test(x.number)&&/^[\p{L}\p{N} ._()-]{1,60}$/u.test(x.provider)&&(!x.date||/^\d{4}-\d\d-\d\d$|^\d{9,10}$/.test(x.date)));

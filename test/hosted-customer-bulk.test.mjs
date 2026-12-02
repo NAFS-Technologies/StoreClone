@@ -80,6 +80,27 @@ test('customer CSV rejects incomplete inventory and a repeated source ID',async(
   }}));
 });
 
+test('missing-customer CSV holds omitted contact data after checking all identities',async()=>{
+ const names={first_name:'Test',last_name:'Customer'};
+ const rows=[
+  customer(1,'existing@example.test','invalid phone'),
+  customer(2,'held-phone@example.test','invalid phone'),
+  {...customer(3,'held-address@example.test'),shipping:{address_1:'Street without a country'}},
+  customer(4,'conflict@example.test','invalid phone'),
+  customer(5,'conflict@example.test'),
+  customer(6,'ready@example.test','01733333333'),
+ ].map(row=>({...row,...names}));
+ const result=await prepareMissingCustomerCsv(conn,{
+  query:shopQuery([destination(1,'existing@example.test')]),fetcher:async url=>customerResponse(url,rows),
+ });
+ assert.deepEqual(result.counts,{source:6,destination:1,existing:1,conflicts:2,multipleAddresses:0,invalid:2,eligible:1});
+ assert.equal(result.eligibility.nativeEligible,1);
+ assert.equal(result.eligibility.normalizationHold,2);
+ assert.equal(result.files[0].rows,1);
+ assert.match(result.files[0].csv,/"ready@example.test","\+8801733333333"/);
+ assert.doesNotMatch(result.files[0].csv,/existing@|held-|conflict@|Street without a country/);
+});
+
 test('customer CSV refreshes the destination before exporting',async()=>{
   let query=shopQuery([]);
   const result=await prepareMissingCustomerCsv(conn,{

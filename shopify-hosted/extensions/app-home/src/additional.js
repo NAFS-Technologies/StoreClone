@@ -14,10 +14,10 @@ import {reviewExtras,orderArchive,cutoverWindow,categoryMenu,mediaInput} from '.
 import {originalImageMatches,readImageProof,unchangedImage} from './image-proof.js';
 import {readWooWindow,readWooWindowPage} from './woo-window.js';
 import {sourceConfiguration} from './configuration.js';
-import {previewMappedProduct,mappedProductAction,productLinkAction,productLinkError,previewCustomerMerge,customerMergeAction,customerProfileMatches,readCustomerProfile,customerFieldChecks,unmappedCustomerAuditFields,auditFieldsMatch,addressKey,normalizedProductTitle,verifyUniqueVariantSkus} from './mapped-updates.js';
+import {previewMappedProduct,mappedProductAction,productLinkAction,productLinkError,previewCustomerMerge,customerMergeAction,customerProfileMatches,readCustomerProfile,customerFieldChecks,auditFieldsMatch,addressKey,normalizedProductTitle,verifyUniqueVariantSkus} from './mapped-updates.js';
 import {adminQuery,readDestination,readOrderCatalog,readMappedCollectionMembers,collectionMembershipAction,checkMappingTargets} from './admin.js';
 import {descriptionHtml,normalizedCatalogTitle,publicHttps} from './catalog.js';
-import {normalizeCustomer,normalizeOrder,normalizeCoupon,normalizedPhone,cents,reviewExport,refundExport,exportCsv,customerSourceTags,orderAddressName,unsupportedCustomerAddress} from './history-normalize.js';
+import {normalizeCustomer,normalizeCustomerForImport,unmappedCustomerAuditFields,normalizeOrder,normalizeCoupon,normalizedPhone,cents,reviewExport,refundExport,exportCsv,customerSourceTags,orderAddressName,unsupportedCustomerAddress} from './history-normalize.js';
 import {customerDistrictProjection,districtInput,customerDistrictAudit,emptyDistrictChecks,reviewDistrictChecks} from './customer-districts.js';
 import {confirmRenamedProduct,findRenamedProduct} from './renamed-product-link.js';
 
@@ -260,7 +260,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
   const record={token,position:records.length+1,revision:await fingerprint([r.id,r.date_modified_gmt||'',r.date_created_gmt||'',r.modified_gmt||''])};
   try{
    if(entity==='customers'){
-    const customer=normalizeCustomer(r,tag);
+    const customer=normalizeCustomerForImport(r,tag);
     record.payload=options.preserveCustomerDistricts===true?await customerDistrictProjection(customer):customer;
    }
    else if(entity==='orders'){record.payload=await normalizeHistorical(r,tag,shop.currencyCode,read,options.terminalOrders===true);record.sourceId=r.id;}
@@ -282,7 +282,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
    }
    else if(entity==='refund_archive'){if(!list(r.refunds).length){record.skip=true}else record.payload=refundExport(r)}
    else if(entity==='customer_merge'){
-    const p=normalizeCustomer(r,await customerSourceTag(conn.url,r.id)),id=await exactCustomer(query,p.input.email,p.input.tags[0],p.input.phone);
+    const p=normalizeCustomerForImport(r,await customerSourceTag(conn.url,r.id)),id=await exactCustomer(query,p.input.email,p.input.tags[0],p.input.phone);
     if(!id)record.issue=translate('zp');
     else if(!p.input.email)record.issue=translate('zq');
     else record.payload=await previewCustomerMerge(p,id,query);

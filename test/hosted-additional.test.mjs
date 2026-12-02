@@ -264,6 +264,26 @@ test('customer preview holds phone matches even when WooCommerce has a different
  assert.equal(m.writes,0);
 });
 
+test('customer creation and merge hold source fields that Shopify cannot preserve',async()=>{
+ const rows=[
+  {...customer,billing:{...customer.billing,phone:'invalid phone'}},
+  {...customer,id:2,email:'invalid email',billing:{...customer.billing,phone:'01712345678'}},
+  {...customer,id:3,shipping:{address_1:'Street without a country'}},
+  {...customer,id:4,shipping:{...customer.billing,phone:'invalid shipping phone'}},
+ ];
+ const fetcher=source(rows),m=mock();
+ const query=(document,variables)=>{
+  assert.doesNotMatch(document,/^mutation|^query HistoryCustomer/);
+  return m.query(document,variables);
+ };
+ for(const entity of ['customers','customer_merge']){
+  const plan=await scanAdditional(conn,{entity,authorized:true,crossCheck:true},query,fetcher);
+  assert.ok(plan.records.every(row=>!row.payload&&row.issue==='Review customer field differences.'));
+  const outcomes=await executeAdditional(plan,{query,fetcher,sourceConnection:conn,confirmed:true});
+  assert.deepEqual(outcomes,rows.map((_,i)=>({position:i+1,status:'review',reason:'Review customer field differences.'})));
+ }
+});
+
 test('a Bangladesh district that Shopify drops holds customer creation and merge before any writes',async()=>{
  const m=mock(),id='gid://shopify/Customer/46';
  const fetcher=source([{...customer,billing:{...customer.billing,state:'BD-13'}}]);

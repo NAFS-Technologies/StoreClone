@@ -1,6 +1,6 @@
 import {adminQuery} from './admin.js';
 import {pageCheck,sourcePage,verifyAccess} from './additional.js';
-import {normalizeCustomer,normalizedPhone,customerSourceTags,unsupportedCustomerAddress} from './history-normalize.js';
+import {normalizeCustomerForImport,normalizedPhone,customerSourceTags,unsupportedCustomerAddress} from './history-normalize.js';
 import {customerSourceTag} from './run-ledger.js';
 import {translate} from './i18n.js';
 import {text,utf8} from './values.js';
@@ -115,7 +115,7 @@ export async function prepareMissingCustomerCsv(conn,{query=adminQuery,fetcher=f
       const ids=[...new Set([email,stableTag,emailKey(row.billing?.email),phoneKey(row.billing?.phone,row.billing?.country),phoneKey(row.shipping?.phone,row.shipping?.country)].filter(Boolean))];
       for(const id of ids)frequency.set(id,(frequency.get(id)||0)+1);
       let payload;
-      try{payload=normalizeCustomer(row,tag)}catch{/* Invalid contact or address data remains on hold. */}
+      try{payload=normalizeCustomerForImport(row,tag)}catch{/* Invalid contact or address data remains on hold. */}
       const multiple=(payload?.addresses.length||0)>1;
       const nativeHold=!payload?'normalizationHold':payload.addresses.some(unsupportedCustomerAddress)?'districtHold':null;
       const csv=!nativeHold&&!multiple&&customerCsvRow(payload.input,payload.addresses[0]);

@@ -1,10 +1,10 @@
 import {adminQuery} from '../../app-home/src/admin.js';
 import {customerAudit,pageCheck,sourcePage,verifyAccess} from '../../app-home/src/additional.js';
 import {checkStop,customerCohort,customerIndex,emailKey,IDENTITIES,incomplete,MAX_BYTES,phoneKey,tagKey} from '../../app-home/src/customer-bulk.js';
-import {customerSourceTags,normalizeCustomer} from '../../app-home/src/history-normalize.js';
+import {customerSourceTags,normalizeCustomer,unmappedCustomerAuditFields} from '../../app-home/src/history-normalize.js';
 import {addressKey,customerAddressIndex,customerDistrictAudit,emptyDistrictChecks,reviewDistrictChecks} from '../../app-home/src/customer-districts.js';
 import {translate} from '../../app-home/src/i18n.js';
-import {auditFieldsMatch,customerFieldChecks,unmappedCustomerAuditFields} from '../../app-home/src/mapped-updates.js';
+import {auditFieldsMatch,customerFieldChecks} from '../../app-home/src/mapped-updates.js';
 import {fingerprint,utf8} from '../../app-home/src/values.js';
 
 const AUDIT_IDENTITIES='query WooBulkCustomerIdentities($q:String){customers(first:250,sortKey:ID,query:$q){nodes{id updatedAt tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} defaultAddress{phone countryCodeV2}} pageInfo{hasNextPage}}}';

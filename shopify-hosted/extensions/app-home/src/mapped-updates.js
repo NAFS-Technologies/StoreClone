@@ -323,22 +323,6 @@ export function customerFieldChecks({input={},addresses=[]}={},c={},billing,ship
   billing_address_match:billing?addressStatus([billing]):'',shipping_address_match:shipping?addressStatus([shipping]):''
  };
 }
-export function unmappedCustomerAuditFields(source,{input,roles}){
- const checks={};
- if(text(source.email)&&!input.email)checks.email_match='review';
- if(text(source.billing?.phone)&&!input.phone)checks.phone_match='review';
- for(const [i,role] of ['billing','shipping'].entries()){
-  const raw=source[role],address=roles[i];
-  if(!raw)continue;
-  const incomplete=address?text(raw.phone)&&!address.phone:
-   ['address_1','address_2','city','state','postcode'].some(key=>text(raw[key]))||role==='shipping'&&text(raw.phone);
-  if(incomplete){
-   checks.addresses_match='review';
-   checks[`${role}_address_match`]='review';
-  }
- }
- return checks;
-}
 export const auditFieldsMatch=checks=>Object.values(checks).every(value=>!value||value==='matched');
 export async function customerProfileMatches(p,id,query,created=false){
  const c=await readCustomerProfile(id,query);
