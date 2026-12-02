@@ -45,12 +45,13 @@ test('WordPress drafts reuse proven Shopify Files images and hold changed depend
   const original='<p>Before '+src+'</p><p>After '+src+'</p>';
   const input='<p>Before <img src="'+cdn+'" alt="Lavishta &amp; texture"></p><p>After <img src="'+cdn+'" alt="Lavishta &amp; texture"></p>';
   const source={id:1,slug:'guide',title:{rendered:'Guide &amp; care'},status:'publish',content:{rendered:original}};
-  let file=ready,wpImage=asset,wpPage=source,native=null,lock=null,digest=0,writes=0,fileReads=0,sourceBytes='old';
+  let file=ready,wpImage=asset,wpPage=source,native=null,lock=null,digest=0,writes=0,fileReads=0,sourceBytes='old',originalBytes='old';
+  const fileLookups=[];
   const fetcher=async (url,options)=>{
     if(url===signedUrl || url===wpImage.source_url){
       assert.equal(options.credentials,'omit');
       assert.equal(options.redirect,'error');
-      return new Response(url===signedUrl?'old':sourceBytes);
+      return new Response(url===signedUrl?originalBytes:sourceBytes);
     }
     const path=new URL(url);
     const media=path.pathname.endsWith('/media');
@@ -61,8 +62,9 @@ test('WordPress drafts reuse proven Shopify Files images and hold changed depend
   const query=async(document,variables)=>{
     if(document.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:['read_files','write_content'].map(handle=>({handle}))}};
     if(document.startsWith('query WooMediaLookup')){
-      assert.equal(variables.q,'filename:"'+filename+'"');
-      return {files:connection(file?[file]:[])};
+      fileLookups.push(variables.q);
+      const name=file&&new URL(file.image.url).pathname.split('/').at(-1);
+      return {files:connection(variables.q==='filename:'+JSON.stringify(name)?[file]:[])};
     }
     if(document.startsWith('query WooReconcilePages'))return {pages:connection(native?[native]:[])};
     if(document.startsWith('query WooReconcileContent'))return {node:native};
@@ -143,6 +145,21 @@ test('WordPress drafts reuse proven Shopify Files images and hold changed depend
   const unresolved=(await scan()).records[0];
   assert.match(unresolved.issue,/2 unresolved inline media references/);
   assert.equal(unresolved.payload,undefined);
+  wpImage=asset;
+  wpPage={...source,id:2,slug:'legacy-guide'};
+  native=null;
+  const legacyUrl='https://cdn.shopify.com/s/files/1/001/files/photo.webp?v=10';
+  file={...ready,image:{url:legacyUrl}};
+  const start=fileLookups.length;
+  const legacy=await scan();
+  assert.deepEqual(fileLookups.slice(start),['filename:"'+filename+'"','filename:"photo.webp"']);
+  assert.equal(legacy.records[0].payload.input.body,input.replaceAll(cdn,legacyUrl));
+  sourceBytes=originalBytes='new';
+  assert.equal((await run(legacy))[0].status,'review');
+  assert.equal(writes,1);
+  sourceBytes=originalBytes='old';
+  assert.equal((await run(legacy))[0].status,'created');
+  assert.equal(writes,2);
 });
 
 test('WordPress page previews preserve native-compatible handles and hold storefront routes and aliases',async()=>{

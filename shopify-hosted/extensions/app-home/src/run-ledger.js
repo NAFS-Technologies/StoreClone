@@ -80,7 +80,9 @@ export async function previewFingerprint(p){
  // Earlier checkpoints may have accepted rows before the current field checks.
  const config=selected.includes('product_updates')?[p.config,'all-products']:p.config;
  const signature=[p.origin,p.target.domain,p.target.currency,p.sourceCurrency,config,p.counts.map(r=>r.windowFingerprint===undefined?[r.entity,r.total]:[r.entity,r.total,r.windowFingerprint]),catalog];
- if([...deltaEntities,'media','pages','posts'].some(k=>selected.includes(k)))signature.push(reconciliationVersion);
+ const content=['media','pages','posts'].some(k=>selected.includes(k));
+ if(content||deltaEntities.some(k=>selected.includes(k)))signature.push(reconciliationVersion);
+ if(content)signature.push('original-file-bytes');
  return fingerprint(signature);
 }
 export function compactReport(r){

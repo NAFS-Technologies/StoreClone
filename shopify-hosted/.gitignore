@@ -3,6 +3,7 @@ dist/
 /extensions/customer-audit/locales/en.default.json
 /extensions/customer-district-backfill/locales/en.default.json
 /extensions/targeted-product-links/locales/en.default.json
+/extensions/additional-data-action/locales/en.default.json
 /extensions/catalog-audit/locales/en.default.json
 /extensions/order-audit/locales/en.default.json
 /extensions/order-contact-recovery/locales/en.default.json

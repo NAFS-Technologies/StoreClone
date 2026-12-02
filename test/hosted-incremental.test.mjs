@@ -92,6 +92,10 @@ test('fingerprints pin the order window and reject older field-check checkpoints
    return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:{value:JSON.stringify(previous),compareDigest:'digest'}}};
   };
   await assert.rejects(openRunLedger(resume,next,report,{resume:true}),/resume with the same source/i);
+  if(['media','pages','posts'].includes(entity)){
+   previous.fingerprint=await fingerprint([origin,target.domain,target.currency,sourceCurrency,config,[[entity,row.total]],null,'4']);
+   await assert.rejects(openRunLedger(resume,next,report,{resume:true}),/resume with the same source/i);
+  }
  }
 });
 test('adjacent UTC order windows select an exact midnight update once',async()=>{

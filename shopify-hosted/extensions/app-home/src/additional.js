@@ -5,13 +5,13 @@ import {fingerprint,customerSourceTag,deltaEntities} from './run-ledger.js';
 import {developmentRepairs,lifecycleAction} from './order-lifecycle.js';
 import {orderSourceMatch,reconcileHistoricalOrder} from './order-reconcile.js';
 import {historicalLineProperties,orderAmountsMatch,orderMetadataChecks,orderMoneyMatches,orderRefundsMatch,orderTransactionsMatch} from './order-amounts.js';
-import {createReadyMedia,mediaFiles,readyMedia,stageVideo} from './media.js';
+import {createReadyMedia,imageFilename,mediaFiles,readyMedia,stageMedia,wordPressMediaFiles} from './media.js';
 import {contentFieldsMatch,contentMatch,readContentIndex,wordpressTitle} from './content-reconcile.js';
 import {couponAction} from './coupon-sync.js';
 import {reviewRevision} from './review-delta.js';
 import {wooRead,wooPages,wooProductKey} from './woo.js';
 import {reviewExtras,orderArchive,cutoverWindow,categoryMenu,mediaInput} from './fidelity.js';
-import {compareOriginalImage} from './image-proof.js';
+import {originalImageMatches,readImageProof,unchangedImage} from './image-proof.js';
 import {readWooWindow,readWooWindowPage} from './woo-window.js';
 import {sourceConfiguration} from './configuration.js';
 import {previewMappedProduct,mappedProductAction,productLinkAction,previewCustomerMerge,customerMergeAction,customerProfileMatches,readCustomerProfile,customerFieldChecks,auditFieldsMatch,addressKey,normalizedProductTitle,verifyUniqueVariantSkus} from './mapped-updates.js';
@@ -92,8 +92,7 @@ export function pageCheck(r,page,perPage=100){
 }
 const escapeAttribute=s=>s.replace(/&/g,'&amp;').replace(/"/g,'&quot;');
 const decodeAmp=s=>s.trim().replace(/&(?:amp|#0*38|#x0*26);/gi,'&');
-const imageFilename=url=>new URL(url).pathname.split('/').at(-1);
-const imageSnapshot=file=>[file.id,file.updatedAt,file.image?.url,file.fileStatus];
+const imageSnapshot=file=>[file.id,file.updatedAt,file.image?.url,file.fileStatus,file.alt];
 export async function previewContent(record,r,entity,blogId,conn,query,fetcher,read=readDependencies(conn,fetcher)){
  const origin=conn.url;
  if(r.status!=='publish'||r.content?.protected||! /^[a-z0-9][a-z0-9_-]{0,254}$/.test(r.slug||''))throw Error(translate('z9'));
@@ -141,22 +140,23 @@ export async function previewContent(record,r,entity,blogId,conn,query,fetcher,r
    pageCheck(source,1);
    const inputs=await Promise.all(source.body.filter(row=>ids.includes(row.id)&&row.media_type==='image').map(async row=>[row.id,await mediaInput(row,origin)]));
    if(inputs.length){
-    const native=await mediaFiles(query,inputs.map(([,input])=>input.filename));
-    for(const [id,input] of inputs){
-     const [file,...other]=native.filter(file=>(file.image?.url?imageFilename(file.image.url):file.filename)===input.filename);
-     if(!other.length&&readyMedia(file,input)&&file.updatedAt&&publicHttps(file.image.url).hostname==='cdn.shopify.com'&&
-       await compareOriginalImage(input.originalSource,file.imageOriginalSource,fetcher)==='matched')files.set(id,[input.originalSource,file]);
+    const native=await wordPressMediaFiles(query,inputs.map(([,input])=>input));
+    for(const [i,[id,input]] of inputs.entries()){
+     const {filename,nodes}=native[i],file=nodes[0];
+     if(nodes.length!==1||!readyMedia(file,input,filename)||!file.updatedAt||publicHttps(file.image.url).hostname!=='cdn.shopify.com')continue;
+     const hash=(await readImageProof(input.originalSource,fetcher))?.hash;
+     if(await originalImageMatches(hash,file.imageOriginalSource,fetcher))files.set(id,[...imageSnapshot(file),input.originalSource,hash]);
     }
    }
   }
   const resolved=images.map(({id,url,alt})=>{
-   const match=files.get(id),file=match?.[1];
-   if(match?.[0]!==url){unresolvedMedia++;return ''}
-   return '<img src="'+escapeAttribute(file.image.url)+'" alt="'+escapeAttribute(alt)+'">';
+   const match=files.get(id);
+   if(match?.[5]!==url){unresolvedMedia++;return ''}
+   return '<img src="'+escapeAttribute(match[2])+'" alt="'+escapeAttribute(alt)+'">';
   });
   const replace=html=>html.replace(/<img data-storeclone="(\d+)">/g,(_,index)=>resolved[index]);
   body=replace(body);summary=replace(summary);
-  inlineFiles=[...files.values()].map(([sourceUrl,file])=>[...imageSnapshot(file),sourceUrl]).sort();
+  inlineFiles=[...files.values()];
  }
  if(unresolvedMedia){record.issue=translate('z9')+' · '+unresolvedMedia+' unresolved inline media references';return;}
  if(!title||!body||body.length>500000)throw Error(translate('za'));
@@ -219,7 +219,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  if(params.modified_after&&!deltaEntities.includes(entity))throw Error(translate('zh'));
  // Keep dependency digests in the targeted preview, including variants and refunds.
  const orderRecords=entity==='orders'||entity==='orders_audit';
- const request=readDependencies(conn,fetcher),sourceChecks=crossCheck||orderRecords||['coupons','pages','posts'].includes(entity)||entity.startsWith('product_')?[]:undefined;
+ const request=readDependencies(conn,fetcher),sourceChecks=crossCheck||orderRecords||['coupons','pages','posts','media'].includes(entity)||entity.startsWith('product_')?[]:undefined;
  const read=sourceChecks?async(...args)=>{
   const response=await request(...args);
   sourceChecks.push([args,await fingerprint(response)]);
@@ -300,7 +300,15 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
     if(!renamed)record.label=r.name+' · '+record.payload.handle;
    }
    else if(entity==='orders_audit')record.payload=await archiveHistoricalOrderAudit(r,tag,shop,read,query,destinationPlan);
-   else if(entity==='media')record.payload=await mediaInput(r,conn.url,token);
+   else if(entity==='media'){
+    const input=await mediaInput(r,conn.url,token);
+    if(input.contentType==='IMAGE'){
+     const proof=await readImageProof(input.originalSource,fetcher);
+     if(!proof)throw Error(translate('z1b'));
+     input.mimeType=r.mime_type;input.imageHash=proof.hash;
+    }
+    record.payload=input;
+   }
    else if(entity==='pages'||entity==='posts')await previewContent(record,r,entity,blogId,conn,query,fetcher,read);
    else if(entity==='redirects'){
     const m=mappedProduct(mapping,conn.url,r.id);
@@ -313,7 +321,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
      const match=await contentMatch(contentIndex,record.payload.input,query,record.token);
      if(match==='review')throw Error(translate('z1i'));
      if(match==='existing')record.skip=true;
-    }else if(!await action(destinationPlan,record,query,fetcher))record.skip=true;
+    }else if(!await action(destinationPlan,record,query,fetcher,true))record.skip=true;
    }catch(e){record.issue=e.reviewReason||translate(matchIssue[entity]);}
   }
   records.push(record);
@@ -667,7 +675,7 @@ async function verifyMappingTargets(ids,scopeKeys,query){
  if(await checkMappingTargets(ids,query,(record,i)=>record?.metafield?.value!==scopeKeys[i]))throw review(translate('z4e'));
 }
 // Preview only current run's own still-draft products; never delete records.
-async function action(plan,row,query,fetcher){
+async function action(plan,row,query,fetcher,preview){
  const {entity}=plan,p=row.payload;
  if(productLinkOnly){
   if(entity!=='product_links')throw Error(translate('z2'));
@@ -688,14 +696,16 @@ async function action(plan,row,query,fetcher){
   return async()=>{const r=checked(await query('mutation WooCategoryMenuCreate($title:String!,$handle:String!,$items:[MenuItemCreateInput!]!){menuCreate(title:$title,handle:$handle,items:$items){menu{id handle} userErrors{field}}}',p),'menuCreate','menu');if(r.handle!==p.handle)throw Error(translate('z1a'));return r;};
  }
  if(entity==='media'){
-  const files=await mediaFiles(query,[p.filename]);
-  if(files.length===1){
-   if(readyMedia(files[0],p)&&(p.contentType==='VIDEO'||
-     await compareOriginalImage(p.originalSource,files[0].imageOriginalSource,fetcher)==='matched'))return null;
+  const [{filename,nodes}]=await wordPressMediaFiles(query,[p]);
+  if(nodes.length===1){
+   const [file]=nodes,original=file.imageOriginalSource;
+   if(readyMedia(file,p,filename)&&(p.contentType==='VIDEO'||(preview
+    ? await originalImageMatches(p.imageHash,original,fetcher)
+    : await unchangedImage(p.originalSource,p.imageHash,original,fetcher))))return null;
    throw review(translate('z1b'));
   }
-  if(files.length)throw Error(translate('z1c'));
-  return stagedUrl=>createReadyMedia(p,query,stagedUrl);
+  if(nodes.length)throw Error(translate('z1c'));
+  return stagedUrl=>createReadyMedia(p,query,stagedUrl,fetcher);
  }
  if(entity==='customers'){
   const districtReview=p.districts&&translate('bd2');
@@ -761,11 +771,10 @@ async function action(plan,row,query,fetcher){
  if(entity==='pages'||entity==='posts'){
   if(p.inlineFiles?.length){
    const files=await mediaFiles(query,p.inlineFiles.map(([, ,url])=>imageFilename(url)));
-   if(files.length!==p.inlineFiles.length)throw review(translate('z1b'));
    for(const proof of p.inlineFiles){
-    const file=files.find(file=>file.id===proof[0]);
-    if(!file||!sameJson(imageSnapshot(file),proof.slice(0,4))||
-      await compareOriginalImage(proof[4],file.imageOriginalSource,fetcher)!=='matched')throw review(translate('z1b'));
+    const nodes=files.get(imageFilename(proof[2]));
+    if(nodes?.length!==1||!sameJson(imageSnapshot(nodes[0]),proof.slice(0,5))||
+      !await unchangedImage(proof[5],proof[6],nodes[0].imageOriginalSource,fetcher))throw review(translate('z1b'));
    }
   }
   const post=entity==='posts',field=post?'article':'page',type=post?'Article':'Page';
@@ -869,9 +878,9 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
      if(recheck&&(row.skip||remembered&&plan.entity!=='collection_merge')&&write)throw review(translate(recheck));
      if(write){
       let stagedUrl;
-      if(!productLinkOnly&&plan.entity==='media'&&row.payload.contentType==='VIDEO'){
-       try{stagedUrl=await stageVideo(row.payload,query,fetcher)}
-       catch{throw review(translate('z1d'))}
+      if(!productLinkOnly&&plan.entity==='media'){
+       try{stagedUrl=await stageMedia(row.payload,query,fetcher)}
+       catch{throw review(translate(row.payload.contentType==='VIDEO'?'z1d':'z1b'))}
       }
       // Shopify limits order creation to five per minute on development and trial stores.
       if(paceOrders&&lock.orderAt){const wait=12500-Math.max(0,Date.now()-lock.orderAt);if(wait>0)await sleep(wait);}

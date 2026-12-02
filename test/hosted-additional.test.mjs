@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 import {scanAdditional,executeAdditional,executeAdditionalSeries,additionalCsv,clearHistoryLock,customerAudit} from '../shopify-hosted/extensions/app-home/src/additional.js';
 import {normalizeCustomer,normalizeOrder,reviewExport,refundExport,exportCsv} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
@@ -131,24 +132,30 @@ test('WordPress media import reuses only an exact ready image original',async()=
  const plan={entity:'media',shop,records:[{position:1,token:'a'.repeat(64),payload}]};
  const original='https://cdn.shopify.com/original/'+filename+'?signed=source';
  const image={id,fileStatus:'READY',image:{url:'https://cdn.shopify.com/files/'+filename},alt:payload.alt,imageOriginalSource:{url:original,fileSize:3}};
- let nodes=[{...image,fileStatus:'PROCESSING'}],uploads=0,reads=0,sourceBytes='old';
+ let nodes=[{...image,fileStatus:'PROCESSING'}],uploads=0,sourceBytes='old';
  const query=async(q,v)=>{
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'write_files'},{handle:'read_files'}]}};
-  if(q.startsWith('query WooMediaLookup')){assert.equal(v.q,'filename:"'+filename+'"');return {files:{nodes,pageInfo:{hasNextPage:false}}};}
-  if(q.startsWith('mutation StoreCloneSharedImage')){uploads++;assert.deepEqual(v.files,[payload]);return {fileCreate:{files:[{id,fileStatus:'UPLOADED'}],userErrors:[]}};}
-  if(q.startsWith('query StoreCloneSharedImageStatus')){reads++;assert.equal(v.id,id);nodes=[image];return {node:image};}
+  if(q.startsWith('query WooMediaLookup')){
+   assert.ok(['filename:"'+filename+'"','filename:"asset.png"'].includes(v.q));
+   return {files:{nodes,pageInfo:{hasNextPage:false}}};
+  }
+  if(q.startsWith('mutation StoreCloneSharedImage')||q.startsWith('mutation StoreCloneStageVideo')){uploads++;assert.fail('The plan lacks an approved source digest');}
   return m.query(q,v);
  };
  const run=()=>executeAdditional(plan,{query,confirmed:true,fetcher:async url=>new Response(url===original?'old':sourceBytes)});
  assert.equal((await run())[0].status,'review');assert.equal(uploads,0);
- nodes=[];assert.equal((await run())[0].status,'created');assert.equal(reads,1);
+ nodes=[];assert.equal((await run())[0].status,'review');
+ nodes=[image,{...image,id:'gid://shopify/MediaImage/2'}];assert.equal((await run())[0].status,'review');
+ nodes=[image];
+ assert.equal((await run())[0].status,'review');
+ payload.imageHash=createHash('sha256').update('old').digest('hex');
  assert.equal((await run())[0].status,'skipped');
  sourceBytes='new';assert.equal((await run())[0].status,'review');
  sourceBytes='old';
  nodes=[{...image,alt:'Changed'}];assert.equal((await run())[0].status,'review');
  nodes=[{...image,image:{url:'https://cdn.shopify.com/files/other.png'}}];assert.equal((await run())[0].status,'review');
  nodes=[];assert.equal((await run())[0].status,'review');
- assert.equal(uploads,1);assert.equal(m.stored.pending,null);
+ assert.equal(uploads,0);assert.equal(m.stored.pending,null);
 });
 test('WordPress videos preview without writes, stage once when confirmed and verify replay',async()=>{
  const m=mock(),id='gid://shopify/Video/1',mimeType='video/mp4',resourceUrl='https://storage.example.com/staged/clip.mp4';

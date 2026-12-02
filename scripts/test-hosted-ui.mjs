@@ -15,6 +15,8 @@ const catalogSource=readFileSync('shopify-hosted/extensions/catalog-audit/dist/c
 const catalogOperationNames=JSON.parse(readFileSync('shopify-hosted/extensions/catalog-audit/dist/catalog-audit.js.map','utf8')).x_storeclone_operations;
 const targetedLinkSource=readFileSync('shopify-hosted/extensions/targeted-product-links/dist/targeted-product-links.js');
 const targetedLinkOperationNames=JSON.parse(readFileSync('shopify-hosted/extensions/targeted-product-links/dist/targeted-product-links.js.map','utf8')).x_storeclone_operations;
+const additionalSource=readFileSync('shopify-hosted/extensions/additional-data-action/dist/additional-data-action.js');
+const additionalOperationNames=JSON.parse(readFileSync('shopify-hosted/extensions/additional-data-action/dist/additional-data-action.js.map','utf8')).x_storeclone_operations;
 const orderSource=readFileSync('shopify-hosted/extensions/order-audit/dist/order-audit.js');
 const orderOperationNames=JSON.parse(readFileSync('shopify-hosted/extensions/order-audit/dist/order-audit.js.map','utf8')).x_storeclone_operations;
 const recoverySource=readFileSync('shopify-hosted/extensions/order-contact-recovery/dist/order-contact-recovery.js');
@@ -34,7 +36,7 @@ const discountCases=[{id:301,code:'synthetic-exact-coupon',amount:'7.00'},{id:30
 const mediaFilename=(id,extension)=>'storeclone-'+createHash('sha256').update(JSON.stringify(['https://source.example.com','media',id])).digest('hex').slice(0,32)+'.'+extension;
 const inlineFilename=mediaFilename(21,'webp'),videoFilename=mediaFilename(22,'mp4');
 const bundles={'/bundle.js':source,'/customer-audit.js':customerSource,'/customer-district-backfill.js':districtSource,
- '/catalog-audit.js':catalogSource,'/targeted-product-links.js':targetedLinkSource,'/order-audit.js':orderSource,
+ '/catalog-audit.js':catalogSource,'/targeted-product-links.js':targetedLinkSource,'/additional-data-action.js':additionalSource,'/order-audit.js':orderSource,
  '/order-contact-recovery.js':recoverySource,'/discount-audit.js':discountSource};
 const server=createServer((req,res)=>{
  if(Object.hasOwn(bundles,req.url)){
@@ -52,7 +54,7 @@ try{
  browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})});
  const page=await browser.newPage();
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
- await page.addInitScript(({messages,auditTag,customerAuditTag,secondCustomerAuditTag,districtValue,discountCases,operationNames,customerOperationNames,districtOperationNames,catalogOperationNames,targetedLinkOperationNames,orderOperationNames,recoveryOperationNames,discountOperationNames,inlineFilename,videoFilename})=>{
+ await page.addInitScript(({messages,auditTag,customerAuditTag,secondCustomerAuditTag,districtValue,discountCases,operationNames,customerOperationNames,districtOperationNames,catalogOperationNames,targetedLinkOperationNames,additionalOperationNames,orderOperationNames,recoveryOperationNames,discountOperationNames,inlineFilename,videoFilename})=>{
    // This tests the compiled Preact flow with mocked Shopify host services, not
    // the visual appearance of the real extension-native Admin renderer.
    const writes=[];let saved=null,digest=null,rev=0,history=null,historyDigest=null,historyRev=0,fullRun=null,fullDigest=null,fullRev=0,customer=null;
@@ -60,6 +62,7 @@ try{
    const districtAction=location.pathname==='/customer-district-backfill';
    const catalogAction=location.pathname==='/catalog-audit';
    const targetedLinkAction=location.pathname==='/targeted-product-links';
+   const additionalAction=location.pathname==='/additional-data-action';
    const orderAction=location.pathname==='/order-audit';
    const recoveryAction=location.pathname==='/order-contact-recovery';
    const orderPage=orderAction||recoveryAction;
@@ -87,7 +90,7 @@ try{
    window.shopify={i18n:{translate(key){if(typeof messages[key]!=='string')throw Error('Missing translation: '+key);return messages[key]}},auth:{idToken:async()=>['header',btoa(JSON.stringify({sub:'fixture-shopify-staff'})),'signature'].join('.')},storage:{get:async k=>JSON.parse(localStorage.getItem(storagePrefix+k)),set:async(k,v)=>localStorage.setItem(storagePrefix+k,JSON.stringify(v)),delete:async k=>localStorage.removeItem(storagePrefix+k)},loading(){},toast:{show(){}},resourcePicker:async()=>undefined,close(){window.__closed=true}};
    window.shopify.extend=(target,init)=>{
      const requested=discountAction?'admin.discount-index.action.render':orderPage?'admin.order-index.action.render':
-      catalogAction||targetedLinkAction?'admin.product-index.action.render':customerAction||districtAction?'admin.customer-index.action.render':'admin.app.home.render';
+      catalogAction||targetedLinkAction||additionalAction?'admin.product-index.action.render':customerAction||districtAction?'admin.customer-index.action.render':'admin.app.home.render';
      if(target!==requested)throw Error('Unexpected Shopify extension target '+target);
      return init();
    };
@@ -165,7 +168,7 @@ try{
     combinesWith:{orderDiscounts:false,productDiscounts:false,shippingDiscounts:false},
     customerGets:{items:{__typename:'AllDiscountItems'},value:{__typename:'DiscountPercentage',percentage:0.07}}
    }}));
-   const isLinkFixture=()=>location.pathname==='/additional';
+   const isLinkFixture=()=>additionalAction;
    const isCollectionFixture=()=>isLinkFixture()&&sessionStorage.getItem('mock-collection-preview')==='yes';
    const isOrderAuditFixture=()=>orderPage||isLinkFixture()&&sessionStorage.getItem('mock-order-audit')==='yes';
    const customerAuditProfile={id:'gid://shopify/Customer/101',updatedAt:'2026-12-01T00:00:00Z',firstName:'Test',lastName:'Changed',tags:[customerAuditTag],defaultEmailAddress:{emailAddress:'fixture@example.com'},
@@ -211,7 +214,7 @@ try{
      if(url.startsWith('shopify:admin/')){
        const {query:document,variables}=JSON.parse(opts.body);let data;
        const name=(recoveryAction?recoveryOperationNames:discountAction?discountOperationNames:orderAction?orderOperationNames:catalogAction?catalogOperationNames:
-        targetedLinkAction?targetedLinkOperationNames:districtAction?districtOperationNames:customerAction?customerOperationNames:operationNames)[document];
+        targetedLinkAction?targetedLinkOperationNames:additionalAction?additionalOperationNames:districtAction?districtOperationNames:customerAction?customerOperationNames:operationNames)[document];
        const query=!name?document:document.startsWith('{')?'query '+name+document:
         document.replace(/^(query|mutation)(?: \w+)?/,'$1 '+name);
        if(nativeAudit&&(!/^\s*(?:query(?=[\s({])|\{)/.test(document)||/\b(?:mutation|subscription)\b/.test(document))){
@@ -608,9 +611,9 @@ try{
      if(url.startsWith('https://source.example.com/'))return new Response(JSON.stringify(new URL(url).pathname==='/collections.json'?{collections:[]}:{products}),{status:200,headers:{'Content-Type':'application/json'}});
      return original(input,opts);
    };
- },{messages:translations,auditTag,customerAuditTag,secondCustomerAuditTag,districtValue,discountCases,operationNames,customerOperationNames,districtOperationNames,catalogOperationNames,targetedLinkOperationNames,orderOperationNames,recoveryOperationNames,discountOperationNames,inlineFilename,videoFilename});
+ },{messages:translations,auditTag,customerAuditTag,secondCustomerAuditTag,districtValue,discountCases,operationNames,customerOperationNames,districtOperationNames,catalogOperationNames,targetedLinkOperationNames,additionalOperationNames,orderOperationNames,recoveryOperationNames,discountOperationNames,inlineFilename,videoFilename});
  await page.goto(base);
- const heading=async text=>page.waitForFunction(t=>document.querySelector('s-page')?.getAttribute('heading')===t,text,{timeout:15000});
+ const heading=async text=>page.waitForFunction(t=>document.querySelector('s-page,s-admin-action')?.getAttribute('heading')===t,text,{timeout:15000});
  const action=async text=>{const target=page.locator('s-page s-button,s-admin-action s-button').filter({hasText:text}).first();assert.equal(await target.evaluate(el=>el.disabled),false,text+' must be enabled');return target.evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})))};
  const field=async(label,value)=>page.locator('[label="'+label+'"]').first().evaluate((el,v)=>{if(typeof v==='boolean')el.checked=v;else el.value=v;el.dispatchEvent(new Event(typeof v==='boolean'||el.localName==='s-select'?'change':'input',{bubbles:true,composed:true}))},value);
  const link=async text=>page.locator('s-page s-link').filter({hasText:text}).first().evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})));
@@ -719,7 +722,9 @@ try{
  await confirmation.locator('s-button[slot="primary-action"]').click();await heading('Migration activity');
  await page.waitForFunction(()=>window.__saved?.active?.rows?.[0]?.state==='created');
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{customer:true},{collection:'sample-catalog-category'}]);
- await page.goto(base+'/additional');await heading('Additional WooCommerce data');
+ await page.goto(base+'/additional');
+ await page.locator('s-page s-link[href="shopify:admin/products"]',{hasText:'Open Products'}).waitFor({state:'attached'});
+ await page.goto(base+'/additional-data-action');await heading('Additional WooCommerce data');
  const linkProductsInAdmin=page.locator('s-link[href="shopify:admin/products"]',{hasText:'Open Products to link WooCommerce products'});
  await linkProductsInAdmin.waitFor({state:'attached'});
  await page.evaluate(()=>sessionStorage.setItem('mock-shipping-preview','yes'));
@@ -764,7 +769,7 @@ try{
  await action('Scan source page');
  await page.locator('s-checkbox[label*="Sample · 1 present · 1 to add · 0 unmapped"]').waitFor({state:'attached'});
  assert.equal(await page.evaluate(()=>window.__writes.length),0);
- const addButton=page.locator('s-page s-button').filter({hasText:'Add collection members'});
+ const addButton=page.locator('s-admin-action s-button').filter({hasText:'Add collection members'});
  assert.equal(await addButton.evaluate(el=>el.disabled),true);
  await field('I confirm this destination and selected records',true);
  await action('Add collection members');
@@ -798,7 +803,7 @@ try{
  await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
  await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
  await action('Continue to data selection');
- const customersLink=page.locator('s-page s-link[slot="secondary-actions"]').filter({hasText:'Open Customers for customer audits'});
+ const customersLink=page.locator('s-admin-action s-link').filter({hasText:'Open Customers for customer audits'});
  assert.equal(await customersLink.getAttribute('href'),'shopify:admin/customers');
  assert.equal(await page.locator('s-option[value="customers_audit"]').count(),0);
  assert.equal(await page.locator('s-checkbox[label="Keep Bangladesh district metadata"]').evaluate(el=>el.checked),false);
@@ -1289,7 +1294,7 @@ try{
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);
- await page.goto(base+'/additional');await heading('Additional WooCommerce data');
+ await page.goto(base+'/additional-data-action');await heading('Additional WooCommerce data');
  await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
  await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
  await action('Continue to data selection');

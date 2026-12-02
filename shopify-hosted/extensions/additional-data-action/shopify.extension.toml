@@ -1,0 +1,11 @@
+api_version = "2026-10"
+
+[[extensions]]
+name = "StoreClone Additional data"
+handle = "additional-data-action"
+uid = "5aa81b9e-6e8d-4713-9841-fc3841335d0b"
+type = "ui_extension"
+
+[[extensions.targeting]]
+module = "./src/AdditionalDataAction.jsx"
+target = "admin.product-index.action.render"

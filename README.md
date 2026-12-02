@@ -13,7 +13,7 @@ The app targets Shopify API **2026-10**. Automated checks and a successful build
 | Incremental migration | Reuse the last fully reconciled UTC change window for supported modules, scan new catalog/customer records, update selected mapped fields and reconcile orders. |
 | Full migration history | Download the latest detailed run and up to five prior non-PII summary reports. |
 | Final cutover | Guided non-demo run with explicit freeze/backup confirmation and required catalog/customer/order reconciliation modules. Does not publish the store or change DNS. |
-| Additional data | Reconcile or selectively process one source page, including mapped-product updates and customer detail merges. |
+| Additional data | Open the Products action to reconcile or selectively process one source page, including mapped-product updates and customer detail merges. |
 | Source catalogs | Find prior source summaries and make a fresh scan. |
 | Settings | Save defaults, verify historical-order access, review uncertain writes and archive eligible unchanged drafts from the latest catalog batch. |
 
@@ -75,6 +75,8 @@ Public Shopify storefront APIs cannot expose private data or exact inventory. On
 
 WordPress video imports require a direct MP4, MOV or WebM URL on the source origin that permits cross-origin reads and serves the correct content type and size. StoreClone checks the resulting Shopify video and its playable output before counting the file as created.
 
+WordPress image imports up to 20 MB pin the source bytes at preview. Confirmation stages those bytes and verifies Shopify's signed original before counting the file as created. StoreClone compares the expected filename first, then the original filename. A previously uploaded image can be reused when its metadata and original bytes match. This lookup leaves other filenames unexamined.
+
 New WordPress pages and articles keep a hashed source identity in Shopify. StoreClone looks for it across pages or blogs before comparing handles and titles. Source renames, blog moves, and conflicting identities go to review. Earlier imports without markers can still match on the original handle and content. A renamed record from an earlier import may require manual identity review.
 
 Before saving a WordPress page or article, StoreClone rereads the source content and the attachment metadata used in its preview. A change stops confirmation and requires a fresh preview. StoreClone verifies each reused inline image against Shopify's signed original at preview and confirmation. Images with different or unreadable originals go to review. Source image responses must allow credential-free reads from `https://extensions.shopifycdn.com`.
@@ -92,9 +94,9 @@ Shopify can change a customer's default address when an order is created with an
 
 ## Incremental migration
 
-For existing Shopify products that lack a StoreClone source ID, use **Products → More actions → StoreClone link products by Woo ID**. Preview exact IDs or a source page. StoreClone requires matching handles, titles, complete variant options and unique Shopify SKUs before recording the link. Use **Additional data → Update explicitly mapped products** for a separate preview of price, stock and other field changes.
+For existing Shopify products that lack a StoreClone source ID, use **Products → More actions → StoreClone link products by Woo ID**. Preview exact IDs or a source page. StoreClone requires matching titles, complete variant options and unique Shopify SKUs before recording the link. Open **Products → More actions → StoreClone Additional data** and choose **Update explicitly mapped products** for a separate preview of price, stock and other field changes.
 
-Use **Additional data → Add collection members** to preview one WooCommerce category in its mapped Shopify collection. Enter the category slug, such as `bronzer`. The preview shows existing matches, proposed additions, unmapped products and unmatched Shopify members. Link unresolved products first, then confirm the proposed additions.
+In **StoreClone Additional data**, choose **Add collection members** to preview one WooCommerce category in its mapped Shopify collection. Enter the category slug, such as `bronzer`. The preview shows existing matches, proposed additions, unmapped products and unmatched Shopify members. Link unresolved products first, then confirm the proposed additions.
 
 Collection additions and scoped WooCommerce coupons recheck the selected Shopify records' source links under the migration claim. Changed or missing links go to review. Coupon confirmation also rechecks the WooCommerce coupon page and its currency.
 
@@ -106,7 +108,7 @@ Catalog and customer modules scan the source. Reviews are explicit CSV exports w
 
 Review exports use Judge.me template columns and mark the reviews pending. Review identities and revisions stay in a separate non-PII manifest. Load manifests for successfully imported batches into StoreClone to skip unchanged reviews and flag edits for review. Manifests are kept in memory and must be loaded again when resuming. Judge.me CSV imports preserve the review date and cannot transfer a verified-buyer badge. Existing coupons are reconciled by source identity and exact code. The optional update path modifies inactive, unused, store-wide amounts and usage limits. Restricted, activated, renamed or unmapped discounts require review.
 
-Change windows include the UTC start and exclude the UTC end. Earlier order timestamps remain readable in reports. A fresh unwindowed reconciliation is required before they can seed a new window. Older paused runs containing orders, WordPress pages, posts or media also need a fresh preview after closing the checkpoint through StoreClone's recovery flow.
+Change windows include the UTC start and exclude the UTC end. Earlier order timestamps remain readable in reports. A fresh unwindowed reconciliation is required before they can seed a new window. Paused runs created before the current order or WordPress original-byte checks need a fresh preview after closing the checkpoint through StoreClone's recovery flow.
 
 ## Checkpoints and recovery
 

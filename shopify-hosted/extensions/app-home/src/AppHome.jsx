@@ -181,7 +181,10 @@ function StoreClone(){
   else if(route.page==='index')page=<Migrations {...context}/>;
   else if(route.page==='catalogs')page=<SourceCatalogs {...context}/>;
   else if(['full-migration','incremental','cutover','migration-history'].includes(route.page))page=<FullMigration key={route.page} incremental={['incremental','cutover'].includes(route.page)} cutover={route.page==='cutover'} historyOnly={route.page==='migration-history'} identity={identity} locations={locations} onSettled={refreshState} catalogPending={!!pending} disabled={!!stateError||!!busy} {...wooProps}/>;
-  else if(route.page==='additional')page=<FullMigration key="targeted" targeted identity={identity} locations={locations} disabled={!!pending||!!stateError||!!busy} {...wooProps}/>;
+  else if(route.page==='additional')page=<s-page heading={translate('q17')}><s-section>
+    <s-paragraph>Open StoreClone Additional data from the Products More actions menu to preview one source page.</s-paragraph>
+    <s-link href="shopify:admin/products">Open Products</s-link>
+  </s-section></s-page>;
   else if(route.page==='settings')page=<Settings identity={identity} prefs={prefs} save={savePrefs} {...safety} busy={busy} error={error}/>;
   else if(route.page==='new'||route.page==='options'&&(!source||platform==='woocommerce'&&!catalogConnection&&busy!=='scan')){
     const wooConnect=<WooConnect source={source} setSource={sourceChanged} resume={restoring} session={wooSession} setSession={setWooSession} onConnect={nextWooSource}/>;

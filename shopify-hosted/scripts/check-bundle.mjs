@@ -14,6 +14,7 @@ const extensions=[
  {handle:'customer-audit',title:'Customer audit action',entry:'CustomerAudit.jsx',target:'admin.customer-index.action.render',minimumKeys:0,auditOnly:true},
  {handle:'customer-district-backfill',title:'Customer district backfill action',entry:'CustomerDistrictBackfill.jsx',target:'admin.customer-index.action.render',minimumKeys:0,allowedMutations:['StoreCloneDistrictBackfill']},
  {handle:'targeted-product-links',title:'Targeted product links action',entry:'TargetedProductLinks.jsx',target:'admin.product-index.action.render',minimumKeys:0,allowedMutations:['StoreCloneLinkSource','WriteAppField']},
+ {handle:'additional-data-action',title:'Additional data action',entry:'AdditionalDataAction.jsx',target:'admin.product-index.action.render',minimumKeys:0},
  {handle:'catalog-audit',title:'Catalog audit action',entry:'CatalogAudit.jsx',target:'admin.product-index.action.render',minimumKeys:0,auditOnly:true},
  {handle:'order-audit',title:'Order audit action',entry:'OrderAudit.jsx',target:'admin.order-index.action.render',minimumKeys:0,auditOnly:true},
  {handle:'order-contact-recovery',title:'Order contact recovery action',entry:'OrderContactRecovery.jsx',target:'admin.order-index.action.render',minimumKeys:0,allowedMutations:['StoreCloneOrderContactRecovery','WriteAppField']},
@@ -128,7 +129,8 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
  const result=await build({
   stdin:{contents:'import init from "./'+entry+'";shopify.extend("'+target+'",(...args)=>init(...args));',resolveDir:fileURLToPath(sourceRoot),sourcefile:handle+'-entry.js'},
   define:{STORECLONE_PRODUCTION:'true',STORECLONE_AUDIT_ONLY:String(Boolean(auditOnly||allowedMutations)),
-   STORECLONE_TARGETED_PRODUCT_LINKS:String(handle==='targeted-product-links')},
+   STORECLONE_TARGETED_PRODUCT_LINKS:String(handle==='targeted-product-links'),
+   STORECLONE_SINGLE_PAGE:String(handle==='additional-data-action')},
   outfile,bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',jsxImportSource:'preact',target:'es2022',minify:true,metafile:true,sourcemap:'external',logLevel:'warning'
  });
  // Chain the source maps through both optimizer passes.
