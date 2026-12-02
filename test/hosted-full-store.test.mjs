@@ -128,12 +128,14 @@ test('full-store collection sync adds a later-linked member even when its produc
   assert.deepEqual(catalogWrites,[]);
   const linked=await run(linkedPreview);
   assert.equal(linked.state,'complete');
+  assert.equal(linked.modules[0].verified,1);
   assert.equal(linked.modules[0].auditMissing,0);
   assert.deepEqual(members,[existing.id,extra.id,later.id]);
   assert.deepEqual(catalogWrites,['MergeCollectionMembers']);
 
   const replay=await run(await preview());
   assert.equal(replay.state,'complete');
+  assert.equal(replay.modules[0].verified,1);
   assert.equal(replay.modules[0].auditMissing,0);
   assert.deepEqual(members,[existing.id,extra.id,later.id]);
   assert.deepEqual(catalogWrites,['MergeCollectionMembers']);

@@ -127,6 +127,8 @@ async function verifyCatalogMappings(plan,query,summary,progress,stop,mergeColle
  const products=summary.entity==='products';
  const rows=plan[summary.entity],mapping=products?dest.productMappings:dest.collectionMappings;
  const byHandle=new Map(plan.products.map(p=>[p.handle,dest.productMappings.get(sourceKey(plan.origin,p))?.id]));
+ // Count each catalog row once from the final readback, including previously verified writes.
+ summary.verified=0;
  summary.auditMissing=rows.length;
  for(const row of rows){
   if(stop())return false;
