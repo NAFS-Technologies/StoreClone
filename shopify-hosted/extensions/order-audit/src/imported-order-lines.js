@@ -85,6 +85,19 @@ function nativeMoney(bag,currency) {
 }
 const sum = (rows,key,currency) => rows.reduce((total,row)=>total+nativeMoney(row[key],currency),0);
 
+function lineMoneyEvidence(source, nativeSubtotal, nativeDiscount, currency) {
+  if (!/^[A-Z]{3}$/.test(currency) || nativeSubtotal===null ||
+      !Number.isSafeInteger(nativeDiscount) || nativeDiscount<0 || nativeDiscount>nativeSubtotal) return null;
+  const wooNet=source.subtotal-source.discount;
+  const representation=nativeSubtotal===source.subtotal && nativeDiscount===source.discount ? 'native_exact'
+    : source.discount>0 && nativeSubtotal===wooNet && nativeDiscount===0 ? 'net_price_flattened' : 'money_mismatch';
+  return {
+    currency, representation,
+    woo_original_subtotal:source.subtotal, woo_discount:source.discount, woo_net_total:wooNet,
+    shopify_original_subtotal:nativeSubtotal, shopify_discount_allocation:nativeDiscount, shopify_net_total:nativeSubtotal-nativeDiscount,
+  };
+}
+
 function sourceLines(order) {
   const ids = new Set();
   if (!Array.isArray(order.line_items) || order.line_items.length > MAX_LINES) throw Error();
@@ -202,13 +215,16 @@ export async function reviewImportedOrderLines({rows,references,origin,shop,read
       }
       const [source] = candidates;
       matched.add(source.id);
+      const subtotal=money(()=>nativeMoney(line.originalTotalSet,currency));
+      const discount=money(()=>sum(line.discountAllocations,'allocatedAmountSet',currency));
       lines.push({
         nativeId:line.id,sourceId:source.id,product:source.product,variation:source.variation,lineStatus:'matched',
         ...await variantEvidence(source,line,plan,lineEvidence.read),
         currentQuantity:refunded ? '' : amountVerdict(line.currentQuantity,native.cancelled?0:source.quantity),
-        subtotal:amountVerdict(money(()=>nativeMoney(line.originalTotalSet,currency)),source.subtotal),
-        discount:amountVerdict(money(()=>sum(line.discountAllocations,'allocatedAmountSet',currency)),source.discount),
+        subtotal:amountVerdict(subtotal,source.subtotal),
+        discount:amountVerdict(discount,source.discount),
         tax:amountVerdict(money(()=>sum(line.taxLines,'priceSet',currency)),source.tax),
+        moneyEvidence:lineMoneyEvidence(source,subtotal,discount,currency),
       });
     }
     for (const source of sources) if (!matched.has(source.id)) {

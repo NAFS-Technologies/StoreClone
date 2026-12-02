@@ -250,17 +250,17 @@ test('imported line audit matches exact provenance, preserves unmatched IDs and 
   const product='gid://shopify/Product/58', expected='gid://shopify/ProductVariant/59';
   const wrong='gid://shopify/ProductVariant/60', gid=id=>'gid://shopify/LineItem/'+id;
   const marker={value:JSON.stringify([conn.url,'woo:58'])};
-  const line=(id,subtotal)=>({id,name:'Private fixture',sku:'ROSE',product_id:58,variation_id:59,quantity:2,subtotal,total:subtotal,total_tax:'0.00'});
-  const sources=[line(1,'5.00'),line(2,'6.00'),line(3,'7.00'),line(4,'8.00'),line(5,'8.00'),line(6,'9.00')];
+  const line=(id,subtotal,total=subtotal)=>({id,name:'Private fixture',sku:'ROSE',product_id:58,variation_id:59,quantity:2,subtotal,total,total_tax:'0.00'});
+  const sources=[line(1,'5.00','4.00'),line(2,'6.00','5.00'),line(3,'7.00','6.00'),line(4,'8.00'),line(5,'8.00'),line(6,'9.00')];
   const money=amount=>({shopMoney:{amount,currencyCode:'BDT'}});
-  const nativeLine=(source,id,variant,amount=source.subtotal)=>({
+  const nativeLine=(source,id,variant,amount=source.subtotal,discounts=[])=>({
     id:gid(id),title:source.name,sku:source.sku,quantity:2,currentQuantity:2,requiresShipping:true,variant,
-    originalTotalSet:money(amount),discountAllocations:[],taxLines:[],
+    originalTotalSet:money(amount),discountAllocations:discounts.map(discount=>({allocatedAmountSet:money(discount)})),taxLines:[],
     customAttributes:historicalLineProperties({sourceProductId:58,sourceVariationId:59,originalSubtotal:source.subtotal})
       .map(({name:key,value})=>({key,value})),
   });
   const actual=[
-    nativeLine(sources[2],13,{id:expected}),nativeLine(sources[0],11,null),nativeLine(sources[4],15,null),
+    nativeLine(sources[2],13,{id:expected},'6.50',['0.50']),nativeLine(sources[0],11,null,'5.00',['0.25','0.75']),nativeLine(sources[4],15,null),
     nativeLine(sources[1],12,{id:wrong},'5.00'),nativeLine(sources[3],14,null),
   ];
   async function run(fault) {
@@ -283,7 +283,15 @@ test('imported line audit matches exact provenance, preserves unmatched IDs and 
           let lines=id===demo.shopifyId?[nativeLine(sources[0],19,null)]:
             after ? (fault==='pagination'?[actual[0],actual[4]]:actual.slice(3)) : actual.slice(0,3);
           const more=id===ref.shopifyId&&!after;
-          if (more && ++firstLineReads>1 && fault==='native') lines=[{...lines[0],variant:null},...lines.slice(1)];
+          if (more && ++firstLineReads>1) {
+            if (fault==='native') lines=[{...lines[0],variant:null},...lines.slice(1)];
+            if (fault==='native-money') lines=[{...lines[0],originalTotalSet:money('6.51')},...lines.slice(1)];
+          }
+          if (more && fault==='unsafe-money') lines=[
+            {...lines[0],originalTotalSet:{shopMoney:{amount:'6.50',currencyCode:'USD'}}},
+            {...lines[1],discountAllocations:[{allocatedAmountSet:money('5.01')}]},
+            ...lines.slice(2),
+          ];
           return {order:{id,updatedAt:selected.updatedAt,sourceIdentifier:selected.tag,tags:[],cancelledAt:null,
             lineItems:{nodes:lines,pageInfo:{hasNextPage:more,endCursor:more?'next':null}}}};
         }
@@ -306,18 +314,32 @@ test('imported line audit matches exact provenance, preserves unmatched IDs and 
   }
   const report=await run();
   assert.deepEqual(report.imported,{tagged:2,linked:1,unresolved:1});
-  assert.deepEqual(report.lineSummary,{nativeLines:6,sourceLines:6,matched:1,missing:1,conflict:1,unverified:6,not_applicable:0,fieldDiscrepancies:1,incompleteOrders:0});
+  assert.deepEqual(report.lineSummary,{nativeLines:6,sourceLines:6,matched:1,missing:1,conflict:1,unverified:6,not_applicable:0,fieldDiscrepancies:2,incompleteOrders:0});
   const rows=readCsv(report.files), byId=new Map(rows.map(row=>[row.destination_line_id,row]));
+  const lineMoney=row=>[row.line_currency,row.woo_original_subtotal,row.woo_discount,row.woo_net_total,
+    row.shopify_original_subtotal,row.shopify_discount_allocation,row.shopify_net_total,row.line_money_representation];
+  const unverifiedMoney=['','','','','','','','unverified'];
   assert.deepEqual([byId.get(gid(11)).source_line_id,byId.get(gid(11)).variant_link,byId.get(gid(11)).expected_variant_id],['1','missing',expected]);
   assert.deepEqual([byId.get(gid(12)).variant_link,byId.get(gid(12)).native_variant_id,byId.get(gid(12)).subtotal_match],['conflict',wrong,'review']);
   assert.deepEqual([byId.get(gid(13)).variant_link,byId.get(gid(13)).catalog_source_link,byId.get(gid(13)).tax_match],['matched','matched','matched']);
+  assert.deepEqual(lineMoney(byId.get(gid(11))),['BDT','5.00','1.00','4.00','5.00','1.00','4.00','native_exact']);
+  assert.deepEqual(lineMoney(byId.get(gid(12))),['BDT','6.00','1.00','5.00','5.00','0.00','5.00','net_price_flattened']);
+  assert.deepEqual(lineMoney(byId.get(gid(13))),['BDT','7.00','1.00','6.00','6.50','0.50','6.00','money_mismatch']);
   assert.equal(byId.get(gid(14)).line_identity,'ambiguous_line');
   assert.equal(byId.get(gid(14)).source_line_id,'');
   assert.ok(rows.some(row=>row.source_line_id==='6'&&row.line_identity==='destination_line_unverified'));
   assert.equal(byId.get(gid(19)).line_identity,'unverified_reference');
+  for (const id of [14,15,19]) assert.deepEqual(lineMoney(byId.get(gid(id))),unverifiedMoney);
   assert.doesNotMatch(report.files.map(file=>file.csv).join(''),/Private fixture|ROSE|buyer@example\.com|Private buyer road/);
   await assert.rejects(run('catalog'),/catalog changed/i);
   await assert.rejects(run('native'),/order lines changed/i);
+  await assert.rejects(run('native-money'),/order lines changed/i);
+  const invalid=readCsv((await run('unsafe-money')).files);
+  for (const id of [11,13]) {
+    const row=invalid.find(item=>item.destination_line_id===gid(id));
+    assert.equal(row.line_identity,'matched');
+    assert.deepEqual(lineMoney(row),unverifiedMoney);
+  }
   const provisional=readCsv((await run('legacy')).files).find(row=>row.destination_line_id===gid(11));
   assert.deepEqual([provisional.variant_link,provisional.expected_variant_id,provisional.provisional_variant_id,provisional.catalog_source_link],
     ['unverified','',expected,'missing']);

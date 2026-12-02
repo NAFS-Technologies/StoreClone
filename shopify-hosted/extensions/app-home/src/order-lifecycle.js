@@ -11,7 +11,7 @@ const itemKey=(product,variation,sku,quantity,price)=>JSON.stringify([String(pro
 // infer identity from an equal grand total or an editable order tag alone.
 export function linesMatch(p,items){
  try{
-  if(items.pageInfo.hasNextPage||items.nodes.length!==p.lineItems.length)return false;
+  if(p.lineNetTotals||items.pageInfo.hasNextPage||items.nodes.length!==p.lineItems.length)return false;
   const expected=p.lineItems.map(l=>itemKey(l.sourceProductId,l.sourceVariationId,l.sku,l.quantity,l.priceSet.shopMoney.amount)).sort();
   const actual=items.nodes.map(l=>{
    const a=new Map(l.customAttributes.map(v=>[v.key,v.value]));

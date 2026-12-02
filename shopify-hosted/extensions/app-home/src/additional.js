@@ -436,7 +436,7 @@ async function auditOrderDifference(plan,p,actual,tag,query,checks,details){
  if(checks?.catalog_source_link_match==='missing')difference||=ORDER_VARIANT_REVIEW;
  if(check('',auditFieldsMatch(details??orderDetailChecks(p.input,actual))))return difference;
  const comparable=mapped?lines:p.lineItems.map(line=>({...line,properties:historicalLineProperties(line)}));
- const amountsMatch=await orderAmountsMatch(actual,p.input,comparable,query,p.couponCodes,checks).catch(()=>false);
+ const amountsMatch=await orderAmountsMatch(actual,p.input,comparable,query,p.couponCodes,checks,p.lineNetTotals).catch(()=>false);
  if(mapped&&check('line_items_match',amountsMatch))return difference;
  const customer=await historicalCustomerMatch(p,plan.origin,query,actual.customer?.id).catch(()=>null);
  const linked=Object.hasOwn(actual,'customer')&&(actual.customer?.id??null)===customer?.id;
@@ -765,7 +765,7 @@ async function action(plan,row,query,fetcher,preview){
    // Shopify can generate a profile for a guest order's contact details.
    const expectedCustomer=!customer&&linked?(await historicalCustomerMatch(p,plan.origin,query,linked)).id:customer;
    if(linked!==expectedCustomer)throw Error(translate('z1g'));
-   if(!await orderAmountsMatch(actual,p.input,lines,query,p.couponCodes))throw Error(translate('z1g'));
+   if(!await orderAmountsMatch(actual,p.input,lines,query,p.couponCodes,undefined,p.lineNetTotals))throw Error(translate('z1g'));
    if(p.cancellation)await cancelImportedUnpaid(query,result.id);
    return result;
   };

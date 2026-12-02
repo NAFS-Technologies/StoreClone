@@ -30,11 +30,17 @@ const CATALOG_ISSUES = new Set([
   'shipping_requirement_conflict', 'legacy_sku_unverified',
 ]);
 const COLUMNS = ['source_order_id', 'source_order_hash', 'match', 'review_reason', ...FIELDS, ...CATALOG_COLUMNS];
+const LINE_AMOUNT_COLUMNS = [
+  'woo_original_subtotal','woo_discount','woo_net_total',
+  'shopify_original_subtotal','shopify_discount_allocation','shopify_net_total',
+];
 const LINE_COLUMNS = [
   'source_order_id','source_line_id','destination_line_id','source_product_id','source_variation_id',
   'expected_variant_id','provisional_variant_id','native_variant_id','line_identity','variant_link','catalog_source_link','catalog_mapping_issue',
   'current_quantity_match','subtotal_match','discount_match','tax_match','requires_shipping_match',
+  'line_currency',...LINE_AMOUNT_COLUMNS,'line_money_representation',
 ];
+const LINE_MONEY_REPRESENTATIONS = new Set(['native_exact','net_price_flattened','money_mismatch']);
 const VERDICTS = new Set(['matched', 'review', 'missing', 'ambiguous']);
 const CONTACT_VERDICTS = new Set(['matched','eligible','review','source_absent','tax_review','native_write_unavailable']);
 const CONTACT_REASONS = new Set(['customer_link_unverified','financial_state_unverified']);
@@ -464,16 +470,25 @@ export async function prepareImportedOrderAuditCsv(conn, {
 
 function appendOrderLine(output,summary,identity,line) {
   const numeric = value => positiveId(value) ? value : '';
+  const source = numeric(line.sourceId);
   const native = /^gid:\/\/shopify\/LineItem\/[1-9]\d*$/.test(line.nativeId ?? '') ? line.nativeId : '';
   const variant = value => /^gid:\/\/shopify\/ProductVariant\/[1-9]\d*$/.test(value ?? '') ? value : '';
   const status = VARIANT_STATUSES.has(line.variantStatus) ? line.variantStatus : 'unverified';
   const fields = [line.currentQuantity,line.subtotal,line.discount,line.tax,line.shipping].map(value=>VERDICTS.has(value)?value:'');
+  const evidence = line.lineStatus==='matched' && source && native ? line.moneyEvidence : null;
+  const amounts = LINE_AMOUNT_COLUMNS.map(column=>evidence?.[column]);
+  const verifiedMoney = evidence && typeof evidence.currency==='string' && /^[A-Z]{3}$/.test(evidence.currency) &&
+    LINE_MONEY_REPRESENTATIONS.has(evidence.representation) && amounts.every(value=>Number.isSafeInteger(value)&&value>=0);
+  const moneyFields = verifiedMoney ? [evidence.currency,...amounts.map(value=>{
+    const digits=String(value).padStart(3,'0');
+    return digits.slice(0,-2)+'.'+digits.slice(-2);
+  }),evidence.representation] : ['',...amounts.map(()=>''),'unverified'];
   output.append([
-    ...identity,numeric(line.sourceId),native,numeric(line.product),numeric(line.variation),
+    ...identity,source,native,numeric(line.product),numeric(line.variation),
     variant(line.expectedVariant),variant(line.candidateVariant),variant(line.actualVariant),
     LINE_STATUSES.has(line.lineStatus)?line.lineStatus:'source_line_unverified',status,
     VERDICTS.has(line.sourceLink)?line.sourceLink:'',CATALOG_ISSUES.has(line.issue)?line.issue:'',
-    ...fields,
+    ...fields,...moneyFields,
   ]);
   if (native) summary.nativeLines++;
   if (positiveId(line.sourceId)) summary.sourceLines++;

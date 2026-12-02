@@ -86,24 +86,26 @@ export function normalizeOrder(o,tag,currency,{terminal=false,refundDetails=[]}=
   const sourceTotal=cents(o.total),sourceTax=cents(o.total_tax),sourceDiscount=cents(o.discount_total),sourceShipping=cents(o.shipping_total);
   let lineTotal=0,shippingTotal=0,discountTotal=0,taxTotal=0;
   const tax=(value,net,title)=>{const n=cents(value);taxTotal+=n;if(!n)return [];if(!net)throw Error(translate('z5f'));return [{title,rate:(n/net).toFixed(8),priceSet:bag(n,currency)}]};
-  const lineItems=rows(o.line_items).map(l=>{
+  const sourceLines=rows(o.line_items).map(l=>{
     if(!integer(l.quantity)||!text(l.name))throw Error(translate('z5g'));
     const net=cents(l.total),subtotal=cents(l.subtotal);
-    if(subtotal<net||net%l.quantity!==0)throw Error(translate('z5h'));
+    if(subtotal<net)throw Error(translate('z5h'));
     discountTotal+=subtotal-net;lineTotal+=net;
     const taxLines=tax(l.total_tax,net,'WooCommerce item tax');
-    // Net prices preserve exact historical totals without reapplying live discounts.
-    return {title:text(l.name),sku:text(l.sku)||undefined,quantity:l.quantity,priceSet:bag(net/l.quantity,currency),taxable:taxLines.length>0,taxLines,sourceProductId:l.product_id,sourceVariationId:l.variation_id,originalSubtotal:amount(subtotal)};
+    return {title:text(l.name),sku:text(l.sku)||undefined,quantity:l.quantity,taxable:taxLines.length>0,taxLines,sourceProductId:l.product_id,sourceVariationId:l.variation_id,net,subtotal};
   });
-  if(!lineItems.length||lineItems.length>250)throw Error(translate('z5i'));
+  if(!sourceLines.length||sourceLines.length>250)throw Error(translate('z5i'));
   const shippingLines=rows(o.shipping_lines).map(l=>{const net=cents(l.total);shippingTotal+=net;return {title:text(l.method_title)||'Shipping',priceSet:bag(net,currency),taxLines:tax(l.total_tax,net,'WooCommerce shipping tax')}});
   if(shippingTotal!==sourceShipping||discountTotal!==sourceDiscount||taxTotal!==sourceTax||lineTotal+shippingTotal+taxTotal!==sourceTotal)throw Error(translate('z5j'));
   const coupons=rows(o.coupon_lines),couponCodes=coupons.map(c=>text(c.code)),gross=lineTotal+sourceDiscount;
   // A single fixed deduction has exact allocations only when each share is proportional to the gross line amount.
-  const nativeDiscount=sourceDiscount>0&&coupons.length===1&&/^[a-z0-9_-]{1,64}$/i.test(couponCodes[0])&&Number(coupons[0].discount)===sourceDiscount/100&&lineItems.every(line=>{
-   const subtotal=cents(line.originalSubtotal),net=cents(line.priceSet.shopMoney.amount)*line.quantity;
-   return subtotal%line.quantity===0&&BigInt(subtotal-net)*BigInt(gross)===BigInt(sourceDiscount)*BigInt(subtotal);
-  });
+  const nativeDiscount=sourceDiscount>0&&coupons.length===1&&/^[a-z0-9_-]{1,64}$/i.test(couponCodes[0])&&Number(coupons[0].discount)===sourceDiscount/100&&
+    sourceLines.every(({subtotal,net,quantity})=>subtotal%quantity===0&&BigInt(subtotal-net)*BigInt(gross)===BigInt(sourceDiscount)*BigInt(subtotal));
+  const needsExactNet=sourceLines.some(({net,quantity})=>net%quantity!==0);
+  if(needsExactNet&&!nativeDiscount)throw Error(translate('z5h'));
+  // Shopify can allocate a native discount across an exact gross unit price even when the net cannot be divided into cents per unit.
+  const lineItems=sourceLines.map(({net,subtotal,...line})=>({...line,
+    priceSet:bag((net%line.quantity===0?net:subtotal)/line.quantity,currency),originalSubtotal:amount(subtotal)}));
   const mail=email(o.billing?.email);
   const phone=normalizedPhone(o.billing?.phone,o.billing?.country);
   let financialStatus=paid?'PAID':'PENDING',refundTotal=0;
@@ -122,7 +124,7 @@ export function normalizeOrder(o,tag,currency,{terminal=false,refundDetails=[]}=
   const shipment=shipmentHistory(o);
   const input=omitEmpty({...(shipment.length?{metafields:[{namespace:'storeclone_history',key:'shipments',type:'json',value:JSON.stringify(shipment)}]}:{}),currency,presentmentCurrency:currency,processedAt,sourceIdentifier:tag,tags:[tag,'storeclone-woocommerce'],note:text(o.customer_note,5000)||undefined,email:mail||undefined,phone,billingAddress:orderAddress(o.billing),shippingAddress:orderAddress(o.shipping),financialStatus,fulfillmentStatus:o.status==='completed'?'FULFILLED':undefined,closedAt:o.status==='completed'?completedAt:undefined,taxesIncluded:false,customAttributes:attributes,shippingLines,transactions:paid&&sourceTotal>0?[{kind:'SALE',status:'SUCCESS',gateway:refundTotal?'Imported WooCommerce history':text(o.payment_method_title||o.payment_method)||'WooCommerce',processedAt:paidAt,amountSet:bag(sourceTotal,currency)},...refundTransactions]:undefined});
   if(nativeDiscount)input.discountCode={itemFixedDiscountCode:{code:couponCodes[0],amountSet:bag(sourceDiscount,currency)}};
-  return {input,lineItems,couponCodes,expectedDiscount:sourceDiscount,expectedTotal:sourceTotal,expectedTax:sourceTax,expectedReceived:paid?sourceTotal:0,financialStatus,expectedRefund:refundTotal,cancellation,sourceCustomerId:integer(o.customer_id)?o.customer_id:null,mail};
+  return {input,lineItems,...(needsExactNet?{lineNetTotals:sourceLines.map(line=>line.net)}:{}),couponCodes,expectedDiscount:sourceDiscount,expectedTotal:sourceTotal,expectedTax:sourceTax,expectedReceived:paid?sourceTotal:0,financialStatus,expectedRefund:refundTotal,cancellation,sourceCustomerId:integer(o.customer_id)?o.customer_id:null,mail};
 }
 export function normalizeCoupon(c,currency,sourceCurrency,mapping){
   const products=rows(c.product_ids),collections=rows(c.product_categories);

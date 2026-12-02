@@ -184,6 +184,27 @@ test('a single exactly proportional coupon uses native allocations and ambiguous
  }
 });
 
+test('a proportional coupon preserves exact line totals when the net cannot divide by quantity',async()=>{
+ const discounted={...sourceOrder,total:'29.00',total_tax:'0.00',discount_total:'1.00',coupon_lines:[{code:'OLD-1',discount:'1.00'}],line_items:[{...sourceOrder.line_items[0],quantity:3,subtotal:'30.00',total:'29.00',total_tax:'0.00'}]};
+ const p=normalizeOrder(discounted,orderTag,'BDT');
+ assert.deepEqual(p.input.discountCode,{itemFixedDiscountCode:{code:'OLD-1',amountSet:money('1.00')}});
+ assert.deepEqual(p.lineItems[0].priceSet,money('10.00'));
+ assert.deepEqual(p.lineNetTotals,[2900]);
+ assert.throws(()=>normalizeOrder({...discounted,coupon_lines:[]},orderTag,'BDT'),/represented exactly/);
+ const {originalSubtotal,sourceProductId,sourceVariationId,...line}=p.lineItems[0];
+ const expected={...line,properties:historicalLineProperties({originalSubtotal,sourceProductId,sourceVariationId})};
+ const order={id:'gid://shopify/Order/1',updatedAt:'2026-12-03T00:00:00Z'};
+ const audit=async discount=>orderAmountsMatch(order,p.input,[expected],async()=>({order:{
+  ...order,discountCodes:p.couponCodes,shippingLines:connectionPage([]),lineItems:connectionPage([{
+   title:expected.title,sku:expected.sku,quantity:3,currentQuantity:3,variant:null,
+   customAttributes:expected.properties.map(({name:key,value})=>({key,value})),
+   originalTotalSet:money('30.00'),discountAllocations:[{allocatedAmountSet:money(discount)}],taxLines:[],
+  }]),
+ }}),p.couponCodes,{},p.lineNetTotals);
+ assert.equal(await audit('1.00'),true);
+ assert.equal(await audit('0.99'),false);
+});
+
 test('new orders require a verified payment ledger before their checkpoint is released',async()=>{
  const broken=destination({exists:false,patch:{totalReceivedSet:money('0.00'),netPaymentSet:money('0.00')}});
  assert.equal((await executeAdditional(plan(),{confirmed:true,query:broken.query}))[0].status,'review');

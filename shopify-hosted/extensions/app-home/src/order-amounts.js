@@ -79,7 +79,8 @@ export function orderRefundsMatch(input,actual){
  }catch{return false}
 }
 
-export async function orderAmountsMatch(actual,input,lines,query,couponCodes=[],checks){
+export async function orderAmountsMatch(actual,input,lines,query,couponCodes=[],checks,lineNetTotals){
+ if(lineNetTotals&&(!Array.isArray(lineNetTotals)||lineNetTotals.length!==lines.length))return false;
  const amount=bag=>{
   if(bag?.shopMoney?.currencyCode!==input.currency)throw Error();
   return cents(bag.shopMoney.amount);
@@ -89,10 +90,12 @@ export async function orderAmountsMatch(actual,input,lines,query,couponCodes=[],
  const compareLine=(line,variant,source,amounts)=>({
   identity:identity(line,variant),key:lineKey(line),source,amounts
  });
- const expectedLines=lines.map(line=>{
+ const expectedLines=lines.map((line,index)=>{
   const subtotal=cents(line.properties.find(p=>p.name==='Original subtotal')?.value);
+  const net=lineNetTotals?lineNetTotals[index]:amount(line.priceSet)*line.quantity;
+  if(!Number.isSafeInteger(net)||net<0||net>subtotal)throw Error();
   return compareLine(line,line.variantId,sourceLine(line.properties,'name'),[
-   subtotal,subtotal-amount(line.priceSet)*line.quantity,sum(line.taxLines,'priceSet')
+   subtotal,subtotal-net,sum(line.taxLines,'priceSet')
   ]);
  });
  const expectedShipping=input.shippingLines.map(line=>[line.title,amount(line.priceSet),0,sum(line.taxLines,'priceSet')]);
