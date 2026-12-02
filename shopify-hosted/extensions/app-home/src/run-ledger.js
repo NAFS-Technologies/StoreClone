@@ -15,7 +15,7 @@ const safeId=v=>typeof v==='string'&&/^[a-f0-9-]{16,80}$/.test(v);
 const hash=v=>/^[a-f0-9]{64}$/.test(v||'');
 const clip=(v,n)=>String(v??'').slice(0,n);
 const n=v=>Number.isSafeInteger(v)&&v>=0?v:0;
-export const deltaEntities=['orders','orders_audit','product_updates'];
+export const deltaEntities=['orders','orders_audit'];
 const counters=['processed','created','skipped','review','exported','verified'];
 export const pageCounters=['processed','created','skipped','review','verified','exported','omittedExceptions'];
 const resumable=state=>['running','paused','interrupted'].includes(state);
@@ -29,17 +29,9 @@ export function selectedProductFields(config,fields){
  if(config.updateFields?.inventoryPolicy===true)updates.inventoryPolicy=true;
  return updates;
 }
-function productUpdateScope(config){
- if(!config)return null;
- const {requiresShipping,inventoryPolicy,...fields}=selectedProductFields(config,config.fields);
- const variantScope=inventoryPolicy?`${Number(!!requiresShipping)}1`:requiresShipping?'1':'';
- const scope=WOO_WINDOW_VERSION+':'+Object.values(fields).concat(config.addVariants===true,config.fillImages===true&&config.fields?.images!==false).map(Number).join('')+variantScope+':'+(config.stock||'');
- return productScopePattern.test(scope)?scope:null;
-}
-const markedAt=(marks,entity,productScope)=>{
+const markedAt=(marks,entity)=>{
  const mark=marks?.[entity];
- const scope=entity==='product_updates'?productScope:WOO_WINDOW_VERSION;
- return scope&&mark?.scope===scope?mark.at:null;
+ return mark?.scope===WOO_WINDOW_VERSION?mark.at:null;
 };
 const validTimestamp=value=>typeof value==='string'&&Number.isFinite(Date.parse(value));
 // Advance only completed, fully accounted-for modules. Interrupted, demo and
@@ -47,21 +39,17 @@ const validTimestamp=value=>typeof value==='string'&&Number.isFinite(Date.parse(
 export function advanceWatermarks(previous,report,window={},config){
  const marks={...previous};
  if(report.demo||!['complete','review'].includes(report.state))return marks;
- const scope=productUpdateScope(config);
  for(const m of report.modules){
   if(!deltaEntities.includes(m.entity)||m.state!=='complete'||m.review||m.auditMissing||m.processed!==m.total||m.entity==='orders_audit'&&m.verified!==m.total)continue;
-  const product=m.entity==='product_updates';
-  if(product&&!scope)continue;
   const bounds=fullOrderAudit(m.entity,config)?{}:window;
-  const end=bounds.modified_before||report.startedAt,old=markedAt(marks,m.entity,scope);
+  const end=bounds.modified_before||report.startedAt,old=markedAt(marks,m.entity);
   if(!validTimestamp(end)||bounds.modified_after&&(!old||Date.parse(bounds.modified_after)>Date.parse(old)))continue;
-  if(!old||Date.parse(end)>Date.parse(old))marks[m.entity]={at:end,scope:product?scope:WOO_WINDOW_VERSION};
+  if(!old||Date.parse(end)>Date.parse(old))marks[m.entity]={at:end,scope:WOO_WINDOW_VERSION};
  }
  return marks;
 }
 export function savedChangeWindow(ledger,origin,selected,now=Date.now(),config){
- const scope=productUpdateScope(config);
- const dates=deltaEntities.filter(k=>selected.includes(k)&&!fullOrderAudit(k,config)).map(k=>markedAt(ledger?.watermarks,k,scope));
+ const dates=deltaEntities.filter(k=>selected.includes(k)&&!fullOrderAudit(k,config)).map(k=>markedAt(ledger?.watermarks,k));
  if(ledger?.report.origin!==origin||!dates.length||dates.some(date=>!validTimestamp(date)))return null;
  const start=Math.min(...dates.map(date=>Date.parse(date)))-300000;
  return start<now?{modifiedAfter:new Date(start).toISOString(),modifiedBefore:new Date(now).toISOString()}:null;
@@ -86,7 +74,9 @@ async function catalogPageDigests(rows,includeFields){
 }
 export async function previewFingerprint(p){
  const catalog=p.catalog?[await catalogPageDigests(p.catalog.products,p.config.selected.includes('products')),await catalogPageDigests(p.catalog.collections,true)]:null;
- return fingerprint([p.origin,p.target.domain,p.target.currency,p.sourceCurrency,p.config,p.counts.map(r=>r.windowFingerprint===undefined?[r.entity,r.total]:[r.entity,r.total,r.windowFingerprint]),catalog]);
+ // An older product checkpoint may already have passed rows without variation checks.
+ const config=p.config.selected.includes('product_updates')?[p.config,'all-products']:p.config;
+ return fingerprint([p.origin,p.target.domain,p.target.currency,p.sourceCurrency,config,p.counts.map(r=>r.windowFingerprint===undefined?[r.entity,r.total]:[r.entity,r.total,r.windowFingerprint]),catalog]);
 }
 export function compactReport(r){
  const out={origin:r.origin,destination:r.destination,startedAt:r.startedAt,finishedAt:r.finishedAt,demo:r.demo===true,state:r.state,modules:r.modules.map(m=>{
@@ -104,7 +94,7 @@ export function compactReport(r){
 function validate(value){
  if(!value||value.version!==2||!safeId(value.id)||!hash(value.fingerprint)||!statuses.has(value.report?.state)||!Array.isArray(value.report.modules)||value.report.modules.length>20||value.report.modules.some(m=>!allowedEntities.has(m.entity)||!statuses.has(m.state)||!Array.isArray(m.exceptions)||m.exceptions.length>25)||value.lease!==null&&(!safeId(value.lease?.id)||!Number.isSafeInteger(value.lease?.updated)))throw Error(translate('z4t'));
  if(value.history&&(!Array.isArray(value.history)||value.history.length>5||value.history.some(r=>!statuses.has(r?.state)||!Array.isArray(r.modules)||r.modules.length>20||r.modules.some(m=>!allowedEntities.has(m.entity)||!statuses.has(m.state)))))throw Error(translate('z4u'));
- if(value.watermarks&&Object.entries(value.watermarks).some(([k,v])=>!deltaEntities.includes(k)||!validTimestamp(v)&&!(validTimestamp(v?.at)&&(k==='product_updates'?typeof v.scope==='string'&&productScopePattern.test(v.scope):v.scope==='2'||v.scope===WOO_WINDOW_VERSION))))throw Error(translate('z4r'));
+ if(value.watermarks&&Object.entries(value.watermarks).some(([k,v])=>!deltaEntities.includes(k)&&k!=='product_updates'||!validTimestamp(v)&&!(validTimestamp(v?.at)&&(k==='product_updates'?typeof v.scope==='string'&&productScopePattern.test(v.scope):v.scope==='2'||v.scope===WOO_WINDOW_VERSION))))throw Error(translate('z4r'));
  const raw=JSON.stringify(value);if(keyPattern.test(raw)||utf8(raw).byteLength>MAX_BYTES)throw Error(translate('z4w'));
  return value.settings?{...value,settings:resumeSettings(value.settings)}:value;
 }

@@ -209,10 +209,10 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  const shop=await verifyAccess(query,entity);
  const params=cutoverWindow(options.modifiedAfter,options.modifiedBefore);
  if(productLinkScope&&entity==='product_links'&&options.productIds)params.include=options.productIds.join(',');
- if(params.modified_after&&!['orders','orders_audit','product_updates'].includes(entity))throw Error(translate('zh'));
+ if(params.modified_after&&!['orders','orders_audit'].includes(entity))throw Error(translate('zh'));
  // Keep dependency digests in the targeted preview, including variants and refunds.
  const orderRecords=entity==='orders'||entity==='orders_audit';
- const request=wooRead(conn,fetcher),sourceChecks=crossCheck||orderRecords||entity==='product_links'?[]:undefined;
+ const request=wooRead(conn,fetcher),sourceChecks=crossCheck||orderRecords||entity==='product_updates'||entity==='product_links'?[]:undefined;
  const read=sourceChecks?async(...args)=>{
   const response=await request(...args);
   sourceChecks.push([args,await fingerprint(response)]);

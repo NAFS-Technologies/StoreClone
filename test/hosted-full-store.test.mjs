@@ -215,29 +215,29 @@ test('incremental preview checks the first full source page and rejects same-cou
  await assert.rejects(executeFullStore(clean,conn,{query,confirmed:true,fetcher:datedSource('orders',[first,windowItem(3),later])}),/changed|drift/i);
  assert.equal(m.writes,0);
 });
-test('Full Store rejects a changed second product-window page before any mutation',async()=>{
+test('Full Store rejects a changed second order-window page before any mutation',async()=>{
  const m=target(),rows=Array.from({length:102},(_,i)=>windowItem(i+1));
  let allowJournal=false;
  const query=(q,v)=>{
-  if(q.startsWith('mutation'))assert.ok(allowJournal&&q.startsWith('mutation WriteAppField'),'drift must stop before the run journal or catalog mutations');
-  if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'write_products'}]}};
+  if(q.startsWith('mutation'))assert.ok(allowJournal&&q.startsWith('mutation WriteAppField'),'drift must stop before the run journal or order mutations');
+  if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:['read_orders','read_all_orders'].map(handle=>({handle}))}};
   return m.query(q,v);
  };
- const config={selected:['product_updates'],modifiedAfter,modifiedBefore};
- const p=await previewFullStore(conn,config,{query,fetcher:datedSource('products',rows),authorized:true});
+ const config={selected:['orders_audit'],modifiedAfter,modifiedBefore};
+ const p=await previewFullStore(conn,config,{query,fetcher:datedSource('orders',rows),authorized:true});
  assert.equal(p.counts[0].total,102);
  assert.match(p.counts[0].windowFingerprint,/^[a-f0-9]{64}$/);
  for(const changed of [[...rows.slice(0,-1),windowItem(103)],rows.slice(0,-1)]){
-  await assert.rejects(executeFullStore(p,conn,{query,confirmed:true,fetcher:datedSource('products',changed)}),/changed|drift/i);
+  await assert.rejects(executeFullStore(p,conn,{query,confirmed:true,fetcher:datedSource('orders',changed)}),/changed|drift/i);
  }
  let pause=false;
  allowJournal=true;
- const paused=await executeFullStore(p,conn,{query,confirmed:true,fetcher:datedSource('products',rows),
+ const paused=await executeFullStore(p,conn,{query,confirmed:true,fetcher:datedSource('orders',rows),onExport:async()=>true,
   stop:()=>pause,checkpoint:r=>{if(r.modules[0].nextPage===2)pause=true}});
  assert.equal(paused.state,'paused');
  assert.equal(paused.modules[0].processed,100);
  allowJournal=false;
- const shifted=datedSource('products',[...rows.slice(0,-1),windowItem(103)]);
+ const shifted=datedSource('orders',[...rows.slice(0,-1),windowItem(103)]);
  const newer=await previewFullStore(conn,config,{query,fetcher:shifted,authorized:true});
  assert.equal(newer.counts[0].total,p.counts[0].total);
  assert.equal(newer.counts[0].firstSourceFingerprint,p.counts[0].firstSourceFingerprint);
@@ -245,61 +245,50 @@ test('Full Store rejects a changed second product-window page before any mutatio
  await assert.rejects(executeFullStore(newer,conn,{query,fetcher:shifted,confirmed:true,resume:true}),/checkpoint|resume|changed/i);
  assert.equal(m.writes,0);
 });
-test('Additional pins exact product IDs and dates on page two and before confirmation',async()=>{
+test('Additional pins exact order IDs and dates on page two and before confirmation',async()=>{
  const m=target(),rows=Array.from({length:102},(_,i)=>windowItem(i+1));
  const query=(q,v)=>{
-  assert.ok(!q.startsWith('mutation'),'source drift must stop before the run journal or catalog mutations');
-  if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'write_products'}]}};
+  assert.ok(!q.startsWith('mutation'),'source drift must stop before the run journal or order mutations');
+  if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:['write_customers','write_orders','read_all_orders'].map(handle=>({handle}))}};
   return m.query(q,v);
  };
  const requests=[];
- const options={entity:'product_updates',page:2,authorized:true,crossCheck:true,options:{modifiedAfter,modifiedBefore}};
- const preview=await scanAdditional(conn,options,query,datedSource('products',rows,requests));
+ const options={entity:'orders',page:2,authorized:true,crossCheck:true,options:{modifiedAfter,modifiedBefore}};
+ const preview=await scanAdditional(conn,options,query,datedSource('orders',rows,requests));
  assert.equal(preview.total,102);
  assert.equal(preview.records.length,2);
  assert.deepEqual(requests.at(-1),{page:1,per:2,fields:null,include:[101,102]});
  for(const drift of [[...rows.slice(0,-1),windowItem(102,'2026-09-28T01:00:01')],rows.slice(0,-1)]){
-  const fetcher=datedSource('products',rows,[],drift);
+  const fetcher=datedSource('orders',rows,[],drift);
   await assert.rejects(scanAdditional(conn,options,query,fetcher),/changed|drift/i);
   await assert.rejects(executeAdditional(preview,{query,confirmed:true,sourceConnection:conn,fetcher}),/changed|drift/i);
  }
  assert.equal(m.writes,0);
 });
-test('a new candidate after approved writes interrupts the final census and preserves the watermark',async()=>{
- const approved={...windowItem(1),type:'simple',name:'Approved title',sku:'SKU-1'};
+test('a new order candidate found by the final census preserves the prior watermark',async()=>{
  const priorWatermark='2026-09-28T00:30:00.000Z';
  for(const drift of [false,true]){
   const m=target();
-  let writes=0;
-  const product={id:'gid://shopify/Product/1',handle:'sample',title:'Before',updatedAt:modifiedAfter,
-   metafield:{value:JSON.stringify([conn.url,'woo:1'])},
-   variants:{nodes:[{id:'gid://shopify/ProductVariant/1',sku:'SKU-1'}],pageInfo:{hasNextPage:false}}};
+  let processed=false;
   const query=(q,v)=>{
-   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:[{handle:'write_products'}]}};
-   if(q.startsWith('query ProductHandles'))return {products:{nodes:[product],pageInfo:{hasNextPage:false}}};
-   if(q.startsWith('query CutoverProduct'))return {product};
-   if(q.startsWith('mutation CutoverScalars')){
-    assert.deepEqual(v.product,{id:product.id,title:approved.name});
-    product.title=v.product.title;writes++;
-    return {productUpdate:{product:{id:product.id},userErrors:[]}};
-   }
+   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:['read_orders','read_all_orders'].map(handle=>({handle}))}};
    return m.query(q,v);
   };
-  const fetcher=(url,options)=>datedSource('products',[approved,windowItem(2,drift&&writes?'2026-09-28T02:00:00':'2026-09-27T01:00:00')])(url,options);
-  const input={selected:['product_updates'],modifiedAfter,modifiedBefore,updateFields:{descriptionHtml:false,vendor:false,productType:false,seo:false,prices:false,cost:false}};
+  const fetcher=(url,options)=>datedSource('orders',[windowItem(1,drift&&processed?'2026-09-28T02:00:00':'2026-09-27T01:00:00')])(url,options);
+  const input={selected:['orders_audit'],modifiedAfter,modifiedBefore};
   const preview=await previewFullStore(conn,input,{query,fetcher,authorized:true});
-  assert.equal(preview.counts[0].total,1);
+  assert.equal(preview.counts[0].total,0);
   const prior={origin:conn.url,destination:shop.myshopifyDomain,startedAt:priorWatermark,demo:false,state:'complete',
-   modules:[{entity:'product_updates',total:1,processed:1,state:'complete'}]};
+   modules:[{entity:'orders_audit',total:0,processed:0,verified:0,state:'complete'}]};
   const ledger=await openRunLedger(query,{...preview,config:{...preview.config,window:{}}},prior);
   await ledger.checkpoint(prior,{finish:true});
-  assert.equal((await readRunLedger(query)).value.watermarks.product_updates.at,priorWatermark);
-  const result=await executeFullStore(preview,conn,{query,fetcher,confirmed:true});
+  assert.equal((await readRunLedger(query)).value.watermarks.orders_audit.at,priorWatermark);
+  const result=await executeFullStore(preview,conn,{query,fetcher,confirmed:true,checkpoint:r=>{if(r.modules[0].nextPage===2)processed=true}});
   const saved=(await readRunLedger(query)).value;
-  assert.equal(writes,1);
-  assert.equal(result.modules[0].created,1);
+  assert.equal(processed,true);
+  assert.equal(m.writes,0);
   assert.equal(result.state,drift?'interrupted':'complete');
-  assert.equal(saved.watermarks.product_updates.at,drift?priorWatermark:new Date(modifiedBefore).toISOString());
+  assert.equal(saved.watermarks.orders_audit.at,drift?priorWatermark:new Date(modifiedBefore).toISOString());
   assert.equal(saved.report.modules[0].previousPageFingerprint,preview.counts[0].firstSourceFingerprint);
   assert.equal(saved.fingerprint,await previewFingerprint(preview));
  }
