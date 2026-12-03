@@ -968,7 +968,11 @@ try{
  assert.match(bulkAuditCsv,/billing_district_address_match,shipping_district_address_match,district_metadata_backfill/);
  assert.match(bulkAuditCsv,/billing_default_address,billing_address_first_name_match/);
  assert.match(bulkAuditCsv,/shipping_default_address,shipping_address_first_name_match/);
- assert.match(bulkAuditCsv,/"matched","","eligible"\r\n$/);
+ const [bulkAuditRow]=await csvRows(bulkAuditDownload);
+ assert.equal(bulkAuditRow.billing_district_address_match,'matched');
+ assert.equal(bulkAuditRow.shipping_district_address_match,'');
+ assert.equal(bulkAuditRow.district_metadata_backfill,'eligible');
+ assert.equal(bulkAuditRow.billing_default_address,'review');
  assert.doesNotMatch(bulkAuditCsv,/fixture@example\.com|Changed|Customer\/101|District Fixture Road/);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await field('Audit scope','page');
