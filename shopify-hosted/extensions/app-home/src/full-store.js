@@ -7,7 +7,7 @@ import {auditProduct,auditCollection} from './catalog-audit.js';
 import {catalogFields} from './catalog.js';
 import {developmentRepairs} from './order-lifecycle.js';
 import {prepareWooImport,wooRead} from './woo.js';
-import {adminQuery,readDestination,readOrderCatalog,importCatalog,wooDuplicateMatch} from './admin.js';
+import {adminQuery,readDestination,readOrderCatalog,importCatalog,supportsBulkQueries,wooDuplicateMatch} from './admin.js';
 import {readState,beginSession,unfinished,releaseFullRunBatch} from './state.js';
 import {scanAdditional,executeAdditional,additionalCsv,exportOnly,modules,sourcePage,sourcePageFingerprint,sourceWindow,pageCheck,verifyAccess,verifyAdditionalSource,readHistoryLock,resolveBlog} from './additional.js';
 import {createShopifyOrderMarkerGuard} from './shopify-order-markers.js';
@@ -68,7 +68,7 @@ export async function previewFullStore(conn,input,{query=adminQuery,fetcher=fetc
  if(!authorized)throw Error(translate('zf'));
  const config=fullStoreConfig(input);
  const selected=new Set(config.selected),counts=[],warnings=[];
- const target=await readDestination(query,{inventory:!!config.stock,wooDuplicates:selected.has('products')||selected.has('collections'),bulk:config.bulk,bulkOptions:{fetcher,stop,progress:(kind,n)=>progress('Shopify bulk '+kind+': '+n),onFallback:kind=>progress('Bulk '+kind+translate('z40'))}});
+ const target=await readDestination(query,{inventory:!!config.stock,wooDuplicates:selected.has('products')||selected.has('collections'),bulk:config.bulk,bulkOptions:{stop,...(supportsBulkQueries?{fetcher,progress:(kind,n)=>progress('Shopify bulk '+kind+': '+n),onFallback:kind=>progress('Bulk '+kind+translate('z40'))}:{})}});
  if(config.stock&&!target.locations.some(l=>l.id===config.stock))throw Error(translate('z41'));
  const read=wooRead(conn,fetcher),sourceCurrency=(await read('settings/general/woocommerce_currency')).body.value;
  const readWindow=sourceWindows(conn,config,fetcher,stop);

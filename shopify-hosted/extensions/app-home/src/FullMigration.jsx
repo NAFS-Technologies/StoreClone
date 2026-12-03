@@ -2,7 +2,7 @@ import {translate} from './i18n.js';
 import {useContext,useEffect,useRef,useState} from 'preact/hooks';
 import {WooConnect} from './WooConnect.jsx';
 import {forgetWooBrowser} from './saved-woo.js';
-import {adminQuery} from './admin.js';
+import {adminQuery,supportsBulkQueries} from './admin.js';
 import {executeAdditional,scanAdditional,modules,readHistoryLock,clearHistoryLock,additionalCsv,exportOnly} from './additional.js';
 import {readRunLedger,closeRunLedger,reportRows,savedChangeWindow,cutoverReady} from './run-ledger.js';
 import {exportCsv} from './history-normalize.js';
@@ -163,7 +163,7 @@ export function FullMigration({identity,locations=[],disabled=false,targeted:tar
    onInput={e=>set('brandSlug',e.currentTarget.value)}/>:text('categorySlug',translate('z331'))}
   {nativeAction&&check('linkedCollectionMembers','Add only verified members')}
  </>:nativeAction&&exactMappedInput?null:<s-number-field label={translate('z2y')} value={form.page} min={1} max={10000} disabled={locked} onInput={e=>set('page',e.currentTarget.value)}/>}</>:<><s-checkbox label={translate('z2z')} checked={initialModules.every(k=>selected.has(k))} disabled={locked} onChange={e=>set('selected',e.currentTarget.checked?[...new Set([...form.selected,...initialModules])]:form.selected.filter(k=>!initialModules.includes(k)))}/>{Object.entries(groups).map(([heading,keys])=><s-stack key={heading} gap="small"><s-heading>{heading}</s-heading>{keys.map(k=><s-checkbox key={k} label={storeModules[k]} checked={selected.has(k)} disabled={locked} onChange={e=>toggle(k,e.currentTarget.checked)}/>)}</s-stack>)}</>)}
- {section(translate('z30'),<>{!targeted&&<><s-number-field label={translate('z31')} value={form.fx} min={0.000001} disabled={locked} onInput={e=>set('fx',e.currentTarget.value)}/>{Object.entries(fieldLabels).map(([k,label])=><s-checkbox key={k} label={label} checked={form.fields[k]} disabled={locked} onChange={e=>set('fields',{...form.fields,[k]:e.currentTarget.checked})}/>)}{check('bulk',translate('z32'))}{selected.has('collections')&&check("mergeCollections",translate('z33'))}</>}
+ {section(translate('z30'),<>{!targeted&&<><s-number-field label={translate('z31')} value={form.fx} min={0.000001} disabled={locked} onInput={e=>set('fx',e.currentTarget.value)}/>{Object.entries(fieldLabels).map(([k,label])=><s-checkbox key={k} label={label} checked={form.fields[k]} disabled={locked} onChange={e=>set('fields',{...form.fields,[k]:e.currentTarget.checked})}/>)}{supportsBulkQueries&&check('bulk',translate('z32'))}{selected.has('collections')&&check("mergeCollections",translate('z33'))}</>}
  {includes('customers')&&check('preserveCustomerDistricts',translate('bd1'))}
  {includes('product_updates')&&<s-stack gap="small"><s-heading>{translate('z34')}</s-heading>{Object.entries(updateLabels).map(([k,label])=><s-checkbox key={k} label={label} checked={form.updateFields[k]&&updateAllowed(k)} disabled={locked||!updateAllowed(k)} onChange={e=>set('updateFields',{...form.updateFields,[k]:e.currentTarget.checked})}/>)}</s-stack>}
  {includes('product_updates')&&<>{check('addVariants',translate('z35'))}{check('fillImages',translate('z36'),!targeted&&form.fields.images===false)}</>}{(!targeted||includes('product_updates'))&&<s-select label={translate('yy9')} value={form.stock||'none'} disabled={locked} onChange={e=>set('stock',e.currentTarget.value==='none'?'':e.currentTarget.value)}><s-option value="none">{translate('ql')}</s-option>{locations.map(l=><s-option key={l.id} value={l.id}>{l.name}</s-option>)}</s-select>}

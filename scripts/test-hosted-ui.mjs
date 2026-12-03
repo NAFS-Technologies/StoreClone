@@ -1016,6 +1016,7 @@ try{
  await field('Confirm passphrase',phrase);
  await action('Continue to data selection');
  await page.locator('s-section[heading="Data to migrate"]').waitFor({state:'attached'});
+ assert.equal(await page.locator('s-checkbox[label="Read-only Shopify Bulk API scan"]').count(),0);
  const savedKey=await page.evaluate(()=>localStorage.getItem('mock-woo-connection'));
  for(const value of ['ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40),phrase,'https://source.example.com'])assert.ok(!savedKey.includes(value));
  await page.locator('s-app-nav s-link[href="/incremental"]').evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})));

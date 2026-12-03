@@ -4,6 +4,8 @@ import {normalizedCatalogTitle} from './catalog.js';
 import {bulkCatalog,createCatalogIndex} from './bulk-read.js';
 import {sharedImages} from './media.js';
 import {auditProduct,readCollection} from './catalog-audit.js';
+// Shopify bulk operations require backend Admin API access.
+export const supportsBulkQueries = typeof STORECLONE_DIRECT_API === 'undefined' || !STORECLONE_DIRECT_API;
 const DESTINATION = `query Destination {
   shop { name myshopifyDomain primaryDomain { url } currencyCode }
 }`;
@@ -149,7 +151,17 @@ export function wooSourceConflicts(rows,kind) {
 }
 
 export async function readDestination(query = adminQuery, {inventory=false,bulk=false,bulkOptions={},wooDuplicates=false}={}) {
-  const read=async(kind,operation)=>{if(bulk){try{return await bulkCatalog(kind,query,{...bulkOptions,collectTitles:!!wooDuplicates})}catch{if(bulkOptions.stop?.())throw Error(translate('q2b'));bulkOptions.onFallback?.(kind)}}return destinationHandles(query,operation,kind,!!wooDuplicates)};
+  if(!supportsBulkQueries&&bulk&&bulkOptions.stop?.())throw Error(translate('q2b'));
+  const read=async(kind,operation)=>{
+    if(supportsBulkQueries&&bulk){
+      try{return await bulkCatalog(kind,query,{...bulkOptions,collectTitles:!!wooDuplicates});}
+      catch{
+        if(bulkOptions.stop?.())throw Error(translate('q2b'));
+        bulkOptions.onFallback?.(kind);
+      }
+    }
+    return destinationHandles(query,operation,kind,!!wooDuplicates);
+  };
   const [{shop}, products, collections, variantIdentifiers] = await Promise.all([
     query(DESTINATION),
     read('products', PRODUCTS),

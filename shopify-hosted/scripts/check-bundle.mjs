@@ -135,7 +135,7 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
  // Register the same Remote DOM target and preserve the Admin runtime syntax.
  const result=await build({
   stdin:{contents:'import init from "./'+entry+'";shopify.extend("'+target+'",'+initializer+');',resolveDir:fileURLToPath(sourceRoot),sourcefile:handle+'-entry.js'},
-  define:{STORECLONE_PRODUCTION:'true',STORECLONE_AUDIT_ONLY:String(Boolean(auditOnly||allowedMutations)),
+  define:{STORECLONE_PRODUCTION:'true',STORECLONE_DIRECT_API:'true',STORECLONE_AUDIT_ONLY:String(Boolean(auditOnly||allowedMutations)),
    STORECLONE_APP_HOME:String(appHome),
    STORECLONE_ORDER_AUDIT:String(handle==='order-audit'),
    STORECLONE_TARGETED_PRODUCT_LINKS:String(handle==='targeted-product-links'),
@@ -165,6 +165,7 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
   if(token.type.label!=='string'&&token.type.label!=='template')continue;
   const name=documents.names[token.value]??/^mutation\s+(\w+)/.exec(token.value)?.[1];
   assert.ok(!experimentalRepairs.has(name),'Experimental order repair in '+title+' bundle: '+name);
+  assert.ok(!/^mutation\b/.test(token.value)||!/\bbulkOperationRun(?:Query|Mutation)\s*\(/.test(token.value),'Direct API bulk operation in '+title+' bundle: '+name);
   if(auditOnly)assert.ok(!/^mutation(?:\s|[{(])/.test(token.value),'Mutation in '+title+' bundle: '+name);
   if(allowedMutations&&/^mutation(?:\s|[{(])/.test(token.value))mutations.add(name);
  }
