@@ -4,7 +4,7 @@ import {normalizeOrder} from '../shopify-hosted/extensions/app-home/src/history-
 import {historicalLineProperties} from '../shopify-hosted/extensions/app-home/src/order-amounts.js';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 import {fingerprint} from '../shopify-hosted/extensions/app-home/src/values.js';
-import {prepareImportedOrderAuditCsv,prepareImportedOrderLineCsv,prepareOrderAuditCsv} from '../shopify-hosted/extensions/order-audit/src/order-audit.js';
+import {prepareExactSourceOrderAuditCsv,prepareImportedOrderAuditCsv,prepareImportedOrderLineCsv,prepareOrderAuditCsv} from '../shopify-hosted/extensions/order-audit/src/order-audit.js';
 
 const conn = connection('https://orders.example.com', 'ck_' + 'a'.repeat(40), 'cs_' + 'b'.repeat(40));
 const shop = {myshopifyDomain: 'target.myshopify.com', currencyCode: 'BDT'};
@@ -74,6 +74,74 @@ function readCsv(files) {
     return lines.map(line => Object.fromEntries(line.split(',').map((value, i) => [keys[i], value.slice(1,-1)])));
   });
 }
+
+test('exact source order audit projects only the selected Woo IDs and verifies native Shopify evidence', async () => {
+  const woo = source([4,8,12,16].map(order));
+  const destination = {...shop,id:'gid://shopify/Shop/12'};
+  const installation = {id:'gid://shopify/AppInstallation/3',accessScopes:permissions};
+  const hash = await fingerprint([conn.url,'orders',4]);
+  const money = {amount:'1.00',currencyCode:'BDT'}, stamp = '2020-01-01T01:00:00Z';
+  const owner = {id:'gid://shopify/Order/200',name:'#200',updatedAt:stamp,processedAt:stamp,
+    sourceIdentifier:'scwoo-'+hash.slice(0,48),tags:[],
+    totalPriceSet:{shopMoney:money,presentmentMoney:money},currentTotalPriceSet:{shopMoney:money,presentmentMoney:money}};
+  let indexPages = 0;
+  const query = async document => {
+    assert.match(document,/^query /);
+    if (document.startsWith('query HistoryPermissions')) return {shop:destination,currentAppInstallation:installation};
+    if (document.startsWith('query StoreCloneOrderIndexCount')) return {shop:destination,currentAppInstallation:installation,
+      ordersCount:{count:1,precision:'EXACT'}};
+    assert.match(document,/^query StoreCloneOrderIndexPage/);
+    indexPages++;
+    return {shop:destination,orders:{nodes:[owner],pageInfo:{hasNextPage:false}}};
+  };
+  const result = await prepareExactSourceOrderAuditCsv(conn,{sourceIds:[12,4],expectedDomain:shop.myshopifyDomain,query,fetcher:woo.fetcher,
+    reviewPage:({rows})=>{
+      assert.deepEqual(rows.map(row=>row.id),[4]);
+      return rows.map(({id,billing})=>({id,destinationId:owner.id,match:'matched',buyer_email_match:'matched',
+        billing_address_match:'matched',private_phone:billing.phone}));
+    }});
+  assert.deepEqual(result.sourceSelection,{requested:2});
+  assert.deepEqual(result.counts,{source:2,audited:2,matched:1,review:0,missing:1,ambiguous:0});
+  assert.deepEqual(result.coverage,{details:1,indexedMissing:1,sourceVerified:2,sourceChanged:0,sourceUnrechecked:0,complete:true});
+  assert.equal(indexPages,2);
+  assert.deepEqual(woo.requests.map(({include,fields})=>[include,fields]),[
+    [[4,12],projectedFields],[[4],null],[[4,12],projectedFields],[[4],null],
+  ]);
+  assert.match(result.files[0].name,/^storeclone-exact-source-order-audit-1\.csv$/);
+  assert.deepEqual(readCsv(result.files).map(row=>[row.source_order_id,row.match,row.buyer_email_match,row.billing_address_match]),[
+    ['4','matched','matched','matched'],['12','missing','',''],
+  ]);
+  assert.doesNotMatch(result.files[0].csv,/buyer@example\.com|Private buyer road|1712345678/);
+});
+
+test('exact source order audit requires valid IDs, complete source projections and a verifiable destination index', async () => {
+  const unexpected = ()=>assert.fail('Invalid IDs must stop before any request.');
+  for (const sourceIds of [undefined,[],[4,4],[0],['4'],Array(1),Array.from({length:101},(_,i)=>i+1)]) {
+    await assert.rejects(prepareExactSourceOrderAuditCsv(conn,{sourceIds,query:unexpected,fetcher:unexpected}),/1 to 100 different/);
+  }
+  for (const rows of [[order(4)],[order(4),{...order(8),date_modified_gmt:'2020-02-30T03:04:05'}],
+    [order(4),{...order(8),total:5}]]) {
+    const woo = source(rows);
+    await assert.rejects(prepareExactSourceOrderAuditCsv(conn,{sourceIds:[4,8],fetcher:woo.fetcher,query:native().query,
+      loadIdentity:()=>assert.fail('An incomplete source projection must stop before the index read.')}),{code:'SOURCE_CHANGED'});
+    assert.deepEqual(woo.requests.map(({include})=>include),[[4,8]]);
+  }
+  await assert.rejects(prepareExactSourceOrderAuditCsv(conn,{sourceIds:[4],fetcher:source([order(4)]).fetcher,query:native().query,
+    loadIdentity:async()=>({hasCandidate:()=>false})}),/verifiable Shopify identity/);
+});
+
+test('exact source order audit clears stale field verdicts and verifies the remaining selected records', async () => {
+  const woo = source([order(4),order(8)],(rows,{fields,requests})=>
+    fields===projectedFields&&requests.filter(row=>row.fields===projectedFields).length===2
+      ? [{...rows[0],date_modified_gmt:'2020-02-02T03:04:06'},rows[1]] : rows);
+  const result = await prepareExactSourceOrderAuditCsv(conn,{sourceIds:[4,8],fetcher:woo.fetcher,query:native().query,
+    loadIdentity:async()=>({hasCandidate:()=>true,verify:async()=>{}}),reviewPage:reviewMatched});
+  assert.deepEqual(result.coverage,{details:1,indexedMissing:0,sourceVerified:1,sourceChanged:1,sourceUnrechecked:0,complete:false});
+  assert.deepEqual(readCsv(result.files).map(row=>[row.source_order_id,row.match,row.review_reason,row.order_summary_match]),[
+    ['4','review','source_changed',''],['8','matched','','matched'],
+  ]);
+  assert.deepEqual(woo.requests.map(({include})=>include),[[4,8],[4,8],[4,8],[8]]);
+});
 
 test('read-only order audit pins every source ID, exports fixed verdicts, and excludes private fields', async () => {
   const orders = Array.from({length: 101}, (_, i) => order(4 * (i + 1)));

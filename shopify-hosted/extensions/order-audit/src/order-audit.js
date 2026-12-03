@@ -290,16 +290,41 @@ async function recheckBatch(read, source, evidence, offset, checkStop) {
   return true;
 }
 
-export async function prepareOrderAuditCsv(conn, {
+export function prepareOrderAuditCsv(conn, options) {
+  return prepareSourceOrderAuditCsv(conn,options);
+}
+
+export async function prepareExactSourceOrderAuditCsv(conn, {sourceIds,...options} = {}) {
+  const invalid = () => Error('Enter 1 to 100 different WooCommerce order IDs.');
+  if (!Array.isArray(sourceIds) || !sourceIds.length || sourceIds.length > PAGE) throw invalid();
+  const ids = [...sourceIds];
+  if (!ids.every(positiveId) || new Set(ids).size !== ids.length) throw invalid();
+  ids.sort((a,b)=>a-b);
+  return prepareSourceOrderAuditCsv(conn,options,ids);
+}
+
+async function prepareSourceOrderAuditCsv(conn, {
   query = adminQuery, fetcher = fetch, reviewPage, expectedDomain,
   loadIdentity = loadShopifyOrderIndex,
   progress = () => {}, stop = () => false, maxBytes = FILE_BYTES,
-} = {}) {
-  const output = csvOutput(maxBytes,'storeclone-order-audit');
+} = {}, sourceIds) {
+  const output = csvOutput(maxBytes,sourceIds ? 'storeclone-exact-source-order-audit' : 'storeclone-order-audit');
   const {checkStop,read,readOnlyQuery,shop,reviewer,verifyShop} = await auditContext(conn,{query,fetcher,reviewPage,expectedDomain,stop});
-  const source = await census(read, (done, total) => progress({phase: 'source', done, total}));
+  const sourceProgress = (done,total) => progress({phase:'source',done,total});
+  let source;
+  if (sourceIds) {
+    const rows = await readReferenceBatch(read,sourceIds,PROJECTED_FIELDS);
+    source = rows.map(project);
+    if (source.length !== sourceIds.length || source.some((row,i)=>row.id !== sourceIds[i] || row.modified === null ||
+      !row.number?.trim() || revision(row.date_created_gmt) === null || !/^\d+(?:\.\d+)?$/.test(row.total ?? '') ||
+      !/^[A-Z]{3}$/.test(row.currency ?? '') || !row.status?.trim())) throw sourceChanged();
+    sourceProgress(source.length,source.length);
+  } else source = await census(read,sourceProgress);
   const sourceFingerprint = await fingerprint(source);
   const identity = loadIdentity && await loadIdentity({query:readOnlyQuery, stop, shop, origin:conn.url, progress:(done,total) => progress({phase:'destination',done,total})});
+  if (sourceIds && (typeof identity?.verify !== 'function' || typeof identity.classify !== 'function' && typeof identity.hasCandidate !== 'function')) {
+    throw Error('The exact order audit requires verifiable Shopify identity evidence.');
+  }
   const classify = async row => {
     const created = revision(row.date_created_gmt);
     const eligible = identity && row.modified !== null && created !== null && created <= Date.now() && row.number?.trim() &&
@@ -360,7 +385,7 @@ export async function prepareOrderAuditCsv(conn, {
   }
   coverage.complete=coverage.sourceVerified===source.length;
   output.flush();
-  return {shop, counts, coverage, files:output.files, sourceFingerprint};
+  return {shop, counts, coverage, files:output.files, sourceFingerprint,...(sourceIds ? {sourceSelection:{requested:sourceIds.length}} : {})};
 }
 
 export async function readReferenceBatch(read, ids, fields) {

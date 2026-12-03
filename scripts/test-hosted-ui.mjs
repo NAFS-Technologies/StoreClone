@@ -966,6 +966,8 @@ try{
  assert.match(bulkAuditCsv,/source_customer_hash,match,source_link_match/);
  assert.match(bulkAuditCsv,/"review","matched","matched","review","matched"/);
  assert.match(bulkAuditCsv,/billing_district_address_match,shipping_district_address_match,district_metadata_backfill/);
+ assert.match(bulkAuditCsv,/billing_default_address,billing_address_first_name_match/);
+ assert.match(bulkAuditCsv,/shipping_default_address,shipping_address_first_name_match/);
  assert.match(bulkAuditCsv,/"matched","","eligible"\r\n$/);
  assert.doesNotMatch(bulkAuditCsv,/fixture@example\.com|Changed|Customer\/101|District Fixture Road/);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
@@ -1554,8 +1556,27 @@ try{
  const exactWindowDownload=page.locator('s-button[download]').filter({hasText:'Download order window CSV'});
  assert.deepEqual(await csvRows(exactWindowDownload),[{source_order_id:'73',modified_utc:'2020-01-02T12:00:00.000Z'}]);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
- await page.evaluate(()=>sessionStorage.removeItem('mock-order-window'));
- await page.evaluate(()=>sessionStorage.removeItem('mock-order-contact-preview'));
+ await page.evaluate(()=>{
+  sessionStorage.removeItem('mock-order-window');
+  sessionStorage.removeItem('mock-order-contact-preview');
+ });
+ const beforeExactFields=await page.evaluate(()=>window.__orderSourceReads.length);
+ await field('Orders to audit','source-ids');
+ await exactWindowDownload.waitFor({state:'detached'});
+ await field('WooCommerce order IDs','74, 74');
+ await action('Audit selected order fields');
+ assert.equal(await page.locator('s-text-area[label="WooCommerce order IDs"]').getAttribute('error'),'Enter 1 to 100 distinct numeric WooCommerce order IDs.');
+ assert.equal(await page.evaluate(()=>window.__orderSourceReads.length),beforeExactFields);
+ await field('WooCommerce order IDs','74\n73');
+ await action('Audit selected order fields');
+ await page.getByText('2 of 2 requested WooCommerce orders reported',{exact:true}).waitFor({state:'attached'});
+ const exactFieldsDownload=page.locator('s-button[download^="storeclone-exact-source-order-audit-"]');
+ const exactOrderFields=await csvRows(exactFieldsDownload);
+ assert.deepEqual(exactOrderFields.map(row=>[row.source_order_id,row.match]),[['73','review'],['74','missing']]);
+ assert.equal(exactOrderFields[0].catalog_mapping_match,'matched');
+ assert.doesNotMatch(JSON.stringify(exactOrderFields),/Private fixture|fixture-buyer@example\.com|12025550197/);
+ assert.ok((await page.evaluate(start=>window.__orderSourceReads.slice(start),beforeExactFields)).every(read=>['73,74','73'].includes(read.include)));
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);
  await page.goto(base+'/order-contact-recovery');

@@ -11,7 +11,14 @@ const AUDIT_IDENTITIES='query WooBulkCustomerIdentities($q:String){customers(fir
 const PROFILES='query WooCustomerAuditProfiles($ids:[ID!]!){nodes(ids:$ids){... on Customer{id updatedAt firstName lastName tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} defaultAddress{id} addressesV2(first:5){nodes{id firstName lastName company address1 address2 city provinceCode province countryCodeV2 zip phone} pageInfo{hasNextPage}} wooDistricts:metafield(namespace:"$app",key:"woo_address_districts"){jsonValue}}}}';
 const EMPTY_BACKFILL={billing_district_address_match:'',shipping_district_address_match:'',district_metadata_backfill:''};
 const EMPTY_FIELDS={...customerFieldChecks(),...emptyDistrictChecks};
-const HEADER=['source_customer_hash','match','source_link_match',...Object.keys(EMPTY_FIELDS),...Object.keys(EMPTY_BACKFILL)].join(',')+'\r\n';
+const ROLES=['billing','shipping'];
+const ADDRESS_FIELDS={first_name:'firstName',last_name:'lastName',company:'company',line_1:'address1',line_2:'address2',city:'city',province:'provinceCode',country:'countryCode',postcode:'zip',phone:'phone'};
+const ADDRESS_COLUMNS=ROLES.flatMap(role=>[`${role}_default_address`,...Object.keys(ADDRESS_FIELDS).map(key=>`${role}_address_${key}_match`)]);
+const HEADER=['source_customer_hash','match','source_link_match',...Object.keys(EMPTY_FIELDS),...Object.keys(EMPTY_BACKFILL),...ADDRESS_COLUMNS].join(',')+'\r\n';
+
+function uniqueMailingAddress(profile,id){
+  return typeof id==='string'&&id.startsWith('gid://shopify/MailingAddress/')&&profile.addressesV2.nodes.filter(address=>address.id===id).length===1;
+}
 
 export function districtAddressEvidence(profile,entry,role,index){
   const source=entry.payload.roles[role==='billing'?0:1];
@@ -19,14 +26,33 @@ export function districtAddressEvidence(profile,entry,role,index){
   const {provinceCode,...native}=source;
   const key=addressKey(native),id=index.get(key);
   if(!index.has(key))return {status:'missing'};
-  if(typeof id==='string'&&id.startsWith('gid://shopify/MailingAddress/')&&
-    profile.addressesV2.nodes.filter(address=>address.id===id).length===1)return {status:'matched',id};
+  if(uniqueMailingAddress(profile,id))return {status:'matched',id};
   return {status:'review'};
 }
 
+function customerAddressAudit(row,profile){
+  const fields={},index=customerAddressIndex(profile),defaultId=profile.defaultAddress?.id;
+  for(const [i,role] of ROLES.entries()){
+    const address=row.payload.roles[i];
+    if(!address)continue;
+    const defaultKey=`${role}_default_address`;
+    fields[defaultKey]='review';
+    if(!index||row.unmapped[`${role}_address_match`])continue;
+    const projected=row.checks[`${role}_district_metadata_match`]==='matched';
+    const id=projected?districtAddressEvidence(profile,row,role,index).id:index.get(addressKey(address));
+    if(!uniqueMailingAddress(profile,id))continue;
+    if(profile.defaultAddress===null)fields[defaultKey]='missing';
+    else if(id===defaultId)fields[defaultKey]='matched';
+    else if(uniqueMailingAddress(profile,defaultId))fields[defaultKey]='different';
+    for(const [key,property] of Object.entries(ADDRESS_FIELDS)){
+      if(address[property])fields[`${role}_address_${key}_match`]=projected&&key==='province'?'review':'matched';
+    }
+  }
+  return fields;
+}
+
 function districtBackfillEvidence(entry,profile,checks){
-  const roles=['billing','shipping'];
-  const missing=roles.filter(role=>{
+  const missing=ROLES.filter(role=>{
     const metadata=checks[`${role}_district_metadata_match`];
     return metadata==='missing'||metadata==='review'&&profile.wooDistricts===null&&entry.unmapped[`${role}_address_match`];
   });
@@ -91,6 +117,7 @@ async function readProfiles(rows,revisions,query,stop,progress,includeBackfillDa
         Object.assign(row.checks,await customerDistrictAudit(row.payload,c,row.checks,row.proof==='matched',row.unmapped));
         row.backfill=districtBackfillEvidence(row,c,row.checks);
         if(includeBackfillData&&row.backfill.district_metadata_backfill==='eligible')row.profile=c;
+        if(!includeBackfillData&&row.proof==='matched'&&row.payload.addresses.length)row.addressAudit=customerAddressAudit(row,c);
         if(c.addressesV2?.pageInfo?.hasNextPage!==false)row.checks.addresses_match='review';
       }
     }
@@ -164,7 +191,8 @@ export async function prepareCustomerAuditCsv(conn,{maxBytes=MAX_BYTES,stop=()=>
     const backfill=row.backfill||EMPTY_BACKFILL;
     const status=backfill.district_metadata_backfill;
     if(status)districtBackfill[status]++;
-    const line=[row.hash,match,row.proof,...Object.values(checks),...Object.values(backfill)].map(value=>'"'+(value||'')+'"').join(',')+'\r\n';
+    const addressStatuses=ADDRESS_COLUMNS.map(column=>row.addressAudit?.[column]);
+    const line=[row.hash,match,row.proof,...Object.values(checks),...Object.values(backfill),...addressStatuses].map(value=>'"'+(value||'')+'"').join(',')+'\r\n';
     const size=utf8(line).length;
     if(headerBytes+size>maxBytes)throw incomplete();
     if(bytes+size>maxBytes)flush();
