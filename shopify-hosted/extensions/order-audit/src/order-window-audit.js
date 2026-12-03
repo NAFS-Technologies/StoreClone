@@ -46,7 +46,7 @@ function readOrderPage(response, page, size) {
   return {total,rows};
 }
 
-async function readPrefix(read, after, reportProgress) {
+async function readPrefix(read, after, version, reportProgress) {
   const rows = [], ids = new Set();
   let total, previous;
   for (let page = 1; page <= MAX_PAGES; page++) {
@@ -57,8 +57,9 @@ async function readPrefix(read, after, reportProgress) {
     total = observed.total;
     for (const row of observed.rows) {
       const [id,time] = row;
-      if (ids.has(id) || previous && (time > previous[1] || time === previous[1] && id >= previous[0])) {
-        throw Error('WooCommerce did not return orders in descending modification order with stable ID ties.');
+      if (ids.has(id)) throw Error(`WooCommerce repeated an order ID on page ${page} (version ${version}).`);
+      if (previous && time > previous[1]) {
+        throw Error(`WooCommerce did not return descending modification order on page ${page} (version ${version}).`);
       }
       ids.add(id);
       rows.push(row);
@@ -101,7 +102,8 @@ export async function prepareOrderWindowAuditCsv(conn, {
     return hposVersion(result.body);
   }
   const version = await readVersion();
-  const observe = phase => readPrefix(read, after, (done,total) => progress({phase,done,total}));
+  const observe = phase => readPrefix(read, after, version, (done,total) => progress({phase,done,total}));
+  // Equal timestamps may arrive in either ID order. Recheck the entire prefix before accepting those ties.
   const first = await observe('source'), second = await observe('verify');
   if (first.total !== second.total || !sameJson(first.rows,second.rows)) throw sourceChanged();
   const candidates = first.rows.filter(([,time]) => time >= after && time < before);

@@ -56,17 +56,22 @@ function records(files) {
   });
 }
 
-test('ordered HPOS audit reads every equal lower revision before stopping at an older witness', async () => {
-  const woo = fixture(cohort);
-  const result = await prepareOrderWindowAuditCsv(conn,{...range,fetcher:woo.fetcher});
-  assert.deepEqual([result.sourceTotal,result.pages,result.count],[201,2,99]);
-  assert.equal(result.sourceVersion,'11.2.1');
-  assert.deepEqual(woo.pages,[1,2,1,2]);
-  assert.deepEqual(woo.statuses,[metadata(),metadata()]);
-  const expected = cohort.slice(2,101);
-  assert.deepEqual(woo.includes,[expected.map(({id})=>id).toSorted((a,b)=>a-b)]);
-  assert.deepEqual(records(result.files),
-    expected.map(({id,date_modified_gmt})=>[String(id),new Date(date_modified_gmt+'Z').toISOString()]));
+test('ordered HPOS audit reads every equal lower revision before stopping at an older witness', async t => {
+  const alternative = [
+    ...cohort.slice(0,2), ...cohort.slice(2,99).toReversed(), cohort[100], cohort[99], ...cohort.slice(101),
+  ];
+  for (const [name, rows] of [['descending ID ties',cohort],['alternative stable ID ties',alternative]]) await t.test(name,async()=>{
+    const woo = fixture(rows);
+    const result = await prepareOrderWindowAuditCsv(conn,{...range,fetcher:woo.fetcher});
+    assert.deepEqual([result.sourceTotal,result.pages,result.count],[201,2,99]);
+    assert.equal(result.sourceVersion,'11.2.1');
+    assert.deepEqual(woo.pages,[1,2,1,2]);
+    assert.deepEqual(woo.statuses,[metadata(),metadata()]);
+    const expected = rows.slice(2,101);
+    assert.deepEqual(woo.includes,[expected.map(({id})=>id).toSorted((a,b)=>a-b)]);
+    assert.deepEqual(records(result.files),
+      expected.map(({id,date_modified_gmt})=>[String(id),new Date(date_modified_gmt+'Z').toISOString()]));
+  });
 });
 
 test('completing the exact nonempty endpoint also proves the lower boundary', async () => {
@@ -117,7 +122,12 @@ test('partial or unordered native pages and changes between reads cannot yield a
     ['short page',incomplete,({body,headers})=>Response.json(body.slice(1),{headers})],
     ['HTTP 206 despite complete-looking headers',/206/,({body,headers})=>Response.json(body,{headers,status:206})],
     ['ignored timestamp order',unordered,({body,headers})=>Response.json(body.toReversed(),{headers})],
-    ['wrong equal-time ID order',unordered,({body,headers})=>Response.json([body[0],body[1],body[3],body[2],...body.slice(4)],{headers})],
+    ['time inversion across pages',/descending modification order on page 2 \(version 11\.2\.1\)/,({body,headers,page})=>page===2
+      ? Response.json([row(999,'09:01:00'),...body.slice(1)],{headers}) : null],
+    ['repeated ID across pages',/repeated an order ID on page 2 \(version 11\.2\.1\)/,({body,headers,page})=>page===2
+      ? Response.json([cohort[99],...body.slice(1)],{headers}) : null],
+    ['changed equal-time ID order',changed,({body,headers,page,ids,occurrence})=>!ids&&page===1&&occurrence===2
+      ? Response.json([body[0],body[1],body[3],body[2],...body.slice(4)],{headers}) : null],
     ['changed stable page count',changed,({body,headers,page})=>page===2 ? Response.json(body,{headers:{...headers,'X-WP-Total':'202'}}) : null],
     ['different recheck ID with the same count',changed,({body,headers,page,ids,occurrence})=>!ids&&page===2&&occurrence===2
       ? Response.json([{...body[0],id:199},...body.slice(1)],{headers}) : null],
