@@ -148,13 +148,34 @@ const sameImage = (before, after) => after?.id === before.id && after.__typename
   after.updatedAt === before.updatedAt && after.fileStatus === before.fileStatus && after.alt === before.alt &&
   after.imageMimeType === before.imageMimeType && after.image?.url === before.image?.url;
 
-async function auditImageBytes(sourceUrl, original, fetcher) {
+const changedImage = (byteReason = 'native_image_changed') => ({
+  association_match:'destination_changed', match:'review',
+  reason:'The Shopify image changed during the audit.', byte_identity_reason:byteReason,
+});
+const unverifiedOriginal = {
+  reason:'The Shopify image original could not be rechecked.', byte_identity_reason:'native_original_lookup_unverified',
+};
+
+async function auditImageBytes(sourceUrl, original, fetcher, verifyNative, stopped) {
   if (!httpsUrl(original?.url) || !positiveId(original.fileSize)) return {byte_identity_reason:'native_original_metadata_unavailable'};
-  const source = await readImageProof(sourceUrl, fetcher);
-  if (!source) return {byte_identity_reason:'source_original_unreadable'};
-  const native = await readOriginalImageProof(original, fetcher);
-  if (!native) return {byte_identity_reason:'native_original_unreadable'};
-  return {byte_identity_match:source.hash === native.hash ? 'matched' : 'different', byte_identity_reason:''};
+  const sourceHash = (await readImageProof(sourceUrl, fetcher))?.hash;
+  const unreadable = {byte_identity_reason:sourceHash ? 'native_original_unreadable' : 'source_original_unreadable'};
+  if (!sourceHash && !verifyNative) return unreadable;
+  stopped();
+  const nativeHash = (await readOriginalImageProof(original, fetcher))?.hash;
+  if (!nativeHash) return unreadable;
+  const verdict = sourceHash ? {
+    byte_identity_match:sourceHash === nativeHash ? 'matched' : 'different', byte_identity_reason:'',
+  } : unreadable;
+  if (!verifyNative) return verdict;
+
+  stopped();
+  const repeated = (await readOriginalImageProof(original, fetcher))?.hash;
+  if (!repeated) return unreadable;
+  if (repeated !== nativeHash) return changedImage('native_original_changed');
+  const issue = await verifyNative();
+  if (issue) return issue;
+  return {...verdict, destination_original_sha256:nativeHash, destination_original_bytes:original.fileSize};
 }
 
 function unverifiedFile(row, reason) {
@@ -261,22 +282,25 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
     if (originalName) input = {...input, filename:originalName};
     const audit = fileVerdicts(media[position], input, connection);
     if (audit.destination_file_type === 'MediaImage' && audit.type_match === 'matched' && audit.status_match === 'matched') {
-      let original;
-      try { ({node:original} = await request(IMAGE_ORIGINAL,{id:audit.destination_file_id})); }
-      catch (error) {
-        stopped();
-        if (error?.code !== 'THROTTLED') throw error;
-      }
-      if (original === undefined) {
-        audit.reason = 'The Shopify image original could not be rechecked.';
-        audit.byte_identity_reason = 'native_original_lookup_unverified';
-      } else if (!sameImage(connection.nodes[0],original)) {
-        audit.association_match = 'destination_changed';
-        audit.match = 'review';
-        audit.reason = 'The Shopify image changed during the audit.';
-        audit.byte_identity_reason = 'native_image_changed';
-      } else {
-        Object.assign(audit, await auditImageBytes(input.originalSource, original.imageOriginalSource, fetcher));
+      const readOriginal = async () => {
+        try { return (await request(IMAGE_ORIGINAL,{id:audit.destination_file_id})).node; }
+        catch (error) {
+          stopped();
+          if (error?.code !== 'THROTTLED') throw error;
+        }
+      };
+      const original = await readOriginal();
+      if (original === undefined) Object.assign(audit, unverifiedOriginal);
+      else if (!sameImage(connection.nodes[0],original)) Object.assign(audit, changedImage());
+      else {
+        const originalSource = original.imageOriginalSource;
+        const verifyNative = selected && audit.association_match === 'matched' ? async () => {
+          const latest = await readOriginal();
+          if (latest === undefined) return unverifiedOriginal;
+          if (!sameImage(original,latest) || latest.imageOriginalSource?.fileSize !== originalSource.fileSize ||
+              !httpsUrl(latest.imageOriginalSource?.url)) return changedImage();
+        } : null;
+        Object.assign(audit, await auditImageBytes(input.originalSource, originalSource, fetcher, verifyNative, stopped));
       }
       stopped();
     }
@@ -466,6 +490,10 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
     for (const id of unseen) media.push({source_id:id, association_match:'source_unavailable', byte_identity_match:'unverified',
       byte_identity_reason:'source_attachment_unavailable', match:'review'});
     media.sort((a,b) => a.source_id - b.source_id);
+  }
+  if (selected) for (const row of media) {
+    row.destination_original_sha256 ??= '';
+    row.destination_original_bytes ??= '';
   }
   return {source, shop, counts, media, indexed, censusComplete:!census.reason, census, mediaSelection};
 }

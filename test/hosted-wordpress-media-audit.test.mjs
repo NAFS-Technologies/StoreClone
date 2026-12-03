@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {parse} from 'graphql';
 import {readWordPressMediaAudit} from '../shopify-hosted/extensions/catalog-audit/src/wordpress-media-audit.js';
-import {parseMediaAuditIds} from '../shopify-hosted/extensions/catalog-audit/src/catalog-audit-export.js';
+import {catalogAuditFiles,parseMediaAuditIds} from '../shopify-hosted/extensions/catalog-audit/src/catalog-audit-export.js';
 
 const source = 'https://wordpress.example.com/site';
 const domain = 'audit.myshopify.com';
@@ -98,13 +98,14 @@ test('selected IDs check both filenames and report which originals could be read
     return [name, [nativeFile(row.id,name,'MediaImage',{imageMimeType:'image/jpeg'})]];
   }));
   files.set(filename(5),[nativeFile(55,filename(5))]);
+  let signature = 0;
   const run = fixture(rows,files,{imageOverride:file=>({...file,imageOriginalSource:file.id.endsWith('/3') ? null : {
-    url:'https://storage.example.com/original/' + file.id.split('/').at(-1) + '?signature=private', fileSize:3,
+    url:'https://storage.example.com/original/' + file.id.split('/').at(-1) + '?signature=private-' + ++signature, fileSize:3,
   }})});
   const fetcher = async (url, options) => {
     if (options.mode !== 'cors') return run.fetcher(url, options);
     if (url === rows[1].source_url || url.includes('/original/4?')) throw TypeError('private original data');
-    return new Response('new');
+    return new Response(url.includes('/original/2?') ? 'raw' : 'new');
   };
   const report = await readWordPressMediaAudit(source,domain,{...run,fetcher,attachmentIds:[1,2,3,4,5,6,7],
     loadFileIndex:()=>assert.fail('A scoped comparison must not scan all Shopify Files')});
@@ -120,8 +121,17 @@ test('selected IDs check both filenames and report which originals could be read
     [6,'source_unavailable','source_attachment_unavailable'],
     [7,'missing','no_verified_native_image'],
   ]);
-  assert.equal(report.media[0].byte_identity_match,'matched');
-  assert.doesNotMatch(JSON.stringify(report), /signature=private|private original data/);
+  const matchedHash = createHash('sha256').update('new').digest('hex');
+  const nativeOnlyHash = createHash('sha256').update('raw').digest('hex');
+  assert.deepEqual(report.media.map(row => [row.destination_original_sha256,row.destination_original_bytes]),[
+    [matchedHash,3],[nativeOnlyHash,3],['',''],['',''],['',''],['',''],['',''],
+  ]);
+  assert.deepEqual(report.media.slice(0,2).map(row => row.byte_identity_match),['matched','unverified']);
+  const [{csv}] = catalogAuditFiles(report.media);
+  assert.match(csv,/destination_original_sha256/);
+  assert.match(csv,/destination_original_bytes/);
+  assert.ok(csv.includes(nativeOnlyHash));
+  assert.doesNotMatch(JSON.stringify(report) + csv,/storage\.example\.com|signature=private|private original data/);
 
   const wrong = fixture(rows,files,{pageOverride:()=>Response.json([attachment(8)],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}})});
   await assert.rejects(readWordPressMediaAudit(source,domain,{...wrong,attachmentIds:[1]}), /outside the selected IDs/);
@@ -176,9 +186,45 @@ test('compares originals under the source filename and keeps unproven candidates
     ['missing','unverified','missing'],
   ]);
   assert.deepEqual(report.media.map(row=>row.mime_match),['matched','matched','matched','unverified']);
+  assert.ok(report.media.every(row=>!Object.hasOwn(row,'destination_original_sha256')&&!Object.hasOwn(row,'destination_original_bytes')));
   assert.equal(report.counts.metadataMatched,1);
   assert.deepEqual(run.imageCalls,sourceRows.slice(0,3).map(row=>'gid://shopify/MediaImage/'+row.id));
   assert.doesNotMatch(JSON.stringify(report),/signature=test|\/original\//);
+});
+
+test('selected attachment evidence is withheld if the native revision, hash or byte size changes', async () => {
+  const rows = [1,2,3].map(id => attachment(id));
+  const files = new Map(rows.map(({id})=>[filename(id),[nativeFile(id,filename(id))]]));
+  const reads = new Map(), downloads = new Map();
+  const run = fixture(rows, files, {imageOverride:file=>{
+    const id = Number(file.id.split('/').at(-1));
+    const count = (reads.get(id) ?? 0) + 1;
+    reads.set(id,count);
+    return {...file,
+      updatedAt:id===1 && count===2 ? '2026-12-02T00:00:00Z' : file.updatedAt,
+      imageOriginalSource:{url:`https://storage.example.com/original/${id}?signature=private-${count}`,fileSize:3},
+    };
+  }});
+  const fetcher = async (target, options) => {
+    if (options.mode !== 'cors') return run.fetcher(target,options);
+    const url = new URL(target);
+    if (url.host !== 'storage.example.com') return new Response('new');
+    const id = Number(url.pathname.split('/').at(-1));
+    const count = (downloads.get(id) ?? 0) + 1;
+    downloads.set(id,count);
+    return new Response(id===3 ? 'longer' : id===2 && count===2 ? 'old' : 'new');
+  };
+  const report = await readWordPressMediaAudit(source,domain,{...run,fetcher,attachmentIds:[1,2,3]});
+  assert.equal(reads.get(1),2,'the original is checked again after downloading bytes');
+  assert.equal(downloads.get(2),2,'the original hash is checked against a second download');
+  assert.ok(downloads.get(3)>0,'native bytes are checked against the reported size');
+  assert.deepEqual(report.media.map(row=>[row.destination_original_sha256,row.destination_original_bytes,row.byte_identity_match]),[
+    ['','','unverified'],['','','unverified'],['','','unverified'],
+  ]);
+  assert.deepEqual(report.media.map(row=>row.byte_identity_reason),[
+    'native_image_changed','native_original_changed','native_original_unreadable',
+  ]);
+  assert.doesNotMatch(JSON.stringify(report),/storage\.example\.com|signature=private/);
 });
 
 test('keeps observed metadata when a current image changes before the signed original is fetched', async () => {
