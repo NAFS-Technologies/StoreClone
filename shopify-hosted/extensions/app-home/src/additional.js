@@ -402,6 +402,21 @@ export function createHistoricalOrderReviewer(query){
  };
 }
 
+const ORDER_NORMALIZATION_REASONS={
+ z54:'unsupported_money_precision',z55:'money_out_of_range',z56:'unsupported_address_country',z1g:'invalid_order_address',
+ z58:'currency_mismatch',z59:'unsupported_status_or_refunds',z5b:'unsupported_order_fees',z5c:'missing_order_date',
+ z5d:'invalid_order_dates',z5e:'missing_completed_payment_date',z5f:'tax_on_zero_net_line',z5g:'invalid_order_line',
+ z5h:'unrepresentable_line_amount',z5i:'unsupported_line_count',z5j:'unreconciled_order_totals',
+};
+export const isOrderNormalizationReason=reason=>reason==='unclassified'||Object.values(ORDER_NORMALIZATION_REASONS).includes(reason);
+function orderNormalizationReason(error){
+ try{
+  const matches=Object.entries(ORDER_NORMALIZATION_REASONS).filter(([key])=>translate(key)===error?.message);
+  if(matches.length===1)return matches[0][1];
+ }catch{}
+ return 'unclassified';
+}
+
 export async function preflightMissingHistoricalOrders({rows,origin,shop,read,query,stop}){
  const checkStop=()=>{if(stop())throw Error(translate('y1t'));};
  const attempt=async work=>{
@@ -410,17 +425,21 @@ export async function preflightMissingHistoricalOrders({rows,origin,shop,read,qu
  };
  const prepared=[];
  for(const row of rows){
+  checkStop();
   const tag='scwoo-'+(await fingerprint([origin,'orders',row.id])).slice(0,48);
   // Use the ordinary historical import settings, with experimental terminal handling disabled.
-  const payload=await attempt(()=>normalizeHistorical(row,tag,shop.currencyCode,read,false));
-  prepared.push({row,payload,catalog:payload?.lineItems.some(line=>line.sourceProductId||line.sourceVariationId)});
+  let payload,reason;
+  try{payload=await normalizeHistorical(row,tag,shop.currencyCode,read,false);}
+  catch(error){checkStop();reason=orderNormalizationReason(error);}
+  prepared.push({row,payload,reason,catalog:payload?.lineItems.some(line=>line.sourceProductId||line.sourceVariationId)});
  }
  const catalogRows=prepared.filter(item=>item.catalog).map(({row})=>row);
  const mapping=catalogRows.length?await attempt(async()=>orderProductMappings(origin,catalogRows,await readOrderCatalog(query),read,stop)):undefined;
  const verdicts=[];
- for(const {row,payload,catalog} of prepared){
+ for(const {row,payload,reason,catalog} of prepared){
   checkStop();
   const verdict={id:row.id,source_normalization_preflight:payload?'passed':'review'};
+  if(reason)verdict.source_normalization_reason=reason;
   if(row.status==='refunded'||list(row.refunds).length)verdict.refund_preflight='review';
   if(payload){
    verdict.refund_preflight=payload.expectedRefund?'review':'passed';

@@ -166,10 +166,41 @@ test('exact missing orders preflight actual links while keeping identity and uns
       ['review','unverified','unverified','review','unverified'],
       ['passed','not_applicable','guest','passed','review'],
     ]);
+    assert.deepEqual(records.map(record=>record.source_normalization_reason),['','','unsupported_status_or_refunds','']);
     assert.ok(records.every(row=>row.match==='missing'));
     assert.deepEqual(woo.requests.map(({include})=>include),Array.from({length:4},()=>[4,8,12,16]));
     assert.doesNotMatch(value.files[0].csv,/Private|buyer@example\.com|1712345678|gid:\/\//);
   }
+});
+
+test('exact normalization reasons clear on source drift and classify unexpected failures without raw error output', async () => {
+  const unsupported = {...order(4),status:'cancelled'};
+  const fees = {...order(8),fee_lines:[{name:'Private fee line'}]};
+  const malformed = {...order(12),billing:{},total_tax:'0.00',discount_total:'0.00',shipping_total:'0.00',
+    line_items:[null],customer_note:'Private unusual record'};
+  const woo = source([unsupported,fees,malformed],(rows,{fields,requests})=>!fields&&requests.filter(row=>!row.fields).length===2
+    ? [{...rows[0],customer_note:'Changed after normalization'},rows[1],rows[2]] : rows);
+  const result = await prepareExactSourceOrderAuditCsv(conn,{sourceIds:[4,8,12],fetcher:woo.fetcher,query:native().query,
+    loadIdentity:async()=>({hasCandidate:()=>false,verify:async()=>{}})});
+  assert.deepEqual(readCsv(result.files).map(row=>[row.match,row.review_reason,row.source_normalization_preflight,row.source_normalization_reason]),[
+    ['review','source_changed','',''],
+    ['missing','','review','unsupported_order_fees'],
+    ['missing','','review','unclassified'],
+  ]);
+  assert.doesNotMatch(result.files[0].csv,/Private|Changed after normalization|Cannot read properties|Manually reconcile/);
+});
+
+test('exact normalization reasons hold ambiguous localized errors as unclassified', async () => {
+  const {i18n} = globalThis.shopify, translate = i18n.translate;
+  const collision = 'Private collision text';
+  i18n.translate = (key,...args)=>['z59','z5b'].includes(key) ? collision : translate(key,...args);
+  try {
+    const woo = source([{...order(4),status:'cancelled'}]);
+    const result = await prepareExactSourceOrderAuditCsv(conn,{sourceIds:[4],fetcher:woo.fetcher,query:native().query,
+      loadIdentity:async()=>({hasCandidate:()=>false,verify:async()=>{}})});
+    assert.equal(readCsv(result.files)[0].source_normalization_reason,'unclassified');
+    assert.ok(!result.files[0].csv.includes(collision));
+  } finally { i18n.translate=translate; }
 });
 
 test('exact source order audit requires valid IDs, complete source projections and a verifiable destination index', async () => {
@@ -230,6 +261,7 @@ test('read-only order audit pins every source ID, exports fixed verdicts, and ex
   assert.ok(result.files.every(file => file.bytes === Buffer.byteLength(file.csv) && file.bytes <= 4096));
   const records = readCsv(result.files);
   assert.equal(records[0].source_normalization_preflight,undefined);
+  assert.equal(records[0].source_normalization_reason,undefined);
   assert.deepEqual(records.map(row => Number(row.source_order_id)), orders.map(row => row.id));
   assert.equal(records[0].source_order_hash, await fingerprint([conn.url,'orders',4]));
   assert.equal(records[0].order_summary_match, 'matched');

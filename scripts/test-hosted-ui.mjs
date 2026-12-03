@@ -1586,6 +1586,7 @@ try{
  assert.deepEqual(exactOrderFields.map(row=>[row.source_order_id,row.match]),[['73','review'],['74','missing']]);
  assert.equal(exactOrderFields[0].catalog_mapping_match,'matched');
  assert.equal(exactOrderFields[1].source_normalization_preflight,'passed');
+ assert.equal(exactOrderFields[1].source_normalization_reason,'');
  assert.equal(exactOrderFields[1].customer_link_preflight,'guest');
  assert.equal(exactOrderFields[1].catalog_link_preflight,'not_applicable');
  assert.doesNotMatch(JSON.stringify(exactOrderFields),/Private fixture|fixture-buyer@example\.com|12025550197/);
