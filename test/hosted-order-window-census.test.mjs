@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {setImmediate as turn} from 'node:timers/promises';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
-import {prepareExactOrderWindowAuditCsv} from '../shopify-hosted/extensions/order-audit/src/order-window-census.js';
+import {prepareExactOrderWindowAuditCsv,prepareOrderFeeFootprintCsv} from '../shopify-hosted/extensions/order-audit/src/order-window-census.js';
 
 const conn = connection('https://order-census.example.com/shop','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
 const beforeWindow = '2026-01-01T23:59:59', start = '2026-01-02T00:00:00';
@@ -10,8 +10,9 @@ const inside = '2026-01-02T00:11:12.345', end = '2026-01-02T00:15:00';
 const range = {modifiedAfter:start+'Z',modifiedBefore:end+'Z'};
 const row = (id,time) => ({id,date_modified_gmt:time,billing:{email:'fixture-private@example.test'}});
 const records = (count, time = start) => Array.from({length:count},(_,i)=>row((i+1)*3,time));
+const feeFields = 'id,date_modified_gmt,fee_lines.id';
 
-function fixture(initial, alter = () => {}) {
+function fixture(initial, alter = () => {}, fields = 'id,date_modified_gmt') {
   const reads = [];
   const fetcher = (target, options) => {
     const url = new URL(target);
@@ -25,7 +26,7 @@ function fixture(initial, alter = () => {}) {
     const params = Object.fromEntries(url.searchParams);
     const page = Number(params.page), size = Number(params.per_page);
     const head = params.order === 'desc';
-    assert.deepEqual(params,{page:String(page),per_page:head?'1':'100',orderby:'id',order:head?'desc':'asc',_fields:'id,date_modified_gmt'});
+    assert.deepEqual(params,{page:String(page),per_page:head?'1':'100',orderby:'id',order:head?'desc':'asc',_fields:fields});
     if (head) assert.equal(page,1);
     const pass = head ? 0 : Math.floor((reads.length-1)/Math.ceil(initial.length/100))+1;
     function reply(values = initial, headers = {}) {
@@ -148,4 +149,107 @@ test('exports large results in bounded CSV parts and reports an empty source', a
   assert.deepEqual(progress,['source','verify'].map(phase=>({phase,done:0,total:0})));
   await assert.rejects(prepareExactOrderWindowAuditCsv(conn,{...range,modifiedAfter:start+'+00:00',fetcher:empty.fetcher}),/closed UTC/);
   assert.equal(empty.reads.length,1);
+});
+
+function selectedFees(passes, ids) {
+  let reads = 0;
+  return {
+    get reads() { return reads; },
+    fetcher(target,options) {
+      const url = new URL(target);
+      assert.equal(url.origin,'https://order-census.example.com');
+      assert.equal(url.pathname,'/shop/wp-json/wc/v3/orders');
+      assert.equal(options.method,'GET');
+      assert.equal(options.credentials,'omit');
+      assert.equal(options.redirect,'error');
+      assert.equal(options.cache,'no-store');
+      assert.deepEqual(Object.fromEntries(url.searchParams),{
+        page:'1',per_page:String(ids.length),orderby:'id',order:'asc',_fields:feeFields,include:ids.join(','),
+      });
+      const body = passes[reads++];
+      assert.ok(body,'Ran an unexpected WooCommerce operation');
+      return Response.json(body,{headers:{'X-WP-Total':String(body.length),'X-WP-TotalPages':body.length?'1':'0'}});
+    },
+  };
+}
+
+test('selected fee footprint needs stable explicit fee IDs or an empty list', async () => {
+  const initial = [
+    {...row(11,start),fee_lines:[{id:87711},{id:87712}]},
+    {...row(13,start),fee_lines:[]},
+    row(17,start),
+    {...row(19,start),fee_lines:[{id:87719,name:'fixture-private-fee'}]},
+    {...row(23,start),fee_lines:[{id:87723},{id:87723}]},
+    {...row(29,start),fee_lines:{id:87729}},
+  ];
+  const ids = initial.map(entry=>entry.id);
+  const same = [{...initial[0],fee_lines:[...initial[0].fee_lines].reverse()},...initial.slice(1)];
+  const run = selectedFees([initial,same],ids), progress = [];
+  const report = await prepareOrderFeeFootprintCsv(conn,{
+    sourceIds:[...ids].reverse(),fetcher:run.fetcher,progress:value=>progress.push(value),
+  });
+  assert.deepEqual(report,{sourceTotal:6,pages:1,sourceUpperId:29,count:6,counts:{present:1,absent:1,unverified:4},files:[{
+    name:'storeclone-order-fee-footprint.csv',rows:6,
+    csv:'source_order_id,fee_state\r\n"11","present"\r\n"13","absent"\r\n"17","unverified"\r\n"19","unverified"\r\n"23","unverified"\r\n"29","unverified"\r\n',
+  }]});
+  assert.equal(run.reads,2);
+  assert.deepEqual(progress,['source','verify'].map(phase=>({phase,done:6,total:6})));
+});
+
+test('selected fee footprint holds changed fees and revisions and rejects nonexact selection', async t => {
+  const initial = [
+    {...row(11,start),fee_lines:[{id:87711}]},
+    {...row(13,start),fee_lines:[]},
+    {...row(17,start),fee_lines:[]},
+    {...row(19,start),fee_lines:[{id:87719}]},
+  ];
+  const ids = initial.map(entry=>entry.id);
+  const updated = [{...initial[0],fee_lines:[{id:87712}]},{...initial[1],date_modified_gmt:inside},initial[2],row(19,start)];
+  const run = selectedFees([initial,updated],ids);
+  const report = await prepareOrderFeeFootprintCsv(conn,{sourceIds:ids,fetcher:run.fetcher});
+  assert.deepEqual(report.counts,{present:0,absent:1,unverified:3});
+  assert.equal(report.files[0].csv,'source_order_id,fee_state\r\n"11","unverified"\r\n"13","unverified"\r\n"17","absent"\r\n"19","unverified"\r\n');
+
+  for (const [label,body] of [
+    ['missing ID',initial.slice(1)],
+    ['duplicate ID',[initial[0],initial[0],...initial.slice(2)]],
+    ['foreign ID',[...initial.slice(0,3),row(23,start)]],
+  ]) await t.test(label,async()=>{
+    const read = selectedFees([initial,body],ids);
+    await assert.rejects(prepareOrderFeeFootprintCsv(conn,{sourceIds:ids,fetcher:read.fetcher}),/every requested order ID/);
+    assert.equal(read.reads,2);
+  });
+  const invalid = selectedFees([],ids);
+  for (const sourceIds of [[],[11,11],[11,,13],[0],['11'],Array.from({length:101},(_,i)=>i+1)]) {
+    await assert.rejects(prepareOrderFeeFootprintCsv(conn,{sourceIds,fetcher:invalid.fetcher}),/distinct numeric/);
+  }
+  assert.equal(invalid.reads,0);
+  const stopped = selectedFees([initial],ids);
+  let stop = false;
+  await assert.rejects(prepareOrderFeeFootprintCsv(conn,{
+    sourceIds:ids,fetcher:stopped.fetcher,stop:()=>stop,progress:()=>{stop=true;},
+  }),/census stopped/);
+  assert.equal(stopped.reads,1);
+});
+
+test('full fee footprint rechecks the starting ID cohort and holds only uncertain fee rows', async () => {
+  const initial = records(101).map(entry=>({...entry,fee_lines:[]}));
+  initial[0].fee_lines = [{id:87711}];
+  delete initial[1].fee_lines;
+  const newer = [...initial.slice(0,100),{...initial[100],date_modified_gmt:inside},
+    {...row(309,inside),fee_lines:[{id:87712}]}];
+  const run = fixture(initial,({pass,reply})=>pass===2?reply(newer):undefined,feeFields);
+  const report = await prepareOrderFeeFootprintCsv(conn,{fetcher:run.fetcher});
+  assert.equal(report.sourceUpperId,303);
+  assert.equal(report.pages,2);
+  assert.equal(report.count,101);
+  assert.deepEqual(report.counts,{present:1,absent:98,unverified:2});
+  assert.match(report.files[0].csv,/^source_order_id,fee_state\r\n"3","present"\r\n"6","unverified"/);
+  assert.match(report.files[0].csv,/"303","unverified"\r\n$/);
+  assert.doesNotMatch(report.files[0].csv,/fixture-private|87711|87712|2026-01|"309"/);
+  assert.deepEqual(run.reads.map(({pass,page})=>[pass,page]),[[0,1],[1,1],[1,2],[2,1],[2,2]]);
+
+  const differentCohort = [{...initial[0],id:4},...initial.slice(1)];
+  const changed = fixture(initial,({pass,reply})=>pass===2?reply(differentCohort):undefined,feeFields);
+  await assert.rejects(prepareOrderFeeFootprintCsv(conn,{fetcher:changed.fetcher}),/IDs or revisions changed/);
 });

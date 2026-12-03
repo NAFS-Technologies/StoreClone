@@ -677,6 +677,11 @@ try{
           params.has('modified_after')||params.has('modified_before'))throw Error('Unexpected historical order source request');
        const absent={id:74,number:'74',status:'pending',currency:'USD',date_created_gmt:'2020-02-03T12:00:00',date_modified_gmt:'2020-02-03T12:00:00',total:'5.00'};
        orderSourceReads.push({fields,include});
+       if(fields==='id,date_modified_gmt,fee_lines.id'){
+         if(include!=='73,74'||params.get('per_page')!=='2'||params.get('order')!=='asc')throw Error('Unexpected exact fee request');
+         const rows=[present,absent].map(({id,date_modified_gmt})=>({id,date_modified_gmt,fee_lines:id===74?[{id:201}]:[]}));
+         return Response.json(rows,{headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
+       }
        if(fields==='id,date_modified_gmt'&&sessionStorage.getItem('mock-order-window')==='yes'){
          if(opts.cache!=='no-store'||include)throw Error('The exact order window must re-read the source census');
          const size=Number(params.get('per_page'));
@@ -1606,6 +1611,15 @@ try{
  assert.equal(totalsAudit[1].source_normalization_reason,'unreconciled_order_totals');
  assert.equal(totalsAudit[1].source_total_discrepancies,'shipping_total_mismatch|discount_total_mismatch|tax_total_mismatch|grand_total_mismatch');
  await page.evaluate(()=>sessionStorage.removeItem('mock-order-recheck'));
+ const beforeFeeAudit=await page.evaluate(()=>window.__orderSourceReads.length);
+ await field('Orders to audit','fee-ids');
+ await field('WooCommerce order IDs','74\n73');
+ await action('Audit selected order fees');
+ await page.getByText('1 with fees · 1 without fees · 0 unverified',{exact:true}).waitFor({state:'attached'});
+ const feeDownload=page.locator('s-button[download="storeclone-order-fee-footprint.csv"]');
+ assert.deepEqual(await csvRows(feeDownload),[{source_order_id:'73',fee_state:'absent'},{source_order_id:'74',fee_state:'present'}]);
+ const feeReads=await page.evaluate(start=>window.__orderSourceReads.slice(start),beforeFeeAudit);
+ assert.deepEqual(feeReads,Array(2).fill({fields:'id,date_modified_gmt,fee_lines.id',include:'73,74'}));
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);

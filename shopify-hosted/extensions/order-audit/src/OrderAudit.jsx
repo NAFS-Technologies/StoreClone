@@ -5,7 +5,7 @@ import {csvDownloadUrl} from '../../app-home/src/workspace.js';
 import {positiveId} from '../../app-home/src/values.js';
 import {prepareExactSourceOrderAuditCsv, prepareImportedOrderAuditCsv, prepareImportedOrderLineCsv, prepareOrderAuditCsv, prepareOrderContactAuditCsv} from './order-audit.js';
 import {prepareOrderWindowAuditCsv} from './order-window-audit.js';
-import {prepareExactOrderWindowAuditCsv} from './order-window-census.js';
+import {prepareExactOrderWindowAuditCsv, prepareOrderFeeFootprintCsv} from './order-window-census.js';
 import {prepareFilteredOrderWindowAuditCsv} from './order-filter-diagnostic.js';
 import {parseShopifyOrderReferenceIds, prepareShopifyOrderLineReferenceCsv, prepareShopifyOrderReferenceCsv} from './shopify-order-references.js';
 
@@ -40,6 +40,10 @@ function OrderAudit() {
   const linePreview = scope === 'lines';
   const references = scope === 'references';
   const exactSourceOrders = scope === 'source-ids';
+  const exactFees = scope === 'fee-ids';
+  const feeCensus = scope === 'fee-census';
+  const feeFootprint = exactFees || feeCensus;
+  const sourceIdScope = exactSourceOrders || exactFees;
   const shopifyLines = scope === 'shopify-lines';
   const filteredWindow = scope === 'filtered-window';
   const censusWindow = scope === 'census-window';
@@ -67,8 +71,8 @@ function OrderAudit() {
     if (!canAudit || running.current) return;
     clearReport();
     let ids;
-    if (references || exactSourceOrders) {
-      try { ids = exactSourceOrders ? parseSourceOrderIds(sourceOrderIds) : parseShopifyOrderReferenceIds(referenceIds); }
+    if (references || sourceIdScope) {
+      try { ids = sourceIdScope ? parseSourceOrderIds(sourceOrderIds) : parseShopifyOrderReferenceIds(referenceIds); }
       catch (cause) {
         setInputError(cause.message);
         return;
@@ -77,15 +81,15 @@ function OrderAudit() {
     running.current = true;
     stop.current = false;
     setBusy(true);
-    setStatus(nativeReferences ? 'Checking Shopify order access' : censusWindow ? 'Reading the starting WooCommerce order count' :
-      orderWindow ? 'Verifying the WooCommerce order datastore' : 'Checking historical order access');
+    setStatus(nativeReferences ? 'Checking Shopify order access' : censusWindow || feeCensus ? 'Reading the starting WooCommerce order count' :
+      exactFees ? 'Reading the selected WooCommerce order fee lines' : orderWindow ? 'Verifying the WooCommerce order datastore' : 'Checking historical order access');
     try {
-      const prepare = filteredWindow ? prepareFilteredOrderWindowAuditCsv : censusWindow ? prepareExactOrderWindowAuditCsv : orderWindow ? prepareOrderWindowAuditCsv :
+      const prepare = feeFootprint ? prepareOrderFeeFootprintCsv : filteredWindow ? prepareFilteredOrderWindowAuditCsv : censusWindow ? prepareExactOrderWindowAuditCsv : orderWindow ? prepareOrderWindowAuditCsv :
         references ? prepareShopifyOrderReferenceCsv : exactSourceOrders ? prepareExactSourceOrderAuditCsv : contactPreview ? prepareOrderContactAuditCsv :
         linePreview ? prepareImportedOrderLineCsv : scope === 'imported' ? prepareImportedOrderAuditCsv : prepareOrderAuditCsv;
       const options = {
         ...(orderWindow ? {modifiedAfter, modifiedBefore} : {}),
-        ...(exactSourceOrders ? {sourceIds:ids} : {}),
+        ...(sourceIdScope ? {sourceIds:ids} : {}),
         stop: () => stop.current,
         progress: ({phase, done, total}) => {
           if (!active.current || stop.current) return;
@@ -121,6 +125,8 @@ function OrderAudit() {
         shopifyLines ? 'Export Shopify order line IDs, SKUs, quantities, and native product and variant references.' :
         filteredWindow ? 'Check the WooCommerce date filter and re-read its returned order IDs. Keep the full order census for coverage verification.' :
         censusWindow ? 'Check all starting WooCommerce order IDs and re-read their modification times for the UTC window. Keep this dialog open until both passes finish.' :
+        feeCensus ? 'Check every starting WooCommerce order for fee lines. Keep this dialog open until both passes finish.' :
+        exactFees ? 'Check selected WooCommerce order IDs for fee lines. The CSV contains only order IDs and fee status.' :
         orderWindow ? 'Preview WooCommerce order IDs modified in a UTC window of up to seven days. This read-only check requires a supported HPOS datastore.' :
         exactSourceOrders ? 'Compare specific WooCommerce orders against Shopify. The CSV contains field verdicts and import prechecks for missing orders.' :
         contactPreview ? 'Preview phone and shipping recovery for previously imported orders. This is a read-only check.' :
@@ -132,6 +138,8 @@ function OrderAudit() {
         <s-option value="filtered-window">WooCommerce date filter check</s-option>
         <s-option value="census-window">Exact WooCommerce order ID census</s-option>
         <s-option value="source-ids">Exact WooCommerce order field audit</s-option>
+        <s-option value="fee-ids">Exact WooCommerce order fee audit</s-option>
+        <s-option value="fee-census">WooCommerce order fee census</s-option>
         <s-option value="imported">Previously imported StoreClone orders</s-option>
         <s-option value="lines">Imported order line items</s-option>
         <s-option value="contacts">Order contact recovery preview</s-option>
@@ -145,7 +153,7 @@ function OrderAudit() {
           onInput={event => { setReferenceIds(event.currentTarget.value); clearReport(); }} /> :
         shopifyLines ? null : connection ? <s-text>Source {connection.url}</s-text> :
           <WooConnect disabled={busy} source={source} setSource={setSource} session={session} setSession={setSession} onConnect={setConnection} />}
-      {exactSourceOrders && connection && <s-text-area label="WooCommerce order IDs" value={sourceOrderIds} rows={3} disabled={busy}
+      {sourceIdScope && connection && <s-text-area label="WooCommerce order IDs" value={sourceOrderIds} rows={3} disabled={busy}
         error={inputError} details="Separate up to 100 numeric order IDs with commas, spaces, or line breaks."
         onInput={event => { setSourceOrderIds(event.currentTarget.value); clearReport(); }} />}
       {orderWindow && connection && <>
@@ -156,7 +164,10 @@ function OrderAudit() {
       </>}
       {busy && <s-text>{status}</s-text>}
       {report && <>
-        {filteredWindow ? <>
+        {feeFootprint ? <>
+          <s-text>{report.counts.present} with fees · {report.counts.absent} without fees · {report.counts.unverified} unverified</s-text>
+          {!!report.counts.unverified && <s-banner tone="warning">Some fee projections were incomplete or changed during recheck.</s-banner>}
+        </> : filteredWindow ? <>
           <s-text>{report.count} candidate order IDs · {report.sourceTotal} source orders · WooCommerce {report.sourceVersion} HPOS</s-text>
           <s-text>{report.counts.older} before · {report.counts.window} in window · {report.counts.newer} after</s-text>
           <s-banner tone="info">Compare these candidates with the full order census before using them for sync.</s-banner>
@@ -189,15 +200,15 @@ function OrderAudit() {
           </> : <s-text>{report.counts.matched} matched · {report.counts.missing} missing · {report.counts.ambiguous} ambiguous · {report.counts.review} review</s-text>}
         </>}
         {file && <>
-          {report.files.length > 1 && <s-select label={nativeReferences ? 'Order reference CSV file' : linePreview ? 'Order line CSV file' : 'Order audit CSV file'} value={String(part)} onChange={event => setPart(Number(event.currentTarget.value))}>
+          {report.files.length > 1 && <s-select label={feeFootprint ? 'Order fee CSV file' : nativeReferences ? 'Order reference CSV file' : linePreview ? 'Order line CSV file' : 'Order audit CSV file'} value={String(part)} onChange={event => setPart(Number(event.currentTarget.value))}>
             {report.files.map((row, index) => <s-option key={row.name} value={String(index)}>File {index + 1} · {row.rows} {nativeReferences || linePreview ? 'order lines' : 'orders'}</s-option>)}
           </s-select>}
-          <s-button href={href} download={file.name}>{orderWindow ? 'Download order window CSV' : shopifyLines ? 'Download Shopify order line references CSV' : references ? 'Download order reference CSV' : linePreview ? 'Download order line CSV' : 'Download order audit CSV'}</s-button>
+          <s-button href={href} download={file.name}>{feeFootprint ? 'Download order fee CSV' : orderWindow ? 'Download order window CSV' : shopifyLines ? 'Download Shopify order line references CSV' : references ? 'Download order reference CSV' : linePreview ? 'Download order line CSV' : 'Download order audit CSV'}</s-button>
         </>}
       </>}
     </s-stack>
-    {canAudit && <s-button slot="primary-action" variant="primary" disabled={busy || references && !referenceIds.trim() || exactSourceOrders && !sourceOrderIds.trim() || orderWindow && (!modifiedAfter.trim() || !modifiedBefore.trim())} loading={busy} onClick={audit}>
-      {filteredWindow ? 'Check WooCommerce date filter' : censusWindow ? 'Audit exact order IDs' : orderWindow ? 'Preview order change window' : shopifyLines ? 'Audit Shopify order lines' : references ? 'Audit Shopify order references' : contactPreview ? 'Preview order contact recovery' :
+    {canAudit && <s-button slot="primary-action" variant="primary" disabled={busy || references && !referenceIds.trim() || sourceIdScope && !sourceOrderIds.trim() || orderWindow && (!modifiedAfter.trim() || !modifiedBefore.trim())} loading={busy} onClick={audit}>
+      {exactFees ? 'Audit selected order fees' : feeCensus ? 'Audit all order fees' : filteredWindow ? 'Check WooCommerce date filter' : censusWindow ? 'Audit exact order IDs' : orderWindow ? 'Preview order change window' : shopifyLines ? 'Audit Shopify order lines' : references ? 'Audit Shopify order references' : contactPreview ? 'Preview order contact recovery' :
         exactSourceOrders ? 'Audit selected order fields' : linePreview ? 'Audit imported order lines' : scope === 'imported' ? 'Audit previously imported orders' : 'Audit all historical orders'}
     </s-button>}
     <s-button slot="secondary-actions" onClick={() => { stop.current = true; globalThis.shopify.close(); }}>Close</s-button>
