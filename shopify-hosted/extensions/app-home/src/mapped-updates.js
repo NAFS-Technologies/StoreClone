@@ -270,7 +270,7 @@ export async function mappedProductAction(payload,query){
   }
   const changes=stockChanges(payload.quantities);
   if(changes.length){
-   const {inventorySetQuantities:r}=await query('mutation CutoverInventory($input:InventorySetQuantitiesInput!,$key:String!){inventorySetQuantities(input:$input) @idempotent(key:$key){inventoryAdjustmentGroup{changes{name quantityAfterChange}} userErrors{code field}}}',{input:{name:'available',reason:'correction',quantities:changes},key:idempotency()});
+   const {inventorySetQuantities:r}=await query('mutation CutoverInventory($input:InventorySetQuantitiesInput!,$key:String!){inventorySetQuantities(input:$input) @idempotent(key:$key){inventoryAdjustmentGroup{__typename} userErrors{field}}}',{input:{name:'available',reason:'correction',quantities:changes},key:idempotency()});
    if(r?.userErrors?.length||!r?.inventoryAdjustmentGroup)throw Error(translate('z6r'));
   }
   const {product:actual}=await query(PRODUCT,{id:payload.id});verifyIdentity(actual,payload.origin,payload.sourceId);
