@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {applyHistoricalOrders, parseHistoricalOrderIds, previewHistoricalOrders} from '../shopify-hosted/extensions/additional-data-action/src/historical-order-pilot.js';
+import {normalizeOrder} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
 import {customerSourceTag} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 import {shopifyOrderIndexFixture} from './helpers/shopify-order-index-fixture.mjs';
@@ -169,6 +170,75 @@ test('late customer association drift holds under the native claim and the previ
  assert.deepEqual((await run.apply(approved,[41])).results.map(row=>[row.sourceId,row.status]),[[41,'held']]);
  assert.equal(run.creates.length,0);
  assert.equal(JSON.parse(run.fields.get('history_pending_v1').value).pending,null);
+});
+
+test('exact orders hold contact data that cannot be preserved',async t=>{
+ const address={last_name:'Fixture',address_1:'Sample Road',country:'US'};
+ const truncatedPhone='+12025550197'.padEnd(255,' ')+'invalid';
+ const cases=[
+  ['invalid billing email',{billing:{email:'not an email'}}],
+  ['invalid billing phone',{billing:{phone:'01812BAD',country:'BD'}}],
+  ['numeric billing phone',{billing:{phone:12025550197}}],
+  ['invalid shipping phone',{shipping:{...address,phone:'invalid'}}],
+  ['partial billing address',{billing:{city:'Austin',country:'US',phone:'+12025550197'}}],
+  ['partial shipping address',{shipping:{last_name:'Fixture',country:'US',postcode:'78701'}}],
+  ['shipping phone without a postal address',{shipping:{phone:'+12025550197'}}],
+  ['numeric shipping postcode',{shipping:{...address,postcode:78701}}],
+  ['numeric shipping recipient',{shipping:{...address,first_name:12}}],
+  ['truncated billing email',{billing:{email:'a@'+'x'.repeat(249)+'.org.example'}}],
+  ['truncated billing phone',{billing:{phone:truncatedPhone}}],
+  ['truncated shipping phone',{shipping:{...address,phone:truncatedPhone}}],
+  ['truncated address line',{shipping:{...address,address_1:'x'.repeat(256)}}],
+  ['truncated postal code',{shipping:{...address,postcode:'1'.repeat(31)}}],
+ ];
+ for(const [label,sourceFields] of cases)await t.test(label,async()=>{
+  const run=fixture();
+  Object.assign(run.orders[0],sourceFields);
+  assert.equal((await run.preview([41])).rows[0].status,'held');
+  assert.equal(run.fields.size,0);
+  assert.equal(run.creates.length,0);
+ });
+});
+
+test('full contact checks preserve address names and earlier financial and date errors',()=>{
+ const row={...sourceOrder(41),shipping:{first_name:'Fixture',address_1:'Sample Road',country:'US'}};
+ const flags={completeContact:true};
+ const {input}=normalizeOrder(row,'test-owner','BDT',flags);
+ assert.deepEqual(input.shippingAddress,{lastName:'Fixture',address1:'Sample Road',countryCode:'US'});
+ const contactLoss={...row,shipping:{...row.shipping,postcode:78701}};
+ assert.throws(()=>normalizeOrder({...contactLoss,total:'11.00'},'test-owner','BDT',flags),/totals do not reconcile/);
+ assert.throws(()=>normalizeOrder({...contactLoss,date_paid_gmt:'not a date'},'test-owner','BDT',flags),/dates are invalid/);
+});
+
+test('empty postal placeholders replay cleanly and a later contact loss holds the existing order',async()=>{
+ const run=fixture();
+ Object.assign(run.orders[0],{
+  billing:{phone:' ',email:'',country:'US',last_name:'Fixture'},
+  shipping:{first_name:'Fixture',country:'US',address_1:' ',postcode:''},
+ });
+ const preview=await run.preview([41]);
+ assert.equal(preview.rows[0].status,'ready');
+ assert.equal(preview.guestContactCaveat,undefined);
+ assert.equal((await run.apply(preview,[41])).results[0].status,'created');
+ assert.equal((await run.preview([41])).rows[0].status,'already_present');
+ run.orders[0].billing.phone='invalid';
+ assert.equal((await run.preview([41])).rows[0].status,'held');
+ assert.equal(run.creates.length,1);
+});
+
+test('a historical guest order with only a valid billing phone remains ready and replays',async()=>{
+ const run=fixture();
+ run.orders[0].billing={phone:'01712345678',country:'BD'};
+ const preview=await run.preview([41]);
+ assert.equal(preview.rows[0].status,'ready');
+ assert.deepEqual(preview.rows[0].sourceStatus,{paid:true,fulfilled:true});
+ assert.match(preview.guestContactCaveat,/may create a customer profile/);
+ const result=await run.apply(preview,[41]);
+ assert.equal(result.results[0].status,'created');
+ assert.equal(run.creates[0].order.phone,'+8801712345678');
+ assert.equal(run.creates[0].order.billingAddress,undefined);
+ assert.equal((await run.preview([41])).rows[0].status,'already_present');
+ assert.equal(run.creates.length,1);
 });
 
 test('exact order preview and confirmation hold a registered customer without its source tag',async()=>{
