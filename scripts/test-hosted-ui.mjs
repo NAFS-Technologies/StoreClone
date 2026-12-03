@@ -67,6 +67,11 @@ try{
    const catalogAction=location.pathname==='/catalog-audit';
    const targetedLinkAction=location.pathname==='/targeted-product-links';
    const additionalAction=location.pathname==='/additional-data-action';
+   const customerMigrationFixture=additionalAction&&sessionStorage.getItem('mock-customer-migration')==='yes';
+   const customerMigrationKeys=new Set(['full_run_v2','history_pending_v1','customer_resume_v1']);
+   const customerMigrationFields=JSON.parse(sessionStorage.getItem('mock-customer-migration-fields')||'{}');
+   const customerMigrationProfiles=JSON.parse(sessionStorage.getItem('mock-customer-migration-profiles')||'[]');
+   const customerMigrationOwner='gid://shopify/AppInstallation/1';
    const orderAction=location.pathname==='/order-audit';
    const recoveryAction=location.pathname==='/order-contact-recovery';
    const orderPage=orderAction||recoveryAction;
@@ -401,7 +406,7 @@ try{
        else if((query.startsWith('query ReadAppField')&&variables.key==='woo_connection_v1'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:JSON.parse(localStorage.getItem('mock-woo-connection'))}};
        else if((query.startsWith('mutation WriteAppField')&&variables.fields[0].key==='woo_connection_v1')){const {value,compareDigest}=variables.fields[0];if(compareDigest!==(JSON.parse(localStorage.getItem('mock-woo-connection'))?.compareDigest??null))throw Error('Woo digest mismatch');const metafield={value,compareDigest:value};localStorage.setItem('mock-woo-connection',JSON.stringify(metafield));data={metafieldsSet:{metafields:[metafield],userErrors:[]}}}
        else if((query.startsWith('mutation WriteAppField')&&variables.fields[0].key==='workspace_v1')){const f=variables.fields[0];if(f.compareDigest!==digest)throw Error('Checkpoint digest mismatch');saved=JSON.parse(f.value);window.__saved=saved;digest='r'+(++rev);data={metafieldsSet:{metafields:[{compareDigest:digest}],userErrors:[]}}}
-       else if(query.startsWith('query HistoryPermissions'))data={shop,currentAppInstallation:{accessScopes:orderAction?historicalScopes:['write_customers','write_products','read_orders','read_all_orders','write_content',...(isCutover()?['write_orders']:[])].map(handle=>({handle}))}};
+       else if(query.startsWith('query HistoryPermissions'))data={shop,currentAppInstallation:{id:customerMigrationOwner,accessScopes:orderAction?historicalScopes:['write_customers','write_products','read_orders','read_all_orders','write_content',...(isCutover()?['write_orders']:[])].map(handle=>({handle}))}};
        else if(query.startsWith('query WooReconcilePages'))data={pages:closedPage(catalogAction?[auditPage]:wordpressPage?[wordpressPage]:[])};
        else if(query.startsWith('query WooReconcileArticles'))data={articles:closedPage([])};
        else if(query.startsWith('query WooMediaLookup')){
@@ -434,6 +439,37 @@ try{
          }])}};
        }
        else if(query.startsWith('query HistoryVariants')&&isOrderAuditFixture())data={product:{...orderCatalogProduct,hasOnlyDefaultVariant:true,variants:{nodes:[{...linkVariant,inventoryItem:{requiresShipping:true}}],pageInfo:{hasNextPage:false}}}};
+       else if(customerMigrationFixture&&query.startsWith('query ReadAppField')&&customerMigrationKeys.has(variables.key)){
+        data={currentAppInstallation:{id:customerMigrationOwner,metafield:customerMigrationFields[variables.key]||null}};
+       }
+       else if(customerMigrationFixture&&query.startsWith('mutation WriteAppField')&&variables.fields.every(row=>customerMigrationKeys.has(row.key))){
+        const fields=variables.fields;
+        if(fields.some(row=>row.ownerId!==customerMigrationOwner||row.namespace!=='storeclone'||row.type!=='json'||
+          row.compareDigest!==(customerMigrationFields[row.key]?.compareDigest??null)))throw Error('Unexpected customer migration CAS');
+        const metafields=fields.map(row=>customerMigrationFields[row.key]={value:row.value,compareDigest:crypto.randomUUID()});
+        sessionStorage.setItem('mock-customer-migration-fields',JSON.stringify(customerMigrationFields));
+        const historyState=fields.find(row=>row.key==='history_pending_v1');
+        if(historyState&&JSON.parse(historyState.value).cursor?.outcomes==='c'&&sessionStorage.getItem('mock-customer-migration-pause')==='yes'){
+         sessionStorage.removeItem('mock-customer-migration-pause');
+         await new Promise(resolve=>{window.__continueCustomerMigration=resolve});
+        }
+        data={metafieldsSet:{metafields,userErrors:[]}};
+       }
+       else if(customerMigrationFixture&&query.startsWith('query HistoryCustomer')){
+        data={customers:closedPage(customerMigrationProfiles.filter(profile=>variables.q.includes('email:'+JSON.stringify(profile.defaultEmailAddress.emailAddress))||
+         profile.tags.some(tag=>variables.q.includes('tag:'+JSON.stringify(tag)))))};
+       }
+       else if(customerMigrationFixture&&query.startsWith('query MergeCustomer'))data={customer:customerMigrationProfiles.find(row=>row.id===variables.id)||null};
+       else if(customerMigrationFixture&&query.startsWith('mutation HistoryCustomerCreate')){
+        const {input}=variables;
+        if(customerMigrationProfiles.some(row=>row.defaultEmailAddress.emailAddress===input.email))throw Error('Duplicate fixture customer');
+        const profile={id:'gid://shopify/Customer/'+(810+customerMigrationProfiles.length),firstName:input.firstName,lastName:input.lastName,
+         tags:input.tags,defaultEmailAddress:{emailAddress:input.email},addressesV2:closedPage([])};
+        customerMigrationProfiles.push(profile);
+        sessionStorage.setItem('mock-customer-migration-profiles',JSON.stringify(customerMigrationProfiles));
+        writes.push({customer:profile.id});
+        data={customerCreate:{customer:{id:profile.id},userErrors:[]}};
+       }
        else if((query.startsWith('query ReadAppField')&&variables.key==='full_run_v2'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:fullRun?{value:JSON.stringify(fullRun),compareDigest:fullDigest}:null}};
        else if((query.startsWith('mutation WriteAppField')&&variables.fields[0].key==='full_run_v2')){const f=variables.fields[0];if(f.compareDigest!==fullDigest)throw Error('Full run checkpoint mismatch');fullRun=JSON.parse(f.value);fullDigest='f'+(++fullRev);data={metafieldsSet:{metafields:[{compareDigest:fullDigest}],userErrors:[]}}}
        else if((query.startsWith('query ReadAppField')&&variables.key==='history_pending_v1'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:history?{value:JSON.stringify(history),compareDigest:historyDigest}:null}};
@@ -624,6 +660,10 @@ try{
        const params=new URL(url).searchParams,per=Number(params.get('per_page')),page=Number(params.get('page'));
        const billing=customerAction||districtAction?{address_1:'District Fixture Road',city:'Dhaka',country:'BD',state:'BD-13',postcode:'1207'}:{};
        let rows=[{id:1,email:'fixture@example.com',first_name:'Test',last_name:'Person',billing,shipping:{}}];
+       if(customerMigrationFixture){
+        if(opts.cache!=='no-store'||params.get('orderby')!=='id'||params.get('order')!=='asc')throw Error('Unexpected customer migration source request');
+        rows=[1,2].map(id=>({id,email:'customer-resume-'+id+'@example.test',first_name:'Fixture',last_name:'Person',billing:{},shipping:{}}));
+       }
        if(districtAction){
         rows.push({id:2,email:'other-district@example.test',first_name:'Test',last_name:'Person',shipping:{},
          billing:{...billing,address_1:'Other District Fixture Road'}});
@@ -1762,6 +1802,56 @@ try{
  await action('Import selected records');
  await page.getByText('1 created · 0 skipped · 1 review',{exact:true}).waitFor({state:'attached'});
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{page:'wp-guide'}]);
+ await page.evaluate(()=>{
+  sessionStorage.setItem('mock-customer-migration','yes');
+  sessionStorage.setItem('mock-customer-migration-pause','yes');
+ });
+ const connectCustomerMigration=async()=>{
+  await page.goto(base+'/additional-data-action');await heading('Additional WooCommerce data');
+  await action('Customer migration');await heading('Customer migration');
+  await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+  await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+  await action('Continue to data selection');
+ };
+ const confirmCustomerMigration=async(button)=>{
+  await action('Review customer migration');
+  await page.getByText('Import customers · 2 source customers',{exact:true}).waitFor({state:'attached'});
+  await field('I confirm this source and Shopify destination',true);
+  await action(button);
+ };
+ await connectCustomerMigration();
+ await field('Match existing Shopify customers first',false);
+ await field('Preserve WooCommerce address districts',false);
+ await confirmCustomerMigration('Start customer migration');
+ await page.waitForFunction(()=>typeof window.__continueCustomerMigration==='function');
+ await action('Pause migration');
+ await page.evaluate(()=>window.__continueCustomerMigration());
+ await page.getByText('Customer migration paused',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[{customer:'gid://shopify/Customer/810'}]);
+ const customerOwnedProfile=await page.evaluate(()=>{
+  const [owner]=JSON.parse(sessionStorage.getItem('mock-customer-migration-profiles'));
+  sessionStorage.setItem('mock-customer-migration-profiles',JSON.stringify([{...owner,id:'gid://shopify/Customer/899'}]));
+  return owner;
+ });
+ await connectCustomerMigration();
+ await confirmCustomerMigration('Resume customer migration');
+ await page.getByText('The saved customer migration evidence did not match current records.',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.evaluate(owner=>sessionStorage.setItem('mock-customer-migration-profiles',JSON.stringify([owner])),customerOwnedProfile);
+ await connectCustomerMigration();
+ await confirmCustomerMigration('Resume customer migration');
+ await page.getByText('Customer migration complete',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[{customer:'gid://shopify/Customer/811'}]);
+ await connectCustomerMigration();
+ await field('Match existing Shopify customers first',false);
+ await field('Preserve WooCommerce address districts',false);
+ await confirmCustomerMigration('Start customer migration');
+ await page.getByText('Import customers · 2 of 2 processed · 0 saved · 2 skipped · 0 for review',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('Customer migration complete',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.evaluate(()=>{
+  for(const key of ['mock-customer-migration','mock-customer-migration-fields','mock-customer-migration-profiles'])sessionStorage.removeItem(key);
+ });
  await page.goto(base+'/cutover');await heading('Final cutover');
  await page.getByText('Audit all order dates. Back up the source, freeze edits and checkout, and pause automations.',{exact:true}).waitFor({state:'attached'});
  await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
@@ -1783,7 +1873,7 @@ try{
  await action('Disconnect source');
  await page.locator('s-text-field[label="Passphrase (16–256 characters)"]').waitFor({state:'attached'});
  assert.deepEqual(errors,[]);
- console.log('PASS: catalog confirmation, saved connection, native audit CSVs, targeted catalog updates, cutover preview, and WordPress draft readback (mocked Shopify host).');
+ console.log('PASS: catalog confirmation, saved connection, native audit CSVs, targeted catalog updates, customer pause and replay, cutover preview, and WordPress draft readback (mocked Shopify host).');
 }finally{
  try{await browser?.close()}
  finally{await new Promise(r=>server.close(r))}

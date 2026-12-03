@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
-import {scanAdditional,executeAdditional,executeAdditionalSeries,additionalCsv,clearHistoryLock,customerAudit,orderProductMappings} from '../shopify-hosted/extensions/app-home/src/additional.js';
+import {scanAdditional,executeAdditional,executeAdditionalSeries,additionalCsv,clearHistoryLock,customerAudit,orderProductMappings,readCustomerResumeOwner} from '../shopify-hosted/extensions/app-home/src/additional.js';
 import {normalizeCustomer,normalizeOrder,reviewExport,refundExport,exportCsv} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
 import {addressKey} from '../shopify-hosted/extensions/app-home/src/mapped-updates.js';
 import {shopifyCustomerFixture} from './helpers/shopify-customer-fixture.mjs';
 import {shopifyOrderIndexFixture} from './helpers/shopify-order-index-fixture.mjs';
 import {customerSourceTag,fingerprint} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
+import {commitCustomerProof,newCustomerProof,verifyCommittedCustomerProof} from '../shopify-hosted/extensions/app-home/src/customer-resume-proof.js';
 
 const conn=connection('https://source.example.com','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
 const shop={myshopifyDomain:'target.myshopify.com',currencyCode:'BDT'};
@@ -594,4 +595,186 @@ test('full migration stops on count drift, overlap and explicit pause, without r
  const summary=await executeAdditionalSeries(first,conn,{confirmed:true,query:m.query,fetcher,stop:()=>true});
  assert.equal(summary.state,'paused');assert.equal(summary.nextPage,1);assert.equal(m.writes,0);
  await assert.rejects(executeAdditionalSeries(first,conn,{query:m.query,fetcher}),/confirmed/);
+});
+
+test('targeted customer witness refuses a deleted or replaced settled owner',async t=>{
+ const runId='aaaaaaaa-0000-4000-8000-000000000001',gid='gid://shopify/Customer/1';
+ const resumeKey=await fingerprint([runId,'customers',1]),fetcher=source([customer]);
+ for(const scenario of ['created','owned skip'])await t.test(scenario,async()=>{
+  const m=mock();
+  let nativeOwner=gid;
+  const query=async(document,variables)=>{
+   const result=await m.query(document,variables);
+   if(document.startsWith('query HistoryCustomer')){
+    result.customers.nodes=result.customers.nodes.flatMap(node=>nativeOwner?[{...node,id:nativeOwner}]:[]);
+   }
+   return result;
+  };
+  const plan=await scanAdditional(conn,{entity:'customers',authorized:true},query,fetcher);
+  const execute=(p,opts={})=>executeAdditional(p,{query,fetcher,sourceConnection:conn,confirmed:true,...opts});
+  if(scenario==='owned skip')await execute(plan);
+  const witnessed={...plan,settledCustomerWitness:{runId}};
+  assert.equal((await execute(witnessed,{resumeKey}))[0].status,scenario==='created'?'created':'skipped');
+  assert.equal(m.stored.cursor.customerProof.kinds,scenario==='created'?'3':'2');
+  assert.doesNotMatch(JSON.stringify(m.stored.cursor),/gid:\/\/shopify\/Customer|test@example|123 Demo/);
+  witnessed.settledCustomerWitness.requireExistingCursor=true;
+  assert.equal((await execute(witnessed,{resumeKey}))[0].status,scenario==='created'?'created':'skipped');
+  nativeOwner=null;
+  await assert.rejects(execute(witnessed,{resumeKey}),/evidence did not match/);
+  nativeOwner='gid://shopify/Customer/2';
+  await assert.rejects(execute(witnessed,{resumeKey}),/evidence did not match/);
+  assert.equal(m.writes,1);
+ });
+});
+
+test('targeted customer witness retains district created-with-review and holds missing native metadata',async()=>{
+ const runId='aaaaaaaa-0000-4000-8000-000000000002';
+ const resumeKey=await fingerprint([runId,'customers',1]),fetcher=source([districtCustomer]);
+ let drift=false;
+ const {m,query,writes}=districtDestination(profile=>{if(drift)profile.wooDistricts=null;});
+ const scan=()=>scanAdditional(conn,districtScope,query,fetcher);
+ const execute=async requireExistingCursor=>executeAdditional({...await scan(),settledCustomerWitness:{runId,requireExistingCursor}},
+  {query,fetcher,sourceConnection:conn,confirmed:true,resumeKey});
+ assert.equal((await execute(false))[0].status,'review');
+ assert.equal(m.stored.cursor.customerProof.kinds,'1');
+ assert.equal(m.stored.cursor.outcomes,'r');
+ assert.equal((await execute(true))[0].status,'review');
+ const merge=await scanAdditional(conn,{entity:'customer_merge',authorized:true,options:{pairedCustomers:true}},query,fetcher);
+ assert.ok(merge.records[0].issue);
+ assert.deepEqual(await readCustomerResumeOwner(merge,merge.records[0],1,{query,customerRow:(await scan()).records[0]}),
+  {proven:true,ownerId:'gid://shopify/Customer/1'});
+ drift=true;
+ await assert.rejects(execute(true),/evidence did not match/);
+ assert.deepEqual(writes,['HistoryCustomerCreate']);
+});
+
+test('targeted customer witness fails closed on missing or legacy settlement evidence and preserves ordinary calls',async()=>{
+ const runId='aaaaaaaa-0000-4000-8000-000000000003',fetcher=source([customer]);
+ const resumeKey=await fingerprint([runId,'customers',1]),m=mock();
+ const plan=await scanAdditional(conn,{entity:'customers',authorized:true},m.query,fetcher);
+ const execute=p=>executeAdditional(p,{query:m.query,fetcher,sourceConnection:conn,confirmed:true,resumeKey});
+ const witnessed={...plan,settledCustomerWitness:{runId,requireExistingCursor:true}};
+ await assert.rejects(execute(witnessed),/source.*changed/i);
+ assert.equal(m.stored,null);
+ assert.equal((await execute(plan))[0].status,'created');
+ assert.equal(m.stored.cursor.customerProof,undefined);
+ await assert.rejects(execute(witnessed),/evidence did not match/);
+ assert.equal((await execute(plan))[0].status,'created');
+ assert.equal(m.writes,1);
+});
+
+test('targeted customer witness and outcome do not advance after failed settlement CAS',async()=>{
+ const runId='aaaaaaaa-0000-4000-8000-000000000004',fetcher=source([customer]);
+ const resumeKey=await fingerprint([runId,'customers',1]),m=mock();
+ let rejected=0;
+ const query=(document,variables)=>{
+  if(document.startsWith('mutation WriteAppField')){
+   const claim=JSON.parse(variables.fields[0].value);
+   if(claim.cursor?.outcomes==='c'){
+    assert.equal(claim.pending,null);
+    assert.equal(claim.cursor.customerProof.kinds,'3');
+    rejected++;
+    return {metafieldsSet:{metafields:[],userErrors:[{code:'STALE_OBJECT'}]}};
+   }
+  }
+  return m.query(document,variables);
+ };
+ const plan={...await scanAdditional(conn,{entity:'customers',authorized:true},query,fetcher),settledCustomerWitness:{runId}};
+ const execute=()=>executeAdditional(plan,{query,fetcher,sourceConnection:conn,confirmed:true,resumeKey});
+ assert.deepEqual(await execute(),[{position:1,status:'review'}]);
+ assert.equal(m.writes,1);
+ assert.equal(rejected,1);
+ assert.equal(m.stored.pending.token,plan.records[0].token);
+ assert.equal(m.stored.cursor.outcomes,'');
+ assert.equal(m.stored.cursor.customerProof.kinds,'');
+ await assert.rejects(execute(),/reconciliation/);
+});
+
+test('targeted customer merge witness distinguishes settled owner, true deferral and review',async()=>{
+ const runId='aaaaaaaa-0000-4000-8000-000000000005';
+ const ids=[1,2,3],rows=ids.map(id=>({...customer,id,email:'customer'+id+'@example.test',billing:{},shipping:{}}));
+ const fetcher=source(rows),resumeKey=await fingerprint([runId,'customer_merge',1]),m=mock();
+ const gid=n=>'gid://shopify/Customer/'+n;
+ const profiles=await Promise.all(rows.map(async row=>{
+  const tags=[await customerSourceTag(conn.url,row.id)];
+  return {...shopifyCustomerFixture(gid(row.id),{email:row.email,firstName:row.first_name,tags}),updatedAt:'2026-12-03T00:00:00Z'};
+ }));
+ let native=[profiles[0],profiles[2],{...profiles[2],id:gid(30)}],writes=0;
+ const query=(document,variables)=>{
+  if(document.startsWith('query HistoryCustomer'))return {customers:{nodes:native.filter(profile=>
+   variables.q.includes(JSON.stringify(profile.defaultEmailAddress.emailAddress))||
+   profile.tags.some(tag=>variables.q.includes(JSON.stringify(tag)))),pageInfo:{hasNextPage:false}}};
+  if(document.startsWith('query MergeCustomer'))return {customer:structuredClone(native.find(profile=>profile.id===variables.id))};
+  if(document.startsWith('mutation MergeCustomerUpdate')){
+   const {id,...patch}=variables.input;
+   const profile=native.find(profile=>profile.id===id);
+   Object.assign(profile,patch);writes++;
+   return {customerUpdate:{customer:structuredClone(profile),userErrors:[]}};
+  }
+  return m.query(document,variables);
+ };
+ const scan=()=>scanAdditional(conn,{entity:'customer_merge',authorized:true,options:{pairedCustomers:true}},query,fetcher);
+ const execute=async requireExistingCursor=>executeAdditional({
+  ...await scan(),
+  settledCustomerWitness:{runId,requireExistingCursor}},
+  {query,fetcher,sourceConnection:conn,confirmed:true,resumeKey});
+ assert.deepEqual((await execute(false)).map(x=>x.status),['created','skipped','review']);
+ assert.equal(m.stored.cursor.customerProof.kinds,'310');
+ assert.deepEqual((await execute(true)).map(x=>x.status),['created','skipped','review']);
+ const proof=commitCustomerProof(newCustomerProof(runId),'customer_merge',1,m.stored.cursor.customerProof,3);
+ const settled=await scan();
+ assert.deepEqual(await verifyCommittedCustomerProof(proof,1,settled,(row,_entity,kind)=>readCustomerResumeOwner(settled,row,kind,{query})),
+  new Map([[1,gid(1)],[2,null],[3,'review']]));
+ native[0]={...profiles[0],id:gid(10)};
+ await assert.rejects(execute(true),/evidence did not match/);
+ native[0]=profiles[0];
+ native.push(profiles[1]);
+ await assert.rejects(execute(true),/evidence did not match|source.*changed/i);
+ assert.equal(writes,1);
+});
+
+test('targeted customer witness holds a changed source projection with the same row count and IDs',async()=>{
+ const runId='aaaaaaaa-0000-4000-8000-000000000006',m=mock(),rows=[customer];
+ const resumeKey=await fingerprint([runId,'customers',1]),fetcher=source(rows);
+ const execute=async requireExistingCursor=>executeAdditional({
+  ...await scanAdditional(conn,{entity:'customers',authorized:true},m.query,fetcher),
+  settledCustomerWitness:{runId,requireExistingCursor}},
+  {query:m.query,fetcher,sourceConnection:conn,confirmed:true,resumeKey});
+ assert.equal((await execute(false))[0].status,'created');
+ rows[0]={...customer,last_name:'Synthetic changed source'};
+ await assert.rejects(execute(true),/evidence did not match/);
+ assert.equal(m.writes,1);
+});
+
+test('targeted engine rechecks the active lease after acquiring either legacy or witnessed native claims',async t=>{
+ for(const witnessed of [false,true])await t.test(witnessed?'witnessed':'legacy',async()=>{
+  const runId='aaaaaaaa-0000-4000-8000-000000000007',m=mock(),fetcher=source([customer]);
+  const base=await scanAdditional(conn,{entity:'customers',authorized:true},m.query,fetcher);
+  const resumeKey=witnessed?await fingerprint([runId,'customers',1]):undefined;
+  const plan={...base,...(witnessed?{settledCustomerWitness:{runId}}:{}),beforeAdditionalMutation:async()=>{
+   assert.equal(m.stored.pending.token,base.records[0].token);
+   assert.equal(m.writes,0);
+   throw Error('Synthetic lease conflict');
+  }};
+  await assert.rejects(executeAdditional(plan,{query:m.query,fetcher,sourceConnection:conn,confirmed:true,resumeKey}),/migration may be running/);
+  assert.equal(m.stored.pending,null);
+  assert.equal(m.stored.cursor?.outcomes,witnessed?'':undefined);
+  assert.equal(m.writes,0);
+ });
+});
+
+test('targeted customer creation holds a merged owner deleted after proof and retains prior merge reviews',async()=>{
+ const runId='aaaaaaaa-0000-4000-8000-000000000008',m=mock(),fetcher=source([customer]);
+ const resumeKey=await fingerprint([runId,'customers',1]);
+ const scanned=await scanAdditional(conn,{entity:'customers',authorized:true,options:{pairedCustomers:true}},m.query,fetcher);
+ const plan={...scanned,settledCustomerWitness:{runId},pairedCustomerOwners:new Map([[1,'gid://shopify/Customer/1']])};
+ const execute=()=>executeAdditional(plan,{query:m.query,fetcher,sourceConnection:conn,confirmed:true,resumeKey});
+ await assert.rejects(execute(),/source.*changed/i);
+ assert.equal(m.stored.pending,null);
+ assert.equal(m.stored.cursor.outcomes,'');
+ assert.equal(m.writes,0);
+ plan.pairedCustomerOwners.set(1,'review');
+ assert.equal((await execute())[0].status,'review');
+ assert.equal(m.stored.cursor.customerProof.kinds,'0');
+ assert.equal(m.writes,0);
 });

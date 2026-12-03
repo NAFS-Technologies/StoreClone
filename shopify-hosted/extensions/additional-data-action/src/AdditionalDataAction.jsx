@@ -4,12 +4,16 @@ import {adminQuery,destinationLocations} from '../../app-home/src/admin.js';
 import {FullMigration} from '../../app-home/src/FullMigration.jsx';
 import {translate} from '../../app-home/src/i18n.js';
 import {readState,unfinished} from '../../app-home/src/state.js';
+import {NativeAdditionalContext} from '../../app-home/src/native-additional-context.js';
+import {CustomerMigration} from './CustomerMigration.jsx';
+import {readCustomerMigration} from './customer-migration.js';
 
 export default async()=>render(<AdditionalDataAction/>,document.body);
 
 function AdditionalDataAction(){
  const [context,setContext]=useState(null),[error,setError]=useState(''),[attempt,retry]=useState(0);
  const [wooSession,setWooSession]=useState(null);
+ const [customers,setCustomers]=useState(false);
 
  useEffect(()=>{
   let active=true;
@@ -24,7 +28,15 @@ function AdditionalDataAction(){
   return()=>{active=false};
  },[attempt]);
 
- if(context)return <FullMigration {...context} targeted action wooSession={wooSession} setWooSession={setWooSession}/>;
+ if(context){
+  if(customers)return <CustomerMigration {...context} wooSession={wooSession} setWooSession={setWooSession} onBack={()=>setCustomers(false)}/>;
+  const nativeControls={open:()=>setCustomers(true),checkWrite:async()=>{
+    if(await readCustomerMigration())throw Error('Resume the saved customer migration before importing another source page.');
+  }};
+  return <NativeAdditionalContext.Provider value={nativeControls}>
+   <FullMigration {...context} targeted action wooSession={wooSession} setWooSession={setWooSession}/>
+  </NativeAdditionalContext.Provider>;
+ }
  return <s-admin-action heading={translate('z28')}>
   {error?<s-banner tone="critical">{error}</s-banner>:<s-spinner accessibilityLabel={translate('yy23')}/>}
   {error&&<s-button slot="primary-action" variant="primary" onClick={()=>{setError('');retry(n=>n+1)}}>Retry</s-button>}

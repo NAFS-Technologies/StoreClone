@@ -21,8 +21,11 @@ import {normalizeCustomer,normalizeCustomerForImport,unmappedCustomerAuditFields
 import {customerDistrictProjection,districtInput,customerDistrictAudit,emptyDistrictChecks,reviewDistrictChecks} from './customer-districts.js';
 import {confirmRenamedProduct,findRenamedProduct} from './renamed-product-link.js';
 import {createShopifyOrderMarkerGuard} from './shopify-order-markers.js';
+import {createCustomerWitness,observeCustomerOwner} from './customer-resume-witness.js';
 
 // Standalone preview and collection selection belong to the Admin actions.
+const customerWitnessTarget=typeof STORECLONE_SINGLE_PAGE==='undefined'||STORECLONE_SINGLE_PAGE;
+const mutationHeld=issue=>Object.assign(Error(translate(issue)),{code:'STORECLONE_MUTATION_HELD'});
 const standaloneAdditional=typeof STORECLONE_APP_HOME==='undefined'||!STORECLONE_APP_HOME;
 const productLinkScope=typeof STORECLONE_TARGETED_PRODUCT_LINKS==='undefined'||STORECLONE_TARGETED_PRODUCT_LINKS;
 export const modules={customers:translate('r2'),orders:translate('r3'),reviews:translate('r4'),refund_archive:translate('r5'),coupons:translate('r6'),pages:translate('r7'),posts:translate('r8'),redirects:translate('r9'),product_updates:translate('ra'),collection_merge:translate('z33'),customer_merge:translate('rb'),orders_audit:translate('rc'),category_menu:translate('rd'),media:translate('re'),configuration:translate('rf'),...(productLinkScope?{product_links:translate('z62a')}:{})};
@@ -576,6 +579,27 @@ async function findCustomer(query,mail,tag,phone,knownGuest){
  throw Error(translate('zz'));
 }
 async function exactCustomer(...args){return (await findCustomer(...args))?.id??null;}
+export async function readCustomerResumeOwner(plan,row,kind,{query=adminQuery,stop=()=>false,customerRow}={}){
+ if(!customerWitnessTarget||!row||![1,2,3].includes(kind))throw Error(translate('z4k'));
+ if(stop())throw Error(translate('y1t'));
+ const p=row.payload;
+ if(plan.entity==='customer_merge'){
+  if(kind===1){
+   // A provisionally deferred merge can now have an owner created by the paired customer pass.
+   const input=customerRow?.payload?.input;
+   if(!p&&!input)throw Error(translate('z4k'));
+   const id=await (p?exactCustomer(query,p.mail,p.sourceTag,p.phone):exactCustomer(query,input.email,input.tags?.[0],input.phone));
+   return {proven:true,ownerId:id};
+  }
+  if(row.issue||!p?.id)throw Error(translate('z4k'));
+  const current=await findCustomer(query,p.mail,p.sourceTag,p.phone);
+  return {proven:true,ownerId:current?.id??null,inSync:current?.id===p.id&&current.proof==='matched'&&
+   (!p.mail||!await customerMergeAction(p,query))};
+ }
+ if(plan.entity!=='customers'||!p?.input||kind===2&&row.issue)throw Error(translate('z4k'));
+ const id=await exactCustomer(query,p.input.email,p.input.tags?.[0],p.input.phone),created=kind!==2;
+ return {proven:true,ownerId:id,inSync:!!id&&await customerProfileMatches(p,id,query,created,created||plan.options?.pairedCustomers)};
+}
 export async function customerAudit(row,hash,tag,query){
  let match='review',source_link_match='',fields,unmapped,districts=emptyDistrictChecks;
  try{
@@ -763,6 +787,7 @@ async function action(plan,row,query,fetcher,preview){
  if(entity==='customer_merge'){
   const id=await exactCustomer(query,p.mail,p.sourceTag,p.phone).catch(e=>{throw review(e.message)});
   if(id!==p.id)throw review(translate('zz'));
+  if(customerWitnessTarget)observeCustomerOwner(plan,id??'deferred');
   return id&&p.mail?customerMergeAction(p,query):null;
  }
  if(entity==='category_menu'){
@@ -784,11 +809,15 @@ async function action(plan,row,query,fetcher,preview){
   return stagedUrl=>createReadyMedia(p,query,stagedUrl,fetcher);
  }
  if(entity==='customers'){
+  const owners=customerWitnessTarget&&plan.pairedCustomerOwners;
+  if(owners&&owners.get(row.position)==='review')throw review(translate('z73'));
   const districtReview=p.districts&&translate('bd2');
   const id=await exactCustomer(query,p.input.email,p.input.tags?.[0],p.input.phone);
+  if(owners&&owners.get(row.position)!==id)throw mutationHeld('z4k');
   if(id){
    if(await customerProfileMatches(p,id,query,false,plan.options?.pairedCustomers).catch(()=>false)){
     if(districtReview)throw review(districtReview);
+    if(customerWitnessTarget)observeCustomerOwner(plan,id);
     return null;
    }
    throw review(translate('z73'));
@@ -903,14 +932,15 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
  const shop=await verifyAccess(query,plan.entity);
  if(shop.myshopifyDomain!==plan.shop.myshopifyDomain||shop.currencyCode!==plan.shop.currencyCode)throw Error(translate('z6h'));
  const guard=plan.entity==='orders'?orderGuard??createShopifyOrderMarkerGuard({query,shop,stop}):undefined;
- const destinationPlan=guard?{...plan,markerOwner:guard.lookup}:plan;
+ const witness=customerWitnessTarget&&plan.settledCustomerWitness?await createCustomerWitness(plan,resumeKey):null;
+ const destinationPlan=guard?{...plan,markerOwner:guard.lookup}:customerWitnessTarget&&witness?witness.plan:plan;
  if(standaloneAdditional&&plan.entity==='collection_merge'&&plan.records.some(r=>r.payload)){
   if(sourceConnection?.url!==plan.origin)throw Error(translate('z4k'));
   const current=await previewCollectionMembers(plan.origin,shop,plan.options,wooRead(sourceConnection,fetcher),query,stop);
   const latest=current.records[0].payload,expected=plan.records[0].payload;
   if(current.sourceFingerprint!==plan.sourceFingerprint||!latest||latest.row.existingId!==expected.row.existingId||latest.row.handle!==expected.row.handle||
      latest.row.legacyTitle&&latest.row.legacyTitle!==expected.row.legacyTitle||!sameJson(latest.ids,expected.ids))throw Error(translate('z4k'));
- }else if(plan.sourceChecks||sourceConnection&&plan.windowFingerprint){
+ }else if(customerWitnessTarget&&witness||plan.sourceChecks||sourceConnection&&plan.windowFingerprint){
   await verifyAdditionalSource(plan,sourceConnection,fetcher,windowProof,stop);
   if(productLinkScope&&plan.entity==='product_links'){
    const {products,productMappings}=await readOrderCatalog(query);
@@ -933,7 +963,9 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
    if(lock.cursor.fingerprint!==signature||lock.cursor.outcomes.length>plan.records.length)throw Error(translate('z4k'));
    cursor=lock.cursor;
   }else{
+   if(customerWitnessTarget&&witness?.requireExistingCursor)throw Error(translate('z4k'));
    cursor={key:resumeKey,fingerprint:signature,outcomes:''};
+   if(customerWitnessTarget&&witness)cursor=witness.start(cursor);
    lock=await writeLock(query,lock,null,lock.recent,cursor);
   }
  }
@@ -944,7 +976,8 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
  const collectionMerge=standaloneAdditional&&plan.entity==='collection_merge';
  const recheck=collectionMerge?'z4h':{orders:'zx',pages:'z1i',posts:'z1i',customers:'z73',media:'z1b',...(productLinkScope?{product_links:'z62'}:{})}[plan.entity];
  const merging=plan.entity==='customer_merge';
- if(recheck||merging)for(const [index,{status}] of results.entries()){
+ if(customerWitnessTarget&&witness)await witness.verify(cursor,(row,_entity,kind)=>readCustomerResumeOwner(destinationPlan,row,kind,{query,stop}));
+ else if(recheck||merging)for(const [index,{status}] of results.entries()){
   if(stop())throw Error(translate('y1t'));
   const row=plan.records[index];
   if(status!=='review'&&(row.issue||!row.payload||merging&&status==='created'&&!row.payload.id||await action(destinationPlan,row,query,fetcher)))throw Error(translate('z4k'));
@@ -952,6 +985,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
  for(const row of plan.records.slice(results.length)){
   if(stop())break;
   let status='review';
+  if(customerWitnessTarget&&witness)witness.reset();
   const remembered=lock.recent.includes(row.token);
   if(!recheck&&(row.skip||!['product_updates','customer_merge','coupons'].includes(plan.entity)&&!plan.options?.modifiedAfter&&!plan.options?.auditExisting&&remembered))status='skipped';
   else if(!row.issue){
@@ -966,6 +1000,10 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
      const write=await action(destinationPlan,row,query,fetcher);
      if(recheck&&(row.skip||remembered&&!collectionMerge)&&write)throw review(translate(recheck));
      if(write){
+      if(customerWitnessTarget&&plan.beforeAdditionalMutation){
+       try{await plan.beforeAdditionalMutation()}
+       catch{throw mutationHeld('z4z')}
+      }
       let stagedUrl;
       if(!productLinkOnly&&plan.entity==='media'){
        try{stagedUrl=await stageMedia(row.payload,query,fetcher)}
@@ -979,10 +1017,14 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
      reason=created?.reviewReason;
      status=reason?'review':write?'created':'skipped';
     }catch(e){
+     if(customerWitnessTarget&&!attempted&&e?.code==='STORECLONE_MUTATION_HELD'){
+      await writeLock(query,lock,null);
+      throw e;
+     }
      if(attempted)throw e;
      reason=e.reviewReason;
     }
-    const next=advance(status);
+    const next=customerWitnessTarget&&witness?await witness.advance(advance(status),row,status,created?.id):advance(status);
     const recent=status==='review'&&!created?.id?lock.recent:[...lock.recent.filter(t=>t!==row.token),row.token].slice(-500);
     lock=await writeLock(query,lock,null,recent,next,created&&paceOrders?Date.now():lock.orderAt);if(cursor)cursor=next;
    }catch(e){
@@ -992,7 +1034,11 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
    }
    emit({position:row.position,status,...(created?.id?{id:created.id}:{}),...(reason?{reason}:{})});continue;
   }
-  if(cursor){const next=advance(status);lock=await writeLock(query,lock,null,lock.recent,next);cursor=next}
+  if(cursor){
+   if(customerWitnessTarget&&witness&&status==='skipped'&&(row.issue||!row.payload||await action(destinationPlan,row,query,fetcher)))throw Error(translate('z4k'));
+   const next=customerWitnessTarget&&witness?await witness.advance(advance(status),row,status):advance(status);
+   lock=await writeLock(query,lock,null,lock.recent,next);cursor=next;
+  }
   emit({position:row.position,status,...([CUSTOMER_REVIEW,translate('z73'),translate('bd2')].includes(row.issue)?{reason:row.issue}:{})});
  }
  return results;

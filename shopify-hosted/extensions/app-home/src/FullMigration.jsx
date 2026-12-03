@@ -1,5 +1,5 @@
 import {translate} from './i18n.js';
-import {useEffect,useRef,useState} from 'preact/hooks';
+import {useContext,useEffect,useRef,useState} from 'preact/hooks';
 import {WooConnect} from './WooConnect.jsx';
 import {forgetWooBrowser} from './saved-woo.js';
 import {adminQuery} from './admin.js';
@@ -12,6 +12,7 @@ import {readReviewManifests,reviewManifest} from './review-delta.js';
 import {mappedGroups,selectMappedGroups} from './mapped-updates.js';
 import {developmentRepairs} from './order-lifecycle.js';
 import {readState,unfinished as catalogUnfinished} from './state.js';
+import {NativeAdditionalContext} from './native-additional-context.js';
 const labels={pending:'Pending',running:'Running',complete:translate('rg'),review:translate('rh'),interrupted:translate('ri'),paused:'Paused',demo_excluded:translate('rj')};
 const defaults={source:'',selected:initialModules.filter(k=>k!=='posts'),fields:defaultFields,stock:'',fx:'1',blogHandle:'',modifiedAfter:'',modifiedBefore:'',entity:'customers',page:'1',categorySlug:'',updateFields:{title:true,descriptionHtml:true,vendor:true,productType:true,seo:true,prices:true,cost:true}};
 const fieldLabels={images:translate('z1x'),description:translate('rk'),vendor:translate('rl'),tags:'Tags',metadata:translate('z1y')};
@@ -34,6 +35,7 @@ function ModuleTable({rows}){
 export function FullMigration({identity,locations=[],disabled=false,targeted:targetedProp=false,action=false,incremental=false,cutover=false,historyOnly=false,catalogPending=false,onSettled,wooSession,setWooSession}){
  const targeted=typeof STORECLONE_SINGLE_PAGE==='undefined'?targetedProp:STORECLONE_SINGLE_PAGE;
  const nativeAction=typeof STORECLONE_SINGLE_PAGE==='undefined'?action:STORECLONE_SINGLE_PAGE;
+ const nativeControls=nativeAction?useContext(NativeAdditionalContext):null;
  const initial=incremental?{...defaults,selected:['products','collections','product_updates','customers','customer_merge','orders','orders_audit',...(cutover?['reviews','refund_archive']:[])],mergeCollections:true}:defaults;
  const [historyIndex,setHistoryIndex]=useState(0),[form,setForm]=useState(initial),[step,setStep]=useState('connect'),[busy,setBusy]=useState(''),[status,setStatus]=useState(''),[error,setError]=useState('');
  const [ledger,setLedger]=useState(null),[preview,setPreview]=useState(null),[report,setReport]=useState(null),[part,setPart]=useState(null),[showReport,setShowReport]=useState(false),[pending,setPending]=useState(null),[excluded,setExcluded]=useState(new Set()),[results,setResults]=useState([]);
@@ -82,7 +84,9 @@ export function FullMigration({identity,locations=[],disabled=false,targeted:tar
    if(exportOnly(form.entity))setPart({csv:additionalCsv(p,true),entity:form.entity,page:form.page,...(form.entity==='reviews'?{manifest:reviewManifest(p.records)}:{})});
    else {
     if(nativeAction&&catalogUnfinished((await readState(adminQuery)).value.active))throw Error(translate('z92'));
-    if(!stop.current)await executeAdditional(p,{confirmed:true,sourceConnection:conn.current,stop:()=>stop.current,progress:r=>{if(alive.current)setResults([...r])}});
+    if(nativeAction)await nativeControls?.checkWrite();
+    if(!stop.current)await executeAdditional(nativeAction&&nativeControls?{...p,beforeAdditionalMutation:nativeControls.checkWrite}:p,
+     {confirmed:true,sourceConnection:conn.current,stop:()=>stop.current,progress:r=>{if(alive.current)setResults([...r])}});
    }
    return;
   }
@@ -121,6 +125,6 @@ export function FullMigration({identity,locations=[],disabled=false,targeted:tar
  {part&&section(targeted?'CSV export':translate('z3n'),<>{!targeted&&<><s-text>{storeModules[part.entity]} · Page {part.page} · Part {part.part}/{part.parts} · {part.records} records</s-text><s-banner>{translate('z3o')}</s-banner></>}{csv(translate('q1o'),part.csv,'storeclone-'+part.entity+'-page-'+part.page+(targeted?'':'-part-'+part.part)+'.csv')}{part.manifest&&csv(translate('y39'),part.manifest,'storeclone-review-manifest-'+part.page+(targeted?'':'-'+part.part)+'.csv',translate('y39'))}{targeted?button(translate('q1p'),()=>setPart(null)):<s-button variant="primary" onClick={()=>endExport(true)}>{translate('z3p')}</s-button>}</>)}
  {busy==='run'?section('Controls',<><s-button onClick={pause}>{translate('z3q')}</s-button><s-text>{translate('q1s')}</s-text></>):section('Results',<>{report&&button(showReport?'Hide report':translate('z2v'),()=>setShowReport(x=>!x))}{showReport&&report&&csv(translate('q18'),exportCsv(reportRows(report)))}{button(translate('q1q'),reset,false,true)}{!nativeAction&&<><s-link href="/additional">{translate('z3r')}</s-link><s-link href="/migrations">{translate('z3s')}</s-link></>}</>)}</>}
  </>;
- if(nativeAction)return <s-admin-action heading={translate('z28')}><s-stack gap="base">{content}</s-stack><s-button slot="secondary-actions" onClick={()=>{pause();globalThis.shopify.close()}}>Close</s-button></s-admin-action>;
+ if(nativeAction)return <s-admin-action heading={translate('z28')}><s-stack gap="base">{nativeControls&&<s-button disabled={!!busy||disabled} onClick={nativeControls.open}>Customer migration</s-button>}{content}</s-stack><s-button slot="secondary-actions" onClick={()=>{pause();globalThis.shopify.close()}}>Close</s-button></s-admin-action>;
  return <s-page heading={targeted?translate('z28'):cutover?translate('z29'):incremental?translate('z2a'):translate('z2b')} inlineSize="large">{content}</s-page>;
 }
