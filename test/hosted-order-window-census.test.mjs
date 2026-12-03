@@ -10,7 +10,7 @@ const inside = '2026-01-02T00:11:12.345', end = '2026-01-02T00:15:00';
 const range = {modifiedAfter:start+'Z',modifiedBefore:end+'Z'};
 const row = (id,time) => ({id,date_modified_gmt:time,billing:{email:'fixture-private@example.test'}});
 const records = (count, time = start) => Array.from({length:count},(_,i)=>row((i+1)*3,time));
-const feeFields = 'id,date_modified_gmt,fee_lines.id';
+const feeFields = 'id,date_modified_gmt,fee_lines';
 
 function fixture(initial, alter = () => {}, fields = 'id,date_modified_gmt') {
   const reads = [];
@@ -188,10 +188,11 @@ test('selected fee footprint needs stable explicit fee IDs or an empty list', as
   const report = await prepareOrderFeeFootprintCsv(conn,{
     sourceIds:[...ids].reverse(),fetcher:run.fetcher,progress:value=>progress.push(value),
   });
-  assert.deepEqual(report,{sourceTotal:6,pages:1,sourceUpperId:29,count:6,counts:{present:1,absent:1,unverified:4},files:[{
+  assert.deepEqual(report,{sourceTotal:6,pages:1,sourceUpperId:29,count:6,counts:{present:2,absent:1,unverified:3},files:[{
     name:'storeclone-order-fee-footprint.csv',rows:6,
-    csv:'source_order_id,fee_state\r\n"11","present"\r\n"13","absent"\r\n"17","unverified"\r\n"19","unverified"\r\n"23","unverified"\r\n"29","unverified"\r\n',
+    csv:'source_order_id,fee_state\r\n"11","present"\r\n"13","absent"\r\n"17","unverified"\r\n"19","present"\r\n"23","unverified"\r\n"29","unverified"\r\n',
   }]});
+  assert.doesNotMatch(report.files[0].csv,/fixture-private|87719/);
   assert.equal(run.reads,2);
   assert.deepEqual(progress,['source','verify'].map(phase=>({phase,done:6,total:6})));
 });

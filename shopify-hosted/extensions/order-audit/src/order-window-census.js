@@ -4,7 +4,8 @@ import {connection, wooRead} from '../../app-home/src/woo.js';
 
 const PAGE = 100;
 const FIELDS = 'id,date_modified_gmt';
-const FEE_FIELDS = FIELDS + ',fee_lines.id';
+// WooCommerce only hydrates fee items when the top-level field is requested.
+const FEE_FIELDS = FIELDS + ',fee_lines';
 // Even with a 16-digit order ID, a part of 10,000 rows is under 512 KiB.
 const CSV_PART_ROWS = 10_000;
 const changed = () => Error('WooCommerce order IDs or revisions changed during the census.');
@@ -51,7 +52,7 @@ function feeLineIdentity(lines) {
   if (!Array.isArray(lines)) return null;
   const ids = new Set();
   for (const line of lines) {
-    if (!positiveId(line?.id) || Object.keys(line).length !== 1 || ids.has(line.id)) return null;
+    if (!positiveId(line?.id) || ids.has(line.id)) return null;
     ids.add(line.id);
   }
   return [...ids].sort((a,b)=>a-b).join(',');
