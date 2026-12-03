@@ -1,5 +1,5 @@
 import {exportCsv} from '../../app-home/src/history-normalize.js';
-import {positiveId} from '../../app-home/src/values.js';
+import {positiveId, sameJson} from '../../app-home/src/values.js';
 import {connection, wooRead} from '../../app-home/src/woo.js';
 
 const PAGE = 100;
@@ -9,6 +9,11 @@ const FEE_FIELDS = FIELDS + ',fee_lines';
 // Even with a 16-digit order ID, a part of 10,000 rows is under 512 KiB.
 const CSV_PART_ROWS = 10_000;
 const changed = () => Error('WooCommerce order IDs or revisions changed during the census.');
+const stopped = () => Error('WooCommerce order census stopped.');
+const RETRYABLE = new Set([429,502,503,504]);
+class RecoverableFeeRead extends Error {
+  constructor() { super('WooCommerce did not complete this fee census read.'); }
+}
 const countHeader = value => typeof value === 'string' && /^(0|[1-9]\d*)$/.test(value) ? Number(value) : NaN;
 
 function utcTime(value) {
@@ -19,22 +24,44 @@ function utcTime(value) {
   return Number.isFinite(time) && new Date(time).toISOString() === canonical ? time : NaN;
 }
 
-function orderReader(conn, fetcher, stop, fields) {
+function orderReader(conn, fetcher, stop, fields, recover = false) {
   const source = connection(conn.url, conn.key, conn.secret);
-  const checkStop = () => { if (stop()) throw Error('WooCommerce order census stopped.'); };
-  const transport = wooRead(source, async (url, options) => {
+  const checkStop = () => { if (stop()) throw stopped(); };
+  const transportFor = mark => wooRead(source, async (url, options) => {
+    mark?.(false);
     // Return a nonretryable status on stop so the transport does not start another read.
     if (stop()) return {ok:false,status:400};
-    const response = await fetcher(url, {...options,cache:'no-store'});
+    let response;
+    try { response = await fetcher(url, {...options,cache:'no-store'}); }
+    catch (error) { mark?.(true); throw error; }
     if (response.ok && response.headers?.has('content-range')) return {ok:false,status:206};
-    return response.ok && response.status !== 200 ? {ok:false,status:response.status} : response;
+    if (response.ok && response.status !== 200) return {ok:false,status:response.status};
+    mark?.(RETRYABLE.has(response.status));
+    if (!mark || !response.ok) return response;
+    return {ok:true,status:200,headers:response.headers,json:async()=>{
+      if (typeof response.json !== 'function' || response.bodyUsed || response.body?.locked) return null;
+      try { return await response.json(); }
+      catch (error) {
+        // A body can lose its connection after a successful response header.
+        if (error instanceof TypeError || error?.name === 'AbortError' || error?.name === 'TimeoutError') {
+          mark(true);
+          throw error;
+        }
+        return null;
+      }
+    }};
   });
+  const normalTransport = transportFor();
   async function readPage(page, size, order, ids) {
     checkStop();
-    let response;
+    let response, transient = false;
+    const transport = recover ? transportFor(value=>{transient=value;}) : normalTransport;
     try {
       response = await transport('orders', {page,per_page:size,orderby:'id',order,_fields:fields,
         ...(ids ? {include:ids.join(',')} : {})});
+    } catch (error) {
+      if (transient) throw new RecoverableFeeRead();
+      throw error;
     } finally { checkStop(); }
     const total = countHeader(response.total), pages = countHeader(response.pages);
     const {body} = response;
@@ -67,7 +94,7 @@ function feeState([,startingTime,startingFees], [,time,fees]) {
   return fees ? 'present' : 'absent';
 }
 
-async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false) {
+async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false, onRetry) {
   const head = await readPage(1,1,'desc');
   const sourceTotal = head.total, sourceUpperId = head.body[0]?.id ?? 0;
   const upperTime = utcTime(head.body[0]?.date_modified_gmt);
@@ -97,8 +124,8 @@ async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false
   }
 
   async function scan(phase) {
-    const pending = [];
-    let page = 1, next = 1, active = 0, halted = false, scanned = 0, lastId = 0, lastTime;
+    const pending = [], drained = new Map();
+    let page = 1, next = 1, active = 0, halted = false, scanned = 0, lastId = 0, lastTime, lastCommitted;
     function refill() {
       while (!halted && next <= pages && active < 4 && pending.length < 8) pending.push(request(next++));
     }
@@ -111,29 +138,85 @@ async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false
         if (index !== page) refill();
       }
     }
+    function rememberPage(index, rows) {
+      const previous = drained.get(index), start = (index - 1)*PAGE;
+      const uncertain = previous?.uncertain ?? new Set();
+      for (const [offset,row] of rows.entries()) {
+        const [id] = row, earlier = previous?.rows[offset];
+        const source = phase === 'verify' ? cohort[start+offset] : undefined;
+        if (previous && earlier?.[0] !== id || phase === 'verify' && source?.[0] !== id) throw changed();
+        if (earlier && feeState(earlier,row) === 'unverified' ||
+            source && feeState(source,row) === 'unverified') uncertain.add(id);
+      }
+      // Keep the first projection and any disagreement within the bounded lookahead.
+      drained.set(index,{rows:previous?.rows ?? rows,uncertain});
+      return uncertain;
+    }
+    async function resume() {
+      halted = true;
+      const queued = await Promise.all(pending);
+      checkStop();
+      // A later request can already have disproved the cohort while the cursor's GET failed.
+      let observedId = lastId;
+      for (const [offset,[ok,value]] of queued.entries()) {
+        if (!ok) {
+          if (!(value instanceof RecoverableFeeRead)) throw value;
+          continue;
+        }
+        const index = page + offset;
+        if (value[0][0] <= observedId || index === pages && value.at(-1)[0] !== sourceUpperId) throw changed();
+        rememberPage(index,value);
+        observedId = value.at(-1)[0];
+      }
+      pending.length = 0;
+      for (;;) {
+        checkStop();
+        if (await onRetry({phase,page,done:scanned,total:sourceTotal}) !== true) throw stopped();
+        checkStop();
+        try {
+          if (lastCommitted && !sameJson(lastCommitted,await pinnedPage(page-1))) throw changed();
+          break;
+        } catch (error) {
+          if (!(error instanceof RecoverableFeeRead)) throw error;
+        }
+      }
+      next = page;
+      halted = false;
+    }
     try {
-      for (;page <= pages;page++) {
+      while (page <= pages) {
         refill();
         const [ok,value] = await pending[0];
         checkStop();
-        if (!ok) throw value;
+        if (!ok) {
+          if (!onRetry || !(value instanceof RecoverableFeeRead)) throw value;
+          await resume();
+          continue;
+        }
+        const uncertain = drained.has(page) ? rememberPage(page,value) : null;
         for (const row of value) {
           const [id,time] = row;
           if (id <= lastId) throw changed();
-          if (phase === 'source') cohort.push(row);
+          if (phase === 'source') cohort.push(uncertain?.has(id) ? [...row,true] : row);
           else {
             const first = cohort[scanned];
             if (first?.[0] !== id || !scanFees && first[1] !== time) throw changed();
-            if (scanFees) cohort[scanned] = [id,id === sourceUpperId && feeState(headFeeProjection,row) === 'unverified'
-              ? 'unverified' : feeState(first,row)];
+            if (scanFees) {
+              const conflicting = uncertain?.has(id) || first[3] ||
+                id === sourceUpperId && feeState(headFeeProjection,row) === 'unverified';
+              cohort[scanned] = [id,conflicting ? 'unverified' : feeState(first,row)];
+            }
           }
           lastId = id;
           lastTime = time;
           scanned++;
         }
         pending.shift();
+        drained.delete(page);
         if (page === pages && (scanned !== sourceTotal || lastId !== sourceUpperId || !scanFees && lastTime !== upperTime)) throw changed();
+        if (onRetry) lastCommitted = value;
         progress({phase,done:scanned,total:sourceTotal});
+        page++;
       }
       if (!pages) progress({phase,done:0,total:0});
     } finally {
@@ -199,7 +282,7 @@ async function readSelectedFeeCohort({readPage,checkStop}, ids, progress) {
 }
 
 export async function prepareOrderFeeFootprintCsv(conn, {
-  sourceIds, fetcher = fetch, stop = () => false, progress = () => {},
+  sourceIds, fetcher = fetch, stop = () => false, progress = () => {}, onRetry,
 } = {}) {
   let ids;
   if (sourceIds !== undefined) {
@@ -209,8 +292,9 @@ export async function prepareOrderFeeFootprintCsv(conn, {
     }
     ids = [...sourceIds].sort((a,b)=>a-b);
   }
-  const reader = orderReader(conn,fetcher,stop,FEE_FIELDS);
-  const {cohort,...scope} = ids ? await readSelectedFeeCohort(reader,ids,progress) : await readPinnedCohort(reader,progress,true);
+  const retry = !ids && typeof onRetry === 'function' ? onRetry : undefined;
+  const reader = orderReader(conn,fetcher,stop,FEE_FIELDS,Boolean(retry));
+  const {cohort,...scope} = ids ? await readSelectedFeeCohort(reader,ids,progress) : await readPinnedCohort(reader,progress,true,retry);
   const counts = {present:0,absent:0,unverified:0};
   function* records() {
     for (const [id,state] of cohort) {

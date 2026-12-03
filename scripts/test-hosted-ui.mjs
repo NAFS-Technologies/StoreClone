@@ -677,7 +677,29 @@ try{
           params.has('modified_after')||params.has('modified_before'))throw Error('Unexpected historical order source request');
        const absent={id:74,number:'74',status:'pending',currency:'USD',date_created_gmt:'2020-02-03T12:00:00',date_modified_gmt:'2020-02-03T12:00:00',total:'5.00'};
        orderSourceReads.push({fields,include});
+       if(fields?.includes('prices_include_tax,discount_total')){
+         if(include!=='74'||params.get('per_page')!=='1'||params.get('order')!=='asc'||opts.cache!=='no-store'){
+           throw Error('Unexpected exact totals request');
+         }
+         return Response.json([{id:74,date_modified_gmt:absent.date_modified_gmt,currency:'USD',prices_include_tax:false,
+          discount_total:'1.00',discount_tax:'0.00',shipping_total:'0.00',shipping_tax:'0.00',total_tax:'0.00',total:'9.00',
+          line_items:[{id:141,quantity:1,name:'Private fixture product name',subtotal:'10.00',total:'8.00',subtotal_tax:'0.00',total_tax:'0.00'}],
+          shipping_lines:[],coupon_lines:[],fee_lines:[],refunds:[]}],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+       }
        if(fields==='id,date_modified_gmt,fee_lines'){
+         const censusFailures=sessionStorage.getItem('mock-fee-census');
+         if(censusFailures!==null&&!include){
+           if(opts.cache!=='no-store')throw Error('The fee census must re-read the source');
+           const size=Number(params.get('per_page')), head=params.get('order')==='desc';
+           if(head?size!==1:size!==100)throw Error('Unexpected full fee census request');
+           if(!head&&Number(censusFailures)>0){
+             sessionStorage.setItem('mock-fee-census',String(Number(censusFailures)-1));
+             throw TypeError('Synthetic temporary network outage');
+           }
+           const records=head?[absent,present]:[present,absent];
+           const body=records.slice(0,size).map(({id,date_modified_gmt})=>({id,date_modified_gmt,fee_lines:id===74?[{id:201}]:[]}));
+           return Response.json(body,{headers:{'X-WP-Total':'2','X-WP-TotalPages':String(Math.ceil(2/size))}});
+         }
          if(include!=='73,74'||params.get('per_page')!=='2'||params.get('order')!=='asc')throw Error('Unexpected exact fee request');
          const rows=[present,absent].map(({id,date_modified_gmt})=>({id,date_modified_gmt,fee_lines:id===74?[{id:201,name:'Private fixture fee',total:'5.00'}]:[]}));
          return Response.json(rows,{headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
@@ -1249,7 +1271,9 @@ try{
   const csv=decodeURIComponent((await download.getAttribute('href')).split(',').slice(1).join(','));
   const [header,...lines]=csv.replace(/^\uFEFF/,'').trimEnd().split('\r\n');
   return lines.map(line=>{
-   const values=[...line.matchAll(/"((?:[^"]|"")*)"(?:,|$)/g)].map(([,value])=>value.replaceAll('""','"'));
+   const values=line.startsWith('"')
+    ? [...line.matchAll(/"((?:[^"]|"")*)"(?:,|$)/g)].map(([,value])=>value.replaceAll('""','"'))
+    : line.split(',');
    return Object.fromEntries(header.split(',').map((name,index)=>[name,values[index]]));
   });
  }
@@ -1632,7 +1656,45 @@ try{
  const feeReads=await page.evaluate(start=>window.__orderSourceReads.slice(start),beforeFeeAudit);
  assert.deepEqual(feeReads,Array(2).fill({fields:'id,date_modified_gmt,fee_lines',include:'73,74'}));
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ const beforeFullFeeAudit=await page.evaluate(()=>{
+  sessionStorage.setItem('mock-fee-census','4');
+  return window.__orderSourceReads.length;
+ });
+ await field('Orders to audit','fee-census');
+ await action('Audit all order fees');
+ const pausedCensus=page.locator('s-banner[heading="WooCommerce fee census paused"]');
+ await pausedCensus.waitFor({state:'attached'});
+ assert.match(await pausedCensus.innerText(),/Pass 1 of 2.*0 of 2 WooCommerce orders read.*page 1/is);
+ assert.equal(await feeDownload.count(),0);
+ await action('Retry');
+ await pausedCensus.waitFor({state:'detached'});
+ await page.getByText('1 with fees · 1 without fees · 0 unverified',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await csvRows(feeDownload),[{source_order_id:'73',fee_state:'absent'},{source_order_id:'74',fee_state:'present'}]);
+ const fullFeeReads=await page.evaluate(start=>{
+  sessionStorage.removeItem('mock-fee-census');
+  return window.__orderSourceReads.slice(start);
+ },beforeFullFeeAudit);
+ assert.deepEqual(fullFeeReads,Array(7).fill({fields:'id,date_modified_gmt,fee_lines',include:null}));
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await field('Orders to audit','money-ids');
+ await field('WooCommerce order IDs','74');
+ await action('Audit selected order totals');
+ await page.getByText('1 verified · 0 changed · 0 unverified',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('0 totals matched · 1 with discrepancies · 0 need review',{exact:true}).waitFor({state:'attached'});
+ const [orderMoney]=await csvRows(page.locator('s-button[download="storeclone-exact-order-money-evidence.csv"]'));
+ assert.equal(orderMoney.discount_delta,'-1.00');
+ assert.equal(orderMoney.grand_delta,'1.00');
+ assert.equal(orderMoney.source_total_discrepancies,'discount_total_mismatch|grand_total_mismatch');
+ assert.doesNotMatch(JSON.stringify(orderMoney),/Private fixture/);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.evaluate(()=>sessionStorage.setItem('mock-fee-census','4'));
+ await field('Orders to audit','fee-census');
+ await action('Audit all order fees');
+ await pausedCensus.waitFor({state:'attached'});
  await action('Close');
+ await pausedCensus.waitFor({state:'detached'});
+ assert.equal(await feeDownload.count(),0);
+ await page.evaluate(()=>sessionStorage.removeItem('mock-fee-census'));
  assert.equal(await page.evaluate(()=>window.__closed),true);
  await page.goto(base+'/order-contact-recovery');
  const recoveryPanel=page.locator('s-admin-action[heading="Recover WooCommerce order contacts"]');
