@@ -1,7 +1,6 @@
 import {countOutcomes} from './values.js';
 import {translate} from './i18n.js';
 import {useEffect,useMemo,useRef,useState} from 'preact/hooks';
-import {checkHistoricalOrders} from './additional.js';
 import {migrationPath,resourceStatus,filterResources,pageRows,catalogCounts} from './workspace.js';
 
 const fmt=n=>Number(n||0).toLocaleString();
@@ -17,7 +16,7 @@ function Notice({error,children}){return error?<s-banner tone="critical" heading
 function Empty({heading,children,action}){return <s-section><s-box padding="large"><s-stack alignItems="center" gap="base"><s-heading>{heading}</s-heading><s-paragraph>{children}</s-paragraph>{action}</s-stack></s-box></s-section>}
 function Info({label,children}){return <s-stack gap="small-200"><s-text color="subdued">{label}</s-text><s-text>{children??'—'}</s-text></s-stack>}
 function Counts({counts={}}){return <s-stack direction="inline" gap="large">{['products','collections','images','variants'].map(k=><Info key={k} label={titleCase(k)}>{fmt(counts[k])}</Info>)}</s-stack>}
-function Table({rows,columns,renderRow,filters,empty=translate('t0')}){
+export function Table({rows,columns,renderRow,filters,empty=translate('t0')}){
   const [page,setPage]=useState(0);
   const p=pageRows(rows,page);
   useEffect(()=>setPage(0),[rows.length]);
@@ -77,7 +76,8 @@ function FieldChoices({fields,setFields,disabled=false}){
   const labels={images:'Images',description:translate('rk'),vendor:'Vendor',tags:'Tags',collections:translate('rz'),metadata:translate('ya')};
   return <s-stack gap="small">{Object.entries(labels).map(([k,label])=><s-checkbox key={k} label={label} checked={fields[k]!==false} disabled={disabled} onChange={e=>setFields({...fields,[k]:checkedValue(e)})}/>)}</s-stack>
 }
-export function OptionsForm({platform,source,percentage,setPercentage,fx,setFx,stock,setStock,locations,locationError,demo,setDemo,fields,setFields,busy,error,scanProgress,scan,stop,restoring,markup,setMarkup,vendor,setVendor,type,setType,suggestions,setSuggestions,saveNamedPreset}){
+export function OptionsForm({form,updateForm,locations,locationError,busy,error,scanProgress,scan,stop,restoring,saveNamedPreset}){
+  const {platform,source,percentage,fx,stock,demo,fields,markup,vendor,type,suggestions}=form;
   const [presetName,setPresetName]=useState('');
   const locked=!!busy||restoring;
   return <s-page heading={translate('q5')}>
@@ -85,12 +85,12 @@ export function OptionsForm({platform,source,percentage,setPercentage,fx,setFx,s
     <PrimaryButton loading={busy==='scan'} disabled={!!busy||!source} onClick={scan}>{translate('r20')}</PrimaryButton>
     <Notice error={error}/>{busy==='scan'&&<s-banner heading={translate('q6')}><s-stack gap="small"><s-text>{scanProgress||translate('yb')}</s-text><s-button onClick={stop}>{translate('rs')}</s-button></s-stack></s-banner>}
     <s-section heading={translate('q7')}>
-      <s-stack gap="base"><s-number-field label={translate('yy5')} details={translate('yc')} min={1} max={100} step={1} value={percentage} disabled={locked} onInput={e=>setPercentage(inputValue(e))}/>
-      <s-checkbox label={translate('yd')} checked={demo} disabled={locked} onChange={e=>setDemo(checkedValue(e))}/></s-stack>
+      <s-stack gap="base"><s-number-field label={translate('yy5')} details={translate('yc')} min={1} max={100} step={1} value={percentage} disabled={locked} onInput={e=>updateForm({percentage:inputValue(e)})}/>
+      <s-checkbox label={translate('yd')} checked={demo} disabled={locked} onChange={e=>updateForm({demo:checkedValue(e)})}/></s-stack>
     </s-section>
-    <s-section heading={translate('yy6')}><s-paragraph>{translate('ye')}</s-paragraph><FieldChoices {...{fields,setFields}} disabled={locked}/></s-section>
-    {platform==='woocommerce'&&<s-section heading={translate('yy7')}><s-stack gap="base"><s-number-field label={translate('yy8')} value={fx} min={0.000001} step={0.000001} disabled={locked} onInput={e=>setFx(inputValue(e))}/><s-select label={translate('yy9')} value={stock||'none'} disabled={locked||!!locationError} onChange={e=>setStock(inputValue(e)==='none'?'':inputValue(e))}><s-option value="none">{translate('ql')}</s-option>{locations.map(l=><s-option key={l.id} value={l.id}>{l.name}</s-option>)}</s-select>{locationError&&<s-banner tone="warning">{locationError}</s-banner>}</s-stack></s-section>}
-    <s-section heading={translate('q8')}><s-stack gap="base"><s-number-field label={translate('yy10')} value={markup} min={-99} max={1000} disabled={locked} onInput={e=>setMarkup(inputValue(e))}/><s-text-field label={translate('yf')} value={vendor} disabled={locked} onInput={e=>setVendor(inputValue(e))}/><s-text-field label={translate('yg')} value={type} disabled={locked} onInput={e=>setType(inputValue(e))}/><s-checkbox label={translate('yh')} checked={suggestions} disabled={locked} onChange={e=>setSuggestions(checkedValue(e))}/></s-stack></s-section>
+    <s-section heading={translate('yy6')}><s-paragraph>{translate('ye')}</s-paragraph><FieldChoices fields={fields} setFields={fields=>updateForm({fields})} disabled={locked}/></s-section>
+    {platform==='woocommerce'&&<s-section heading={translate('yy7')}><s-stack gap="base"><s-number-field label={translate('yy8')} value={fx} min={0.000001} step={0.000001} disabled={locked} onInput={e=>updateForm({fx:inputValue(e)})}/><s-select label={translate('yy9')} value={stock||'none'} disabled={locked||!!locationError} onChange={e=>updateForm({stock:inputValue(e)==='none'?'':inputValue(e)})}><s-option value="none">{translate('ql')}</s-option>{locations.map(l=><s-option key={l.id} value={l.id}>{l.name}</s-option>)}</s-select>{locationError&&<s-banner tone="warning">{locationError}</s-banner>}</s-stack></s-section>}
+    <s-section heading={translate('q8')}><s-stack gap="base"><s-number-field label={translate('yy10')} value={markup} min={-99} max={1000} disabled={locked} onInput={e=>updateForm({markup:inputValue(e)})}/><s-text-field label={translate('yf')} value={vendor} disabled={locked} onInput={e=>updateForm({vendor:inputValue(e)})}/><s-text-field label={translate('yg')} value={type} disabled={locked} onInput={e=>updateForm({type:inputValue(e)})}/><s-checkbox label={translate('yh')} checked={suggestions} disabled={locked} onChange={e=>updateForm({suggestions:checkedValue(e)})}/></s-stack></s-section>
     {!restoring&&<s-section heading={translate('yy11')}><s-stack gap="small"><s-text-field label={translate('r12')} value={presetName} onInput={e=>setPresetName(inputValue(e))}/><s-button disabled={!!busy||!presetName.trim()} onClick={()=>saveNamedPreset(presetName)}>{translate('r21')}</s-button></s-stack></s-section>}
     <s-section slot="aside" heading="Source"><Info label={translate('r13')}>{platformName(platform)}</Info><Info label="Store">{source||translate('t2')}</Info><s-divider/><s-text color="subdued">{translate('yi')}</s-text></s-section>
   </s-page>
@@ -190,36 +190,22 @@ export function Activity({activePlan:p,activeId,phase,results,busy,progress,erro
     {phase==='complete'||phase==='review'?<s-banner tone="info">{translate('y1a')}</s-banner>:null}
   </s-page>
 }
-export function Settings({identity,prefs,save,saved,pending,archive,clearBlock,busy,error}){
-  const [form,setForm]=useState(prefs),[saving,setSaving]=useState(false),[archiveConfirm,setArchiveConfirm]=useState(false),[resolveConfirm,setResolveConfirm]=useState(false);
-  const [orderCheck,setOrderCheck]=useState(null);
+export function Settings({identity,prefs,save,error}){
+  const [form,setForm]=useState(prefs),[saving,setSaving]=useState(false);
   useEffect(()=>setForm(prefs),[prefs]);
   const dirty=JSON.stringify(form)!==JSON.stringify(prefs);
   async function submit(){setSaving(true);try{await save(form)}finally{setSaving(false)}}
-  async function verifyOrders(){
-    setOrderCheck({pending:true});
-    try{
-      const hasOlderOrder=await checkHistoricalOrders();
-      setOrderCheck(hasOlderOrder
-        ? {tone:'success',message:translate('y1b')}
-        : {tone:'info',message:translate('y1c')});
-    }catch(error){
-      setOrderCheck({tone:'critical',message:error.message});
-    }
-  }
   return <s-page heading={translate('r1k')}>
     <PrimaryButton disabled={!dirty||saving} loading={saving} onClick={submit}>Save</PrimaryButton>
     {dirty&&<s-button slot="secondary-actions" onClick={()=>setForm(prefs)} disabled={saving}>Discard</s-button>}
     <s-section heading={translate('yy17')}><s-stack gap="base"><s-number-field label={translate('yy5')} value={form.percentage} min={1} max={100} step={1} onInput={e=>setForm({...form,percentage:inputValue(e)})}/><s-checkbox label={translate('y1d')} checked={form.demo} onChange={e=>setForm({...form,demo:checkedValue(e)})}/><FieldChoices fields={form.fields} setFields={fields=>setForm({...form,fields})}/></s-stack></s-section>
     <Notice error={error}/>
     <s-section heading={translate('yy19')}>
-      <s-stack gap="base">
-        <s-button onClick={verifyOrders} loading={orderCheck?.pending}>{translate('y1e')}</s-button>
-        {orderCheck?.message&&<s-banner tone={orderCheck.tone}>{orderCheck.message}</s-banner>}
-      </s-stack>
+      <s-paragraph><s-link href="shopify:admin/orders">Orders</s-link> → More actions → StoreClone order audit → {translate('y1e')}</s-paragraph>
     </s-section>
-    {!pending&&saved?.active?.rows?.some(r=>r.kind==='product'&&r.state==='created'&&r.updatedAt)&&<s-section heading={translate('y1f')}><s-paragraph>{translate('y1g')}</s-paragraph><s-checkbox label={translate('y1h')} checked={archiveConfirm} onChange={e=>setArchiveConfirm(checkedValue(e))}/><Table rows={saved.active.rows.filter(r=>r.kind==='product'&&r.state==='created'&&r.updatedAt)} columns={[[translate('r1o')],['Action']]} renderRow={r=>[r.handle,<s-button disabled={!!busy||!archiveConfirm} onClick={()=>{setArchiveConfirm(false);archive(r.handle)}}>{translate('qw')}</s-button>]}/></s-section>}
-    {!pending&&!!saved?.blocked?.length&&<s-section heading={translate('yy20')}><s-paragraph>{translate('y1i')}</s-paragraph><s-checkbox label={translate('y1j')} checked={resolveConfirm} onChange={e=>setResolveConfirm(checkedValue(e))}/><Table rows={saved.blocked} columns={[[translate('r1s')],['Action']]} renderRow={r=>[r.join(' · '),<s-button disabled={!!busy||!resolveConfirm} onClick={()=>{setResolveConfirm(false);clearBlock(r)}}>{translate('r24')}</s-button>]}/></s-section>}
+    <s-section heading="Catalog recovery">
+      <s-paragraph><s-link href="shopify:admin/products">Products</s-link> → More actions → StoreClone Additional data → Catalog recovery</s-paragraph>
+    </s-section>
     <s-section heading={translate('qi')}><s-paragraph>{translate('y1k')}</s-paragraph></s-section>
     <s-section slot="aside" heading={translate('qj')}><s-stack gap="small"><Info label="Shop">{identity.name}</Info><Info label="Domain">{identity.myshopifyDomain}</Info><Info label={translate('r1a')}>{identity.currencyCode}</Info></s-stack></s-section>
   </s-page>

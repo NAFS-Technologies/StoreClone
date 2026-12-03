@@ -181,6 +181,7 @@ export function FullMigration({identity,locations=[],disabled=false,targeted:tar
  if(nativeAction)return <s-admin-action heading={translate('z28')}><s-stack gap="base">{nativeControls&&<s-stack direction="inline" gap="small">
   <s-button disabled={!!busy||disabled} onClick={nativeControls.open}>Customer migration</s-button>
   <s-button disabled={!!busy||disabled} onClick={nativeControls.openOrderPilot}>Historical order pilot</s-button>
+  <s-button disabled={!!busy} onClick={nativeControls.openCatalogRecovery}>Catalog recovery</s-button>
  </s-stack>}{content}</s-stack><s-button slot="secondary-actions" onClick={()=>{pause();globalThis.shopify.close()}}>Close</s-button></s-admin-action>;
  return <s-page heading={targeted?translate('z28'):cutover?translate('z29'):incremental?translate('z2a'):translate('z2b')} inlineSize="large">{content}</s-page>;
 }

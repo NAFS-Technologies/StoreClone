@@ -125,10 +125,11 @@ test('fingerprints pin the order window and reject older field-check checkpoints
 test('adjacent UTC order windows select an exact midnight update once',async()=>{
  const conn=connection(origin,'ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
  const source={id:42,date_modified_gmt:end.slice(0,19),number:'42'};
- const requested=[];
- const fetcher=async url=>{
+ const requested=[],cacheModes=[];
+ const fetcher=async(url,options)=>{
   const {pathname,searchParams}=new URL(url);
   assert.match(pathname,/\/orders$/);
+  cacheModes.push(options.cache);
   for(const key of ['modified_after','modified_before','dates_are_gmt'])assert.equal(searchParams.has(key),false);
   const fields=searchParams.get('_fields');
   if(fields)assert.equal(fields,'id,date_modified_gmt');
@@ -143,6 +144,35 @@ test('adjacent UTC order windows select an exact midnight update once',async()=>
   assert.deepEqual(page.body,total?[source]:[]);
  }
  assert.deepEqual(requested,[42]);
+ assert.deepEqual(cacheModes,['no-store','no-store','no-store']);
+});
+test('WooCommerce order window evidence requires complete HTTP 200 responses',async t=>{
+ const conn=connection(origin,'ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
+ const bounds={modified_after:start,modified_before:later};
+ const row={id:42,date_modified_gmt:end.slice(0,19)};
+ const response=(status=200,headers={})=>Response.json([row],{status,headers:{'x-wp-total':'1','x-wp-totalpages':'1',...headers}});
+ const proof=await sourceWindow(conn,'orders',async()=>response(),bounds);
+ const reads={
+  census:fetcher=>sourceWindow(conn,'orders',fetcher,bounds),
+  reread:fetcher=>sourcePage(conn,'orders',1,fetcher,bounds,100,proof),
+ };
+ for(const [kind,read] of Object.entries(reads))
+  for(const [scenario,status,headers] of [
+   ['HTTP 206',206,{}],['HTTP 201',201,{}],['Content-Range on HTTP 200',200,{'Content-Range':'bytes 0-127/256'}],
+  ])await t.test(kind+' rejects '+scenario,async()=>{
+   await assert.rejects(read(async()=>response(status,headers)),/WooCommerce returned HTTP /);
+  });
+});
+test('WooCommerce order window cannot prove a future end',async()=>{
+ const conn=connection(origin,'ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
+ const bounds={modified_after:start,modified_before:new Date(Date.now()+30_000).toISOString()};
+ let requests=0;
+ const fetcher=async()=>{
+  requests++;
+  return Response.json([],{headers:{'x-wp-total':'0','x-wp-totalpages':'0'}});
+ };
+ await assert.rejects(sourceWindow(conn,'orders',fetcher,bounds),/Source page changed/);
+ assert.equal(requests,0);
 });
 test('WooCommerce order window pages are bounded and consumed in ascending ID order',async t=>{
  const conn=connection(origin,'ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));

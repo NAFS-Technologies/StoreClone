@@ -77,7 +77,8 @@ const privateProperties=[
  'warnings inlineFiles pageProcessed pageTotal maxBytes districts roles windowFingerprint',
  'identity amounts savedWindowAfter clearBlock hasPrevious authorized collectTitles onFallback sourceBarcode',
  'issues dependencies scopeKeys orderGuard markerOwner markersComplete lookup verifyAtStart numberCandidate orderVariantIds',
- 'imageHash lineNetTotals cancellation linkSkuOwners linkReviewReason sourceHandle sourceSkuOwners'
+ 'imageHash lineNetTotals cancellation linkSkuOwners linkReviewReason sourceHandle sourceSkuOwners',
+ 'fetcher checkpoint beforeAdditionalMutation latestTarget persistent deduplicate adaptive'
 ].join(' ').split(' ');
 // Each request sends one operation without an operationName. Keep original
 // names in the debug map while using anonymous operations in the bundle.
@@ -138,6 +139,7 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
    STORECLONE_SINGLE_PAGE:String(handle==='additional-data-action')},
   outfile,bundle:true,write:false,format:'iife',
   ...(appHome?{alias:{'preact/jsx-runtime':fileURLToPath(new URL('scripts/preact-shared-jsx.mjs',base))}}:{}),
+  ...(appHome?{supported:{'logical-assignment':false}}:{}),
   platform:'browser',jsx:'automatic',jsxImportSource:'preact',target:'es2022',minify:true,metafile:true,sourcemap:'external',logLevel:'warning'
  });
  // Chain the source maps through both optimizer passes.
@@ -148,7 +150,7 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
   jsc:{target:'es2022',minify:{compress,mangle:false}}
  });
  const {code,map}=await minify({[filename]:optimized.code},{
-  ecma:2022,toplevel:true,compress:{...compress,reduce_funcs:true},format:{quote_style:2},
+  ecma:2022,toplevel:true,compress:{...compress,reduce_funcs:true,...(appHome?{passes:4}:{})},format:{quote_style:2},
   mangle:{
    nth_identifier:{get:bundleIdentifier},
    properties:{nth_identifier:{get:index=>bundleIdentifier(index,propertyAlphabet)},regex:new RegExp('^(?:'+privateProperties.join('|')+')$')}

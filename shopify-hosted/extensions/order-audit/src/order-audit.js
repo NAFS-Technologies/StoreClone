@@ -33,6 +33,7 @@ const CATALOG_ISSUES = new Set([
 const COLUMNS = ['source_order_id', 'source_order_hash', 'match', 'review_reason', ...FIELDS, ...CATALOG_COLUMNS];
 const PREFLIGHT_COLUMNS = ['source_normalization_preflight','catalog_link_preflight','customer_link_preflight','refund_preflight','discount_preflight',
   'source_normalization_reason','source_total_discrepancies'];
+const sourceCustomerType = id => positiveId(id) ? 'registered' : id === 0 ? 'guest' : 'unverified';
 const PREFLIGHT_VERDICTS = new Set(['passed','review','guest','not_applicable']);
 const LINE_AMOUNT_COLUMNS = [
   'woo_original_subtotal','woo_discount','woo_net_total',
@@ -251,11 +252,12 @@ async function compareDetails(read, reviewer, selected, context) {
   const records = await reviewer({rows:comparable.map(item=>item.detailed),read,...context});
   context.checkStop();
   if (!Array.isArray(records) || records.length!==comparable.length || records.some((record,i)=>record?.id!==comparable[i].row.id)) throw sourceChanged();
-  for (const [i, {evidence}] of comparable.entries()) {
+  for (const [i, {evidence,detailed}] of comparable.entries()) {
     const record = records[i], owner = evidence.markerOwner;
     evidence.record = owner !== undefined && (!owner || record.destinationId !== owner || record.match === 'missing')
       ? {id:record.id, match:'review', reason:'destination_reference_mismatch'} : record;
     evidence.proof=proofs[i];
+    if (context.exactSource) evidence.customerType=sourceCustomerType(detailed.customer_id);
   }
 }
 
@@ -278,6 +280,7 @@ async function compareMissingPreflight(read, inspect, source, evidence, context)
       continue;
     }
     item.evidence.proof=proof;
+    item.evidence.customerType=sourceCustomerType(row.customer_id);
     comparable.push(row);
   }
   if (!comparable.length) return;
@@ -339,7 +342,7 @@ async function prepareSourceOrderAuditCsv(conn, {
   loadIdentity = loadShopifyOrderIndex,
   progress = () => {}, stop = () => false, maxBytes = FILE_BYTES,
 } = {}, sourceIds) {
-  const output = sourceIds ? csvOutput(maxBytes,'storeclone-exact-source-order-audit',[],[...COLUMNS,...PREFLIGHT_COLUMNS]) :
+  const output = sourceIds ? csvOutput(maxBytes,'storeclone-exact-source-order-audit',[],[...COLUMNS,...PREFLIGHT_COLUMNS,'source_customer_type']) :
     csvOutput(maxBytes,'storeclone-order-audit');
   const {checkStop,read,readOnlyQuery,shop,reviewer,verifyShop,withSourceProof} = await auditContext(conn,{query,fetcher,reviewPage,expectedDomain,stop});
   const sourceProgress = (done,total) => progress({phase:'source',done,total});
@@ -386,7 +389,7 @@ async function prepareSourceOrderAuditCsv(conn, {
       if (candidate) candidates.push({row:pinned[i], evidence:result});
     }
     for (let start = 0; start < candidates.length; start += PAGE) {
-      await compareDetails(read,reviewer,candidates.slice(start,start+PAGE),{query:readOnlyQuery,shop,stop,origin:conn.url,checkStop});
+      await compareDetails(read,reviewer,candidates.slice(start,start+PAGE),{query:readOnlyQuery,shop,stop,origin:conn.url,checkStop,exactSource:!!sourceIds});
     }
     progress({phase:'audit',done:evidence.length,total:source.length});
   }
@@ -425,6 +428,7 @@ async function prepareSourceOrderAuditCsv(conn, {
         ? Object.values(ORDER_TOTAL_DISCREPANCIES).filter(flag=>value.includes(flag)).join('|') : '';
       return PREFLIGHT_VERDICTS.has(value) ? value : 'unverified';
     }) : [];
+    if (sourceIds) preflight.push(reason ? '' : row.customerType ?? 'unverified');
     appendVerdict(output,counts,[id,row.hash],reason?{match:'review',reason}:row.record||{match:'missing'},reason?undefined:modified,preflight);
   }
   coverage.complete=coverage.sourceVerified===source.length;

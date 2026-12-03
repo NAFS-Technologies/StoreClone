@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {fullStoreConfig,previewFullStore,executeFullStore} from '../shopify-hosted/extensions/app-home/src/full-store.js';
 import {scanAdditional,executeAdditional} from '../shopify-hosted/extensions/app-home/src/additional.js';
 import {auditProduct,auditCollection} from '../shopify-hosted/extensions/app-home/src/catalog-audit.js';
@@ -389,22 +391,39 @@ test('unified preview blocks inaccessible historical orders',async()=>{
  const m=target(),p=await previewFullStore(conn,{selected:['orders']},{query:m.query,fetcher:source(),authorized:true});
  assert.equal(p.counts[0].blocked,true);await assert.rejects(executeFullStore(p,conn,{confirmed:true,query:m.query}),/unblocked/);
 });
-test('historical order writes recheck Woo variant dependencies before writing and after a pause',async t=>{
+test('historical order resumes recheck source dependencies and settled Shopify orders',async t=>{
  const page=nodes=>({nodes,pageInfo:{hasNextPage:false}});
  const money=amount=>({shopMoney:{amount,currencyCode:'BDT'}});
  const variant={id:'gid://shopify/ProductVariant/6',sku:'SYNTHETIC-ROSE',selectedOptions:[{name:'Shade',value:'Rose'}],inventoryItem:{requiresShipping:true}};
  const product={id:'gid://shopify/Product/5',handle:'synthetic-product',title:'Synthetic product',
   metafield:{value:JSON.stringify([conn.url,'woo:5'])},variants:page([variant])};
- const orders=[1,2].map(id=>({id,number:String(id),status:'pending',currency:'BDT',customer_id:0,
+ const orderFor=id=>({id,number:String(id),status:'pending',currency:'BDT',customer_id:0,
   date_created_gmt:'2020-01-01T01:00:00',date_modified_gmt:'2020-01-02T01:00:00',
   total:'1.00',total_tax:'0.00',discount_total:'0.00',shipping_total:'0.00',
-  line_items:[{product_id:5,variation_id:6,name:product.title,sku:variant.sku,quantity:1,total:'1.00',subtotal:'1.00',total_tax:'0.00'}]}));
- for(const mode of ['drift before first write','drift while paused','unchanged while paused'])await t.test(mode,async()=>{
+  line_items:[{product_id:5,variation_id:6,name:product.title,sku:variant.sku,quantity:1,total:'1.00',subtotal:'1.00',total_tax:'0.00'}]});
+ for(const mode of ['drift before first write','drift while paused','unchanged while paused',
+  'deleted after a committed page','total changed after a committed page','unchanged after a committed page',
+  'earlier source page changed after a committed page','unchanged after two committed pages',
+  'deleted after a committed page with a held order','unchanged after a committed page with a held order',
+  'total changed just before completion'])await t.test(mode,async()=>{
   const m=target(),created=new Map();
-  let variationReads=0,resumed=false;
+  const twoPages=mode.startsWith('earlier source page')||mode.endsWith('two committed pages');
+  const mixed=mode.endsWith('with a held order');
+  const committed=twoPages?200:100;
+  const written=committed-Number(mixed);
+  const nextPage=twoPages?3:2;
+  const afterPage=twoPages||mixed||mode.endsWith('after a committed page');
+  const atCompletion=mode==='total changed just before completion';
+  const orders=Array.from({length:afterPage?committed+1:2},(_,i)=>orderFor(i+1));
+  if(mixed)orders[1].fee_lines=[{id:12,name:'Synthetic fee',total:'1.00',total_tax:'0.00'}];
+  const cachedOrders=[{...orders[0]},...orders.slice(1)];
+  let variationReads=0,resumed=false,pageCommitted=false,creationCount=0;
   const fetcher=(url,options)=>{
    const u=new URL(url);
-   if(!u.pathname.endsWith('/products/5/variations'))return datedSource('orders',orders)(url,options);
+   if(!u.pathname.endsWith('/products/5/variations')){
+    const useCachedOrders=mode.startsWith('earlier source page')&&options.cache!=='no-store';
+    return datedSource('orders',useCachedOrders?cachedOrders:orders)(url,options);
+   }
    assert.equal(u.searchParams.get('_fields'),'id,sku,attributes,virtual');
    variationReads++;
    const drift=mode==='drift before first write'&&variationReads>1||mode==='drift while paused'&&resumed;
@@ -424,7 +443,7 @@ test('historical order writes recheck Woo variant dependencies before writing an
    if(q.startsWith('mutation HistoryOrderCreate')){
     const input=v.order,line=input.lineItems[0];
     assert.equal(line.variantId,variant.id);
-    const order={id:'gid://shopify/Order/'+(created.size+1),updatedAt:modifiedBefore,tags:input.tags,sourceIdentifier:input.sourceIdentifier,
+    const order={id:'gid://shopify/Order/'+(++creationCount),updatedAt:modifiedBefore,tags:input.tags,sourceIdentifier:input.sourceIdentifier,
      processedAt:input.processedAt,currencyCode:'BDT',presentmentCurrencyCode:'BDT',cancelledAt:null,customer:null,
      displayFinancialStatus:'PENDING',displayFulfillmentStatus:'UNFULFILLED',customAttributes:input.customAttributes,
      totalPriceSet:money('1.00'),currentTotalPriceSet:money('1.00'),totalTaxSet:money('0.00'),currentTotalTaxSet:money('0.00'),
@@ -443,10 +462,50 @@ test('historical order writes recheck Woo variant dependencies before writing an
   };
   const run={query,fetcher,confirmed:true};
   const preview=()=>previewFullStore(conn,{selected:['orders']},{query,fetcher,authorized:true});
-  const first=await executeFullStore(await preview(),conn,{...run,stop:()=>created.size===1});
+  const firstPreview=await preview();
+  const priorAt='2026-09-27T00:00:00.000Z';
+  if(afterPage||atCompletion){
+   const prior={origin:conn.url,destination:shop.myshopifyDomain,startedAt:priorAt,demo:false,state:'complete',
+    modules:[{entity:'orders',total:0,processed:0,state:'complete'}]};
+   const ledger=await openRunLedger(query,firstPreview,prior);
+   await ledger.checkpoint(prior,{finish:true});
+  }
+  const first=await executeFullStore(firstPreview,conn,{...run,
+   stop:()=>afterPage?pageCommitted:!atCompletion&&created.size===1,
+   checkpoint:checkpoint=>{
+    if(afterPage&&checkpoint.modules[0].nextPage===nextPage)pageCommitted=true;
+    if(atCompletion&&checkpoint.modules[0].state==='complete')created.get('gid://shopify/Order/1').order.currentTotalPriceSet=money('2.00');
+   }});
   assert.ok(variationReads>=2,'write confirmation must independently recheck the source variants');
   if(mode==='drift before first write'){
    assert.equal(first.state,'interrupted');assert.equal(created.size,0);return;
+  }
+  if(atCompletion){
+   assert.equal(first.state,'interrupted');assert.equal(creationCount,2);
+   assert.equal(first.modules[0].state,'interrupted');
+   assert.equal((await readRunLedger(query)).value.watermarks.orders.at,priorAt);
+   return;
+  }
+  if(afterPage){
+   assert.equal(first.state,'paused');assert.equal(creationCount,written);
+   assert.equal(first.modules[0].review,Number(mixed));
+   const {value:paused}=await readRunLedger(query);
+   assert.equal(paused.report.modules[0].nextPage,nextPage);
+   const firstShopifyId='gid://shopify/Order/1';
+   if(mode.startsWith('deleted'))created.delete(firstShopifyId);
+   if(mode.startsWith('total changed'))created.get(firstShopifyId).order.currentTotalPriceSet=money('2.00');
+   if(mode.startsWith('earlier source page'))orders[0].date_modified_gmt='2020-01-02T01:00:01';
+   const second=await executeFullStore(await preview(),conn,{...run,resume:true});
+   if(mode.startsWith('unchanged')){
+    assert.equal(second.state,mixed?'review':'complete');assert.equal(creationCount,written+1);
+    if(mixed)assert.equal((await readRunLedger(query)).value.watermarks.orders.at,priorAt);
+   }else{
+    assert.equal(second.state,'interrupted');assert.equal(creationCount,written);
+    const {value:stopped}=await readRunLedger(query);
+    assert.equal(stopped.report.modules[0].nextPage,nextPage);
+    assert.equal(stopped.watermarks.orders.at,priorAt);
+   }
+   return;
   }
   assert.equal(first.state,'paused');assert.equal(created.size,1);
   const saved=(await readRunLedger(query)).value.report.modules[0];
@@ -466,6 +525,18 @@ test('historical order writes recheck Woo variant dependencies before writing an
    assert.equal((await readRunLedger(query)).value.report.modules[0].pageDependencyFingerprint,undefined);
   }
  });
+});
+test('App Home build flags retain the settled Shopify order check',()=>{
+ const flags=`Object.assign(globalThis,{
+  STORECLONE_PRODUCTION:true,STORECLONE_APP_HOME:true,STORECLONE_AUDIT_ONLY:false,
+  STORECLONE_ORDER_AUDIT:false,STORECLONE_TARGETED_PRODUCT_LINKS:false,STORECLONE_SINGLE_PAGE:false
+ });`;
+ const output=execFileSync(process.execPath,[
+  '--import',new URL('./helpers/hosted-runtime.mjs',import.meta.url).href,
+  '--import','data:text/javascript,'+encodeURIComponent(flags),
+  '--test','--test-reporter=tap','--test-name-pattern=historical order resumes recheck',fileURLToPath(import.meta.url),
+ ],{encoding:'utf8',env:{...process.env,NODE_TEST_CONTEXT:undefined}});
+ assert.match(output,/^\s*ok \d+ - unchanged after a committed page/m);
 });
 test('incremental preview checks the first full source page and rejects same-count drift before writes',async()=>{
  const m=target();
@@ -565,6 +636,45 @@ test('a new order candidate found by the final census preserves the prior waterm
   assert.equal(saved.fingerprint,await previewFingerprint(preview));
  }
 });
+test('a pause after the last order audit page preserves the prior watermark',async()=>{
+ const m=target(),fetcher=datedSource('orders',[]),priorWatermark='2026-09-28T00:30:00.000Z';
+ const query=(q,v)=>q.startsWith('query HistoryPermissions')
+  ?{shop,currentAppInstallation:{accessScopes:['read_orders','read_all_orders'].map(handle=>({handle}))}}:m.query(q,v);
+ const preview=await previewFullStore(conn,{selected:['orders_audit'],modifiedAfter,modifiedBefore},{query,fetcher,authorized:true});
+ const prior={origin:conn.url,destination:shop.myshopifyDomain,startedAt:priorWatermark,demo:false,state:'complete',
+  modules:[{entity:'orders_audit',total:0,processed:0,verified:0,state:'complete'}]};
+ const ledger=await openRunLedger(query,{...preview,config:{...preview.config,window:{}}},prior);
+ await ledger.checkpoint(prior,{finish:true});
+ let pause=false;
+ const result=await executeFullStore(preview,conn,{query,fetcher,confirmed:true,stop:()=>pause,
+  checkpoint:r=>{if(r.modules[0].state==='complete')pause=true}});
+ assert.equal(result.state,'paused');
+ assert.equal((await readRunLedger(query)).value.watermarks.orders_audit.at,priorWatermark);
+});
+test('resuming a settled order audit checks the last page for same-second source changes',async()=>{
+ const m=target(),row={...windowItem(1),total:'1.00'},priorWatermark='2026-09-28T00:30:00.000Z';
+ const query=(q,v)=>q.startsWith('query HistoryPermissions')
+  ?{shop,currentAppInstallation:{accessScopes:['read_orders','read_all_orders'].map(handle=>({handle}))}}:m.query(q,v);
+ const fetcher=datedSource('orders',[row]),input={selected:['orders_audit'],modifiedAfter,modifiedBefore};
+ const preview=()=>previewFullStore(conn,input,{query,fetcher,authorized:true});
+ const original=await preview();
+ const prior={origin:conn.url,destination:shop.myshopifyDomain,startedAt:priorWatermark,demo:false,state:'complete',
+  modules:[{entity:'orders_audit',total:0,processed:0,verified:0,state:'complete'}]};
+ const ledger=await openRunLedger(query,{...original,config:{...original.config,window:{}}},prior);
+ await ledger.checkpoint(prior,{finish:true});
+ const settled={...prior,state:'paused',modules:[{...prior.modules[0],total:1,processed:1,verified:1,exported:1,
+  nextPage:2,previousPageFingerprint:original.counts[0].firstSourceFingerprint}]};
+ const paused=await openRunLedger(query,original,settled);
+ await paused.checkpoint(settled,{finish:true});
+ row.total='9.00';
+ const fresh=await preview();
+ assert.equal(fresh.counts[0].windowFingerprint,original.counts[0].windowFingerprint);
+ assert.notEqual(fresh.counts[0].firstSourceFingerprint,original.counts[0].firstSourceFingerprint);
+ const result=await executeFullStore(fresh,conn,{query,fetcher,confirmed:true,resume:true});
+ assert.equal(result.state,'interrupted');
+ assert.equal((await readRunLedger(query)).value.watermarks.orders_audit.at,priorWatermark);
+ assert.equal(m.writes,0);
+});
 test('final cutover audits older orders even when a change window is set and the run resumes',async()=>{
  const m=target(),input={selected:['orders_audit'],modifiedAfter,modifiedBefore};
  const orders=Array.from({length:101},(_,i)=>({id:i+1,number:String(i+1),status:'pending',currency:'BDT',
@@ -599,9 +709,9 @@ test('final cutover audits older orders even when a change window is set and the
  assert.equal((await readRunLedger(query)).value.watermarks.orders_audit,undefined);
  assert.equal(m.writes,0);
 });
-test('Full Store order audit holds changed source or Shopify evidence before completing an export page',async t=>{
- for(const mode of ['Shopify during export','WooCommerce during export','Shopify between resumed pages'])await t.test(mode,async()=>{
-  const m=target(),resume=mode==='Shopify between resumed pages';
+test('Full Store order audit holds changed source or Shopify evidence before completion',async t=>{
+ for(const mode of ['Shopify during export','WooCommerce during export','Shopify between resumed pages','Shopify during final WooCommerce census'])await t.test(mode,async()=>{
+  const m=target(),resume=mode==='Shopify between resumed pages',duringCensus=mode==='Shopify during final WooCommerce census';
   const rows=Array.from({length:resume?101:1},(_,i)=>({
    ...windowItem(i+1),number:String(i+1),status:'pending',currency:'BDT',customer_id:0,date_created_gmt:'2026-09-28T01:00:00',
    total:'1.00',total_tax:'0.00',shipping_total:'0.00',discount_total:'0.00',
@@ -616,10 +726,14 @@ test('Full Store order audit holds changed source or Shopify evidence before com
    if(q.startsWith('query OrderDuplicateIdentity')||q.startsWith('query OrderDuplicateLegacy'))return {orders:{nodes:[],pageInfo:{hasNextPage:false}}};
    return m.query(q,v);
   };
-  const fetcher=datedSource('orders',rows),input={selected:['orders_audit']};
+  const exports=[],readSource=datedSource('orders',rows);
+  const fetcher=(url,options)=>{
+   if(duringCensus&&exports.length&&new URL(url).searchParams.has('_fields'))native.updatedAt=modifiedBefore;
+   return readSource(url,options);
+  };
+  const input={selected:['orders_audit'],...(duringCensus?{modifiedAfter,modifiedBefore}:{})};
   const preview=()=>previewFullStore(conn,input,{query,fetcher,authorized:true});
   let pause=false;
-  const exports=[];
   const options={query,fetcher,confirmed:true,onExport:async part=>{
    exports.push(part.page);
    if(mode==='Shopify during export')native.updatedAt=modifiedBefore;
@@ -636,8 +750,8 @@ test('Full Store order audit holds changed source or Shopify evidence before com
   }
   assert.equal(result.state,'interrupted');
   assert.deepEqual(exports,[1]);
-  assert.equal(result.modules[0].processed,resume?100:0);
-  assert.equal(result.modules[0].nextPage,resume?2:1);
+  assert.equal(result.modules[0].processed,resume?100:duringCensus?1:0);
+  assert.equal(result.modules[0].nextPage,resume||duringCensus?2:1);
   assert.equal((await readRunLedger(query)).value.watermarks.orders_audit,undefined);
   assert.equal(m.writes,0);
  });

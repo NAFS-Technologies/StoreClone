@@ -14,7 +14,7 @@ function utcTime(value){
 
 export async function readWooWindow(read,path,bounds,pageCheck,stop=()=>false){
  const after=utcTime(bounds.modified_after),before=utcTime(bounds.modified_before);
- if(after>=before)throw changed();
+ if(after>=before||(path==='orders'&&before>Date.now()))throw changed();
  const rows=[];
  let total,pages=1,last=0;
  const checkStop=()=>{if(stop())throw Error(translate('y1t'))};

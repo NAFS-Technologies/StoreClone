@@ -67,6 +67,8 @@ try{
    const catalogAction=location.pathname==='/catalog-audit';
    const targetedLinkAction=location.pathname==='/targeted-product-links';
    const additionalAction=location.pathname==='/additional-data-action';
+   const catalogRecoveryWorkspace=JSON.parse(sessionStorage.getItem('mock-catalog-recovery-workspace')||'null');
+   if(catalogRecoveryWorkspace){saved=catalogRecoveryWorkspace;digest='recovery-start'}
    const exactMappedPreview=additionalAction&&sessionStorage.getItem('mock-exact-mapped-preview')==='yes';
    const mappedProductIncludes=[];
    window.__mappedProductIncludes=mappedProductIncludes;
@@ -243,6 +245,9 @@ try{
    const importedOrderReference={...indexedOrder,tags:['storeclone-woocommerce',auditTag],customAttributes:[{key:'WooCommerce order number',value:'73'}]};
    const contactPreview=()=>recoveryAction||orderAction&&sessionStorage.getItem('mock-order-contact-preview')==='yes';
    const historicalScopes=['read_orders','read_all_orders','read_products','read_customers'].map(handle=>({handle}));
+   const historyAccessFixture=()=>sessionStorage.getItem('mock-history-access');
+   const historyAccessReads=[];
+   window.__historyAccessReads=historyAccessReads;
    const orderCatalogProduct={...legacy,metafield:orderAction?catalogProduct.metafield:legacy.metafield};
    const extraProduct={id:'gid://shopify/Product/88',handle:'new-member',metafield:{value:JSON.stringify(['https://source.example.com','woo:88'])}};
    const collectionProducts=[{...legacy,metafield:{value:JSON.stringify(['https://source.example.com','woo:87'])}},extraProduct];
@@ -428,10 +433,29 @@ try{
          data={discountNodes:closedPage(discounts)};
        }
        else if((query.startsWith('query ReadAppField')&&variables.key==='workspace_v1'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:saved?{value:JSON.stringify(saved),compareDigest:digest}:null}};
+       else if(additionalAction&&catalogRecoveryWorkspace&&query.startsWith('query StoreCloneArchiveCheck')){
+        const row=saved.active.rows.find(row=>row.id===variables.id);
+        if(!row)throw Error('Unexpected draft archive read');
+        data={product:{...row,status:'DRAFT',metafield:{value:JSON.stringify([saved.active.origin,row.sourceId])}}};
+       }
+       else if(additionalAction&&catalogRecoveryWorkspace&&query.startsWith('mutation StoreCloneArchive')){
+        const row=saved.active.rows.find(row=>row.id===variables.product.id);
+        if(row?.state!=='archive_started'||variables.product.status!=='ARCHIVED')throw Error('Expected checked archive claim');
+        writes.push({archived:row.id});
+        data={productUpdate:{product:{id:row.id,status:'ARCHIVED'},userErrors:[]}};
+       }
        else if((query.startsWith('query ReadAppField')&&variables.key==='woo_connection_v1'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:JSON.parse(localStorage.getItem('mock-woo-connection'))}};
        else if((query.startsWith('mutation WriteAppField')&&variables.fields[0].key==='woo_connection_v1')){const {value,compareDigest}=variables.fields[0];if(compareDigest!==(JSON.parse(localStorage.getItem('mock-woo-connection'))?.compareDigest??null))throw Error('Woo digest mismatch');const metafield={value,compareDigest:value};localStorage.setItem('mock-woo-connection',JSON.stringify(metafield));data={metafieldsSet:{metafields:[metafield],userErrors:[]}}}
        else if((query.startsWith('mutation WriteAppField')&&variables.fields[0].key==='workspace_v1')){const f=variables.fields[0];if(f.compareDigest!==digest)throw Error('Checkpoint digest mismatch');saved=JSON.parse(f.value);window.__saved=saved;digest='r'+(++rev);data={metafieldsSet:{metafields:[{compareDigest:digest}],userErrors:[]}}}
-       else if(query.startsWith('query HistoryPermissions'))data={shop,currentAppInstallation:{id:customerMigrationOwner,accessScopes:orderAction?historicalScopes:['write_customers','write_products','read_orders','read_all_orders','write_content',...(isCutover()||exactOrderPilotFixture?['write_orders']:[])].map(handle=>({handle}))}};
+       else if(query.startsWith('query HistoryPermissions'))data={shop,currentAppInstallation:{id:customerMigrationOwner,accessScopes:orderAction?
+        historicalScopes.filter(scope=>historyAccessFixture()!=='missing-scope'||scope.handle!=='read_all_orders'):
+        ['write_customers','write_products','read_orders','read_all_orders','write_content',...(isCutover()||exactOrderPilotFixture?['write_orders']:[])].map(handle=>({handle}))}};
+       else if(orderAction&&query.startsWith('query HistoricalOrderAccess')){
+        if(!query.replace(/[\s,]/g,'').includes('orders(first:1sortKey:CREATED_ATquery:$q){nodes{createdAt}}')||
+           !/^created_at:<'[\dT:.Z-]+'$/.test(variables.q))throw Error('Unexpected access verification query');
+        historyAccessReads.push(variables.q);
+        data={orders:{nodes:historyAccessFixture()==='empty'?[]:[{createdAt:'2020-01-01T00:00:00.000Z'}]}};
+       }
        else if(query.startsWith('query WooReconcilePages'))data={pages:closedPage(catalogAction?[auditPage]:wordpressPage?[wordpressPage]:[])};
        else if(query.startsWith('query WooReconcileArticles'))data={articles:closedPage([])};
        else if(query.startsWith('query WooMediaLookup')){
@@ -1797,6 +1821,20 @@ try{
  await action('Close');
  await page.goto(base+'/order-audit');
  await page.locator('s-admin-action[heading="StoreClone order audit"]').waitFor({state:'attached'});
+ await field('Orders to audit','shopify-access');
+ assert.equal(await page.getByText('Unlock saved connection',{exact:true}).count(),0);
+ assert.equal(await page.locator('s-text-field[label="Consumer key"]').count(),0);
+ await action('Verify historical order access');
+ await page.getByText('Verified an order older than 60 days.',{exact:true}).waitFor({state:'attached'});
+ await page.evaluate(()=>sessionStorage.setItem('mock-history-access','empty'));
+ await action('Verify historical order access');
+ await page.getByText('read_all_orders granted. No orders over 60 days old.',{exact:true}).waitFor({state:'attached'});
+ await page.evaluate(()=>sessionStorage.setItem('mock-history-access','missing-scope'));
+ await action('Verify historical order access');
+ await page.getByText(/Missing Shopify permissions: read_all_orders/).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>({reads:window.__historyAccessReads.length,source:window.__orderSourceReads,writes:window.__writes})),
+  {reads:2,source:[],writes:[]});
+ await page.evaluate(()=>sessionStorage.removeItem('mock-history-access'));
  assert.equal(await page.locator('s-option[value="references"]').innerText(),'Shopify order product references');
  await field('Orders to audit','references');
  const referencesAction=page.getByText('Audit Shopify order references',{exact:true});
@@ -2224,6 +2262,36 @@ try{
  await action('Continue to data selection');
  await action('Disconnect source');
  await page.locator('s-text-field[label="Passphrase (16–256 characters)"]').waitFor({state:'attached'});
+ // The Settings entry leads to the existing Products action and its shared app journal.
+ await page.evaluate(()=>sessionStorage.setItem('mock-catalog-recovery-workspace',JSON.stringify({
+  version:1,presets:[],history:[],blocked:[['https://source.example.com','product','woo:36']],
+  active:{id:'fixture-recoverable-batch',origin:'https://source.example.com',destination:'destination.myshopify.com',
+   currency:'USD',settings:{platform:'woocommerce',demo:false},rows:[
+   {kind:'product',state:'created',handle:'recoverable-draft',sourceId:'woo:35',
+    id:'gid://shopify/Product/35',updatedAt:'2026-11-29T00:00:00Z'},
+  ]},
+ })));
+ await page.goto(base+'/settings');await heading('Settings');
+ await page.locator('s-section[heading="Historical order access"] s-link[href="shopify:admin/orders"]').waitFor({state:'attached'});
+ await page.locator('s-section[heading="Catalog recovery"] s-link[href="shopify:admin/products"]').waitFor({state:'attached'});
+ assert.equal(await page.getByText('Archive draft',{exact:true}).count(),0);
+ await page.goto(base+'/additional-data-action');await heading('Additional WooCommerce data');
+ await action('Catalog recovery');await heading('Catalog recovery');
+ const archive=page.getByText('Archive draft',{exact:true}),clearBlock=page.getByText('Clear block',{exact:true});
+ assert.equal(await archive.evaluate(button=>button.disabled),true);
+ assert.equal(await clearBlock.evaluate(button=>button.disabled),true);
+ await field('I reviewed these drafts and want to archive them.',true);
+ await action('Archive draft');
+ await page.waitForFunction(()=>window.__saved?.active.rows[0].state==='archived');
+ await archive.waitFor({state:'detached'});
+ assert.equal(await clearBlock.evaluate(button=>button.disabled),true);
+ await field('I reviewed the destination record.',true);
+ await action('Clear block');
+ await page.waitForFunction(()=>window.__saved?.blocked.length===0);
+ await page.getByText('No drafts or blocked identities to review.',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[{archived:'gid://shopify/Product/35'}]);
+ await action('Back');await heading('Additional WooCommerce data');
+ await page.evaluate(()=>sessionStorage.removeItem('mock-catalog-recovery-workspace'));
  assert.deepEqual(errors,[]);
  console.log('PASS: catalog confirmation, saved connection, native audit CSVs, targeted catalog updates, customer pause and replay, cutover preview, and WordPress draft readback (mocked Shopify host).');
 }finally{

@@ -93,7 +93,7 @@ export function compactReport(r){
   row.exceptions=(m.exceptions||[]).slice(0,25).map(x=>({...(x.handle?{handle:clip(x.handle,255)}:{}),...(x.page?{page:n(x.page)}:{}),...(x.position?{position:n(x.position)}:{}),reason:[translate('z0'),translate('z1e'),translate('z43'),translate('y34'),translate('y3a'),translate('z73'),translate('bd2')].includes(x.reason)?x.reason:translate('ts')}));
   row.omittedExceptions+=Math.max(0,(m.exceptions||[]).length-row.exceptions.length);
   if(m.pageBase)row.pageBase=Object.fromEntries(pageCounters.map(k=>[k,n(m.pageBase[k])]));
-  for(const k of ['pageFingerprint','previousPageFingerprint','pageDependencyFingerprint','orderAuditFingerprint'])if(m[k]!==undefined){if(!hash(m[k]))throw Error(translate('z4r'));row[k]=m[k]}
+  for(const k of ['pageFingerprint','previousPageFingerprint','pageDependencyFingerprint','orderAuditFingerprint','orderSourceFingerprint'])if(m[k]!==undefined){if(!hash(m[k]))throw Error(translate('z4r'));row[k]=m[k]}
   return row;
  })};
  if(keyPattern.test(JSON.stringify(out)))throw Error(translate('z8f'));

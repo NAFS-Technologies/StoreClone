@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {executeAdditional,scanAdditional} from '../shopify-hosted/extensions/app-home/src/additional.js';
+import {executeAdditional,preflightMissingHistoricalOrders,scanAdditional} from '../shopify-hosted/extensions/app-home/src/additional.js';
 import {normalizeOrder,normalizeCustomer} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 import {fingerprint} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
@@ -295,7 +295,8 @@ test('historical orders link a verified customer without replacing their saved a
  const billing={...shipping,address_1:'Billing Road',email:mail,phone:'01712345678'},p=plan();
  const {input}=p.records[0].payload=normalizeOrder({...sourceOrder,customer_id:7,billing,shipping},orderTag,'BDT');
  const registered={id:customerId,tags:[sourceTag],defaultEmailAddress:{emailAddress:mail}};
- for(const mode of ['match','historical address','changed name','email only','incomplete profile','link rejected','new order linked unexpectedly','customer changed during import']){
+ for(const mode of ['match','historical address','changed name','email only','incomplete profile','profile source tag conflict','link rejected',
+  'new order linked unexpectedly','customer changed during import','customer source tag lost during import']){
   const d=destination({exists:false,patch:{sourceIdentifier:orderTag,billingAddress:input.billingAddress,shippingAddress:input.shippingAddress}});
   let links=0,contacts=0;
   const query=(operation,variables)=>{
@@ -303,7 +304,9 @@ test('historical orders link a verified customer without replacing their saved a
     assert.equal(variables.id,customerId);
     const firstName=mode==='changed name'?'Another Buyer':name;
     const address={...input.shippingAddress,id:'saved-address',firstName,lastName:null,address1:mode==='historical address'?'Current road':'Shipping Road'};
-    return {customer:{id:customerId,tags:mode==='email only'?[]:[sourceTag],firstName,lastName:null,
+    const tags=mode==='email only'||mode==='customer source tag lost during import'&&links?[]:[sourceTag];
+    if(mode==='profile source tag conflict')tags.push('scwoo-'+'f'.repeat(48));
+    return {customer:{id:customerId,tags,firstName,lastName:null,
      defaultAddress:{id:mode==='customer changed during import'&&links?'another-address':address.id},
      addressesV2:{...connectionPage([address]),pageInfo:{hasNextPage:mode==='incomplete profile'}}}};
    }
@@ -333,12 +336,13 @@ test('historical orders link a verified customer without replacing their saved a
    return d.query(operation,variables);
   };
   const approved=['match','historical address'].includes(mode);
-  const attempted=approved||['link rejected','new order linked unexpectedly','customer changed during import'].includes(mode);
+  const drift=['customer changed during import','customer source tag lost during import'].includes(mode);
+  const attempted=approved||drift||['link rejected','new order linked unexpectedly'].includes(mode);
   assert.equal((await executeAdditional(p,{confirmed:true,query}))[0].status,approved?'created':'review');
   assert.equal(d.writes,attempted?1:0);
   assert.equal(Boolean(d.stored.pending),attempted&&!approved);
   assert.equal(links,attempted&&mode!=='new order linked unexpectedly'?1:0);
-  assert.equal(contacts,approved||mode==='customer changed during import'?1:0);
+  assert.equal(contacts,approved||drift?1:0);
   if(approved)assert.deepEqual(await executeAdditional(p,{confirmed:true,query}),[{position:1,status:'skipped'}]);
  }
 });
@@ -677,6 +681,25 @@ test('orders without addresses retain direct customer association and preserve m
  };
  assert.equal((await executeAdditional(p,{query,confirmed:true}))[0].status,'created');
  assert.equal(d.writes,1);
+});
+
+test('registered orders require exact customer source proof before creation and replay',async t=>{
+ const email='registered@example.com',id='gid://shopify/Customer/7';
+ const row={...sourceOrder,customer_id:7,billing:{email}},p=plan();
+ const tag='scwoo-'+(await fingerprint([conn.url,'customers',7])).slice(0,48);
+ p.records[0].payload=normalizeOrder(row,orderTag,'BDT');
+ for(const verified of [false,true]){
+  for(const exists of [false,true])await t.test(`${verified?'source-tagged':'email-only'} owner on ${exists?'replay':'creation'}`,async()=>{
+   const customer={id,tags:verified?[tag]:[],defaultEmailAddress:{emailAddress:email}};
+   const d=destination({exists,patch:{customer:{id},email}});
+   const query=(q,v)=>q.startsWith('query HistoryCustomer')?{customers:connectionPage([customer])}:d.query(q,v);
+   const [preflight]=await preflightMissingHistoricalOrders({rows:[row],origin:conn.url,shop,query,stop:()=>false});
+   const [result]=await executeAdditional(p,{query,confirmed:true});
+   assert.deepEqual([preflight.customer_link_preflight,result.status,d.writes],verified?
+    ['passed',exists?'skipped':'created',exists?0:1]:['review','review',0]);
+   assert.equal(d.stored.pending,null);
+  });
+ }
 });
 
 test('customer replay verifies exact source fields and preserves changed, conflicting or missing profiles',async()=>{

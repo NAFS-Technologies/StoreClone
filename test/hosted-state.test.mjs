@@ -121,10 +121,26 @@ test('a single variant image uses one prepared Shopify file in both the gallery 
 test('rollback only archives unchanged owned draft; refuses edited draft',async()=>{
  const {query:stateQuery}=mock(),p={...plan,products:[plan.products[0]]},s=await beginSession(stateQuery,p,settings);
  await s.claim([{kind:'product',handle:'a'}]);await s.finish([{kind:'product',handle:'a',status:'created',id:productId,updatedAt:updated}]);
- let changed=true,mutations=0;
- const query=async(q,v)=>q.startsWith('query StoreCloneArchiveCheck')?{product:{id:productId,handle:'a',status:'DRAFT',updatedAt:changed?'2026-11-30T00:00:00Z':updated,metafield:{value:JSON.stringify([source,'1'])}}}:q.startsWith('mutation StoreCloneArchive')?(mutations++,{productUpdate:{product:{id:productId,status:'ARCHIVED'},userErrors:[]}}):stateQuery(q,v);
+ let changed=true,mutations=0,productReads=0;
+ const query=async(q,v)=>{
+  if(q.startsWith('query StoreCloneArchiveCheck')){
+   productReads++;
+   return {product:{id:productId,handle:'a',status:'DRAFT',updatedAt:changed?'2026-11-30T00:00:00Z':updated,metafield:{value:JSON.stringify([source,'1'])}}};
+  }
+  if(q.startsWith('mutation StoreCloneArchive')){
+   mutations++;
+   return {productUpdate:{product:{id:productId,status:'ARCHIVED'},userErrors:[]}};
+  }
+  return stateQuery(q,v);
+ };
+ const expected={runId:s.state.active.id,id:productId,updatedAt:updated};
+ await assert.rejects(archiveDraft(query,'a',{...expected,runId:'different-batch'}),/unchanged drafts/);
+ await assert.rejects(archiveDraft(query,'a',{...expected,id:'gid://shopify/Product/2'}),/unchanged drafts/);
+ assert.equal(productReads,0);
  await assert.rejects(archiveDraft(query,'a'),/changed/);assert.equal(mutations,0);changed=false;
- const result=await archiveDraft(query,'a');assert.equal(mutations,1);assert.equal(result.value.active.rows[0].state,'archived');
+ const result=await archiveDraft(query,'a',expected);assert.equal(mutations,1);assert.equal(result.value.active.rows[0].state,'archived');
+ await assert.rejects(archiveDraft(query,'a',expected),/unchanged drafts/);
+ assert.equal(mutations,1);
 });
 test('destination provenance is indexed independently of a renamed handle',async()=>{
  const dest=await readDestination(async(q)=>q.startsWith('query Destination')?{shop:{myshopifyDomain:domain,currencyCode:'BDT'}}:q.startsWith('query ProductHandles')?{products:{nodes:[{id:productId,handle:'renamed',vendor:'Brand',metafield:{value:JSON.stringify([source,'1'],null,2)}}],pageInfo:{hasNextPage:false}}}:{collections:{nodes:[],pageInfo:{hasNextPage:false}}});

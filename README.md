@@ -15,7 +15,7 @@ The app targets Shopify API **2026-10**. Automated checks and a successful build
 | Final cutover | Guided non-demo run with explicit freeze/backup confirmation and required catalog/customer/order reconciliation modules. Does not publish the store or change DNS. |
 | Additional data | Open the Products action to reconcile or selectively process one source page, including mapped-product updates and customer detail merges. |
 | Source catalogs | Find prior source summaries and make a fresh scan. |
-| Settings | Save defaults, verify historical-order access, review uncertain writes and archive eligible unchanged drafts from the latest catalog batch. |
+| Settings | Save defaults and open the Orders and Products actions for historical-access checks and catalog recovery. |
 
 Full migration has connection, selection, review and activity steps. Export batches and consolidated reports provide native **Download CSV** controls and an optional text view. Downloads include a UTF-8 BOM, preserve Bengali text and escape spreadsheet formulas.
 
@@ -28,6 +28,8 @@ The full customer audit previews existing profiles that could receive district m
 Open **Customers → More actions → StoreClone district backfill** to preview eligible profiles and select the ones to backfill. StoreClone rechecks the WooCommerce source and the Shopify profile before saving each batch. It creates missing district metadata, preserves the native addresses and default address, and reads back every write. Existing matching metadata is verified on replay, and conflicts go to review.
 
 Open **Products → More actions → StoreClone catalog audit** to compare current WooCommerce products and variants with their Shopify records. Choose a Shopify location to verify available quantities. Select **Include collections and their members** to check WooCommerce categories, brands and Shopify collection membership. The CSV includes field results, unmatched records and duplicate identifier evidence.
+
+Open **Products → More actions → StoreClone Additional data → Catalog recovery** to review uncertain source identities or archive eligible unchanged drafts from the latest catalog batch. StoreClone checks source ownership and the Shopify revision before archiving.
 
 For older WooCommerce imports, the catalog CSV can show provisional comparisons when handle, title and unique variant evidence agree. Verify the source link before using these records in a sync.
 
@@ -46,6 +48,8 @@ Enter up to 25 **WordPress attachment IDs** to compare a sample without scanning
 If a storefront feed or file lookup stops partway, the report retains completed checks and flags the outstanding records. A capped product feed limits collection membership comparisons to observed product links. Full membership and publication require complete source evidence.
 
 Open **Orders → More actions → StoreClone order audit** for the read-only historical comparison. The audit reconciles source orders against a verified Shopify order census. CSVs contain source identifiers and field verdicts. They omit names, contact details and addresses.
+
+Choose **Verify historical order access** in the same action to verify that StoreClone can read a Shopify order created more than 60 days ago. This check needs only the Shopify connection.
 
 The full audit rechecks the source orders observed at the start. If some orders change or cannot be reread, the report retains verified comparisons and marks the affected rows for review. A partial report leaves the full source scope open.
 

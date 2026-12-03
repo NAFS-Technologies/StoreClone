@@ -8,6 +8,7 @@ import {NativeAdditionalContext} from '../../app-home/src/native-additional-cont
 import {CustomerMigration} from './CustomerMigration.jsx';
 import {HistoricalOrderPilot} from './HistoricalOrderPilot.jsx';
 import {readCustomerMigration} from './customer-migration.js';
+import {CatalogRecovery} from './CatalogRecovery.jsx';
 
 export default async()=>render(<AdditionalDataAction/>,document.body);
 
@@ -32,9 +33,10 @@ function AdditionalDataAction(){
  if(context){
   if(view==='customers')return <CustomerMigration {...context} wooSession={wooSession} setWooSession={setWooSession} onBack={()=>setView('single-page')}/>;
   if(view==='order-pilot')return <HistoricalOrderPilot {...context} wooSession={wooSession} setWooSession={setWooSession} onBack={()=>setView('single-page')}/>;
+  if(view==='catalog-recovery')return <CatalogRecovery onBack={()=>setView('single-page')}/>;
   const nativeControls={open:()=>setView('customers'),openOrderPilot:()=>setView('order-pilot'),checkWrite:async()=>{
     if(await readCustomerMigration())throw Error('Resume the saved customer migration before importing another source page.');
-  }};
+  },openCatalogRecovery:()=>setView('catalog-recovery')};
   return <NativeAdditionalContext.Provider value={nativeControls}>
    <FullMigration {...context} targeted action wooSession={wooSession} setWooSession={setWooSession}/>
   </NativeAdditionalContext.Provider>;

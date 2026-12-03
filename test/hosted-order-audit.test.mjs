@@ -76,7 +76,9 @@ function readCsv(files) {
 }
 
 test('exact source order audit projects only the selected Woo IDs and verifies native Shopify evidence', async () => {
-  const woo = source([4,8,12,16].map(order));
+  const woo = source([
+    {...order(4),customer_id:9238701},order(8),{...order(12),customer_id:0},order(16),
+  ]);
   const destination = {...shop,id:'gid://shopify/Shop/12'};
   const installation = {id:'gid://shopify/AppInstallation/3',accessScopes:permissions};
   const hash = await fingerprint([conn.url,'orders',4]);
@@ -108,10 +110,10 @@ test('exact source order audit projects only the selected Woo IDs and verifies n
     [[4,12],projectedFields],[[4],null],[[12],null],[[4,12],projectedFields],[[4,12],null],
   ]);
   assert.match(result.files[0].name,/^storeclone-exact-source-order-audit-1\.csv$/);
-  assert.deepEqual(readCsv(result.files).map(row=>[row.source_order_id,row.match,row.buyer_email_match,row.billing_address_match]),[
-    ['4','matched','matched','matched'],['12','missing','',''],
+  assert.deepEqual(readCsv(result.files).map(row=>[row.source_order_id,row.match,row.buyer_email_match,row.billing_address_match,row.source_customer_type]),[
+    ['4','matched','matched','matched','registered'],['12','missing','','','guest'],
   ]);
-  assert.doesNotMatch(result.files[0].csv,/buyer@example\.com|Private buyer road|1712345678/);
+  assert.doesNotMatch(result.files[0].csv,/buyer@example\.com|Private buyer road|1712345678|9238701/);
 });
 
 test('exact missing orders preflight actual links while keeping identity and unsupported data independent', async () => {
@@ -245,14 +247,14 @@ test('exact source order audit requires valid IDs, complete source projections a
 });
 
 test('exact source order audit clears stale field verdicts and verifies the remaining selected records', async () => {
-  const woo = source([order(4),order(8)],(rows,{fields,requests})=>
+  const woo = source([{...order(4),customer_id:0},{...order(8),customer_id:'42'}],(rows,{fields,requests})=>
     fields===projectedFields&&requests.filter(row=>row.fields===projectedFields).length===2
       ? [{...rows[0],date_modified_gmt:'2020-02-02T03:04:06'},rows[1]] : rows);
   const result = await prepareExactSourceOrderAuditCsv(conn,{sourceIds:[4,8],fetcher:woo.fetcher,query:native().query,
     loadIdentity:async()=>({hasCandidate:()=>true,verify:async()=>{}}),reviewPage:reviewMatched});
   assert.deepEqual(result.coverage,{details:1,indexedMissing:0,sourceVerified:1,sourceChanged:1,sourceUnrechecked:0,complete:false});
-  assert.deepEqual(readCsv(result.files).map(row=>[row.source_order_id,row.match,row.review_reason,row.order_summary_match]),[
-    ['4','review','source_changed',''],['8','matched','','matched'],
+  assert.deepEqual(readCsv(result.files).map(row=>[row.source_order_id,row.match,row.review_reason,row.order_summary_match,row.source_customer_type]),[
+    ['4','review','source_changed','',''],['8','matched','','matched','unverified'],
   ]);
   assert.deepEqual(woo.requests.map(({include})=>include),[[4,8],[4,8],[4,8],[8]]);
 });

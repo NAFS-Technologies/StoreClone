@@ -173,11 +173,12 @@ export async function releaseFullRunBatch(query,runId){
  return writeState(query,s,changed(s.value,{...a,rows:a.rows.map(r=>['pending','retryable'].includes(r.state)?{...r,state:'skipped'}:r),updated:Date.now()}));
 }
 export function journalResults(active){return active?.rows.filter(r=>!['pending','started','archive_started'].includes(r.state)).map(resultRow)||[]}
-export async function archiveDraft(query,handle){
+export async function archiveDraft(query,handle,expected){
  let s=await readState(query),a=s.value.active;
  if(unfinished(a))throw Error(translate('z93'));
  const row=a?.rows.find(r=>r.kind==='product'&&r.handle===handle);
- if(!row||row.state!=='created'||!gid(row.id,'Product')||!row.updatedAt)throw Error(translate('z94'));
+ if(!row||row.state!=='created'||!gid(row.id,'Product')||!row.updatedAt||
+    expected&&(a.id!==expected.runId||row.id!==expected.id||row.updatedAt!==expected.updatedAt))throw Error(translate('z94'));
  const {product}=await query('query StoreCloneArchiveCheck($id:ID!){product(id:$id){id handle status updatedAt metafield(namespace:"$app",key:"storeclone_source_identity"){value}}}',{id:row.id});
  const owner=JSON.stringify([a.origin,row.sourceId]);
  const matchesOwner=p=>{try{return JSON.stringify(JSON.parse(p.metafield.value))===owner}catch{return false}};

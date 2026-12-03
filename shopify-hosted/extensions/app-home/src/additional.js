@@ -65,7 +65,10 @@ export async function checkHistoricalOrders(query = adminQuery) {
   return Boolean(order);
 }
 const sourcePath=entity=>({refund_archive:'orders',orders_audit:'orders',reviews:'products/reviews',redirects:'products',product_updates:'products',customer_merge:'customers',category_menu:'products/categories',...(productLinkScope?{product_links:'products'}:{})}[entity]||entity);
-export const sourceWindow=(conn,entity,fetcher,bounds,stop)=>readWooWindow(wooRead(conn,fetcher),sourcePath(entity),bounds,pageCheck,stop);
+export function sourceWindow(conn,entity,fetcher,bounds,stop){
+ const path=sourcePath(entity),read=wooRead(conn,path==='orders'?freshFullWooFetch(fetcher):fetcher);
+ return readWooWindow(read,path,bounds,pageCheck,stop);
+}
 export async function sourcePage(conn,entity,page,fetcher,params={},perPage=100,windowProof){
  if(['pages','posts','media'].includes(entity)){
   const u=new URL(conn.url+'/wp-json/wp/v2/'+entity);
@@ -74,7 +77,7 @@ export async function sourcePage(conn,entity,page,fetcher,params={},perPage=100,
   if(!r.ok)throw Error(translate('z5'));
   return {body:await r.json(),total:r.headers.get('x-wp-total'),pages:r.headers.get('x-wp-totalpages')};
  }
- const read=wooRead(conn,fetcher),path=sourcePath(entity);
+ const path=sourcePath(entity),read=wooRead(conn,path==='orders'&&params.modified_after?freshFullWooFetch(fetcher):fetcher);
  if(params.modified_after)return readWooWindowPage(read,path,windowProof??await sourceWindow(conn,entity,fetcher,params),page,pageCheck);
  return read(path,{page,per_page:perPage,orderby:'id',order:'asc',...params});
 }
@@ -185,7 +188,7 @@ function exactProductSelection(entity,page,demo,options,windowProof){
  }
  return [...ids].sort((a,b)=>a-b);
 }
-function freshExactProducts(fetcher){
+function freshFullWooFetch(fetcher=fetch){
  return async(url,options)=>{
   const response=await fetcher(url,options);
   return response.ok&&(response.status!==200||response.headers?.get('content-range')!=null)?{ok:false,status:400}:response;
@@ -324,10 +327,10 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  if(!positiveId(page)||page>10000)throw Error(translate('zg'));
  if(customerWitnessTarget)checkCollectionTerm(entity,options);
  const exactIds=customerWitnessTarget&&exactProductSelection(entity,page,demo,options,windowProof);
- if(customerWitnessTarget&&exactIds){options={...options,exactProductIds:exactIds};fetcher=freshExactProducts(fetcher);}
+ if(customerWitnessTarget&&exactIds){options={...options,exactProductIds:exactIds};fetcher=freshFullWooFetch(fetcher);}
  if(customerWitnessTarget&&entity==='collection_merge'&&options.linkedCollectionMembers===true){
   if(page!==1||demo||options.modifiedAfter||options.modifiedBefore||windowProof)throw Error(translate('z4h'));
-  fetcher=freshExactProducts(fetcher);
+  fetcher=freshFullWooFetch(fetcher);
  }
  const shop=await verifyAccess(query,entity);
  const params=cutoverWindow(options.modifiedAfter,options.modifiedBefore);
@@ -335,6 +338,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  if(productLinkScope&&entity==='product_links'&&options.productIds)params.include=options.productIds.join(',');
  if(params.modified_after&&!deltaEntities.includes(entity))throw Error(translate('zh'));
  const crossCheck=standaloneAdditional&&standaloneCrossCheck;
+ const checkSettledOrder=!standaloneAdditional&&standaloneCrossCheck&&entity==='orders';
  // Keep dependency digests in the targeted preview, including variants and refunds.
  const orderRecords=entity==='orders'||entity==='orders_audit';
  const request=readDependencies(conn,fetcher),sourceChecks=crossCheck||orderRecords||options.pairedCustomers||['coupons','pages','posts','media'].includes(entity)||entity.startsWith('product_')?[]:undefined;
@@ -370,7 +374,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  const blogId=entity==='posts'?await resolveBlog(query,blogHandle):null;
  const records=[],reviewTarget=entity==='reviews'?await fingerprint(shop.myshopifyDomain):null;
  const contentIndex=crossCheck&&['pages','posts'].includes(entity)?await readContentIndex(query,entity,blogId):null;
- const guard=orderRecords&&(crossCheck||entity==='orders_audit')
+ const guard=orderRecords&&(crossCheck||checkSettledOrder||entity==='orders_audit')
   ? orderGuard??createShopifyOrderMarkerGuard({query,shop,stop,verifyAtStart:entity==='orders'})
   : undefined;
  const destinationPlan={entity,origin:conn.url,mapping,options,markerOwner:guard?.lookup};
@@ -444,7 +448,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
    record.issue=productLinkScope&&entity==='product_links'&&e.linkReviewReason||e.message;
    if(productLinkScope&&entity==='product_links'&&e.linkSkuOwners)record.skuOwners=e.linkSkuOwners;
   }
-  if(crossCheck&&record.payload&&!record.issue&&Object.hasOwn(matchIssue,entity)){
+  if(record.payload&&!record.issue&&(checkSettledOrder||crossCheck&&Object.hasOwn(matchIssue,entity))){
    try{
     if(contentIndex){
      const match=await contentMatch(contentIndex,record.payload.input,query,record.token);
@@ -452,7 +456,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
      if(match==='existing')record.skip=true;
     }else if(!await action(destinationPlan,record,query,fetcher,true))record.skip=true;
    }catch(e){
-    record.issue=productLinkScope&&entity==='product_links'&&e.linkReviewReason||e.reviewReason||translate(matchIssue[entity]);
+    record.issue=productLinkScope&&entity==='product_links'&&e.linkReviewReason||e.reviewReason||translate(standaloneAdditional?matchIssue[entity]:'zx');
     if(productLinkScope&&entity==='product_links'&&e.linkSkuOwners)record.skuOwners=e.linkSkuOwners;
    }
   }
@@ -627,9 +631,10 @@ async function auditOrderDifference(plan,p,actual,tag,query,checks,details){
  const customer=await historicalCustomerMatch(p,plan.origin,query,actual.customer?.id).catch(()=>null);
  const linked=Object.hasOwn(actual,'customer')&&(actual.customer?.id??null)===customer?.id;
  check('customer_link_match',linked,translate('z11'));
- if(checks&&p.sourceCustomerId){
-  checks.customer_source_link_match=linked?customer.proof:'review';
-  if(checks.customer_source_link_match!=='matched')difference||=translate('z10');
+ if(p.sourceCustomerId){
+  const proof=linked?customer.proof:'review';
+  if(checks)checks.customer_source_link_match=proof;
+  if(proof!=='matched')difference||=translate('z10');
  }
  return difference;
 }
@@ -742,22 +747,22 @@ async function historicalCustomerMatch(p,origin,query,knownGuest){
  return {id:customer?.id??null,tag,proof:customer?.proof};
 }
 async function historicalCustomer(p,origin,query){
- const {id,tag}=await historicalCustomerMatch(p,origin,query);
+ const {id,tag,proof}=await historicalCustomerMatch(p,origin,query);
+ if(tag&&proof!=='matched')throw review(translate('z10'));
  const addresses=[p.input.billingAddress,p.input.shippingAddress].filter(Boolean);
  if(!id||!addresses.length)return {id};
  const profile=await readCustomerProfile(id,query),state=orderCustomerState(profile);
- if(profile?.id!==id||!state)throw review(CUSTOMER_REVIEW);
- const named=tag&&customerSourceTags(profile.tags).includes(tag);
+ if(profile?.id!==id||!state||tag&&customerProof(profile,null,tag)!=='matched')throw review(CUSTOMER_REVIEW);
  const name=value=>String(value??'').trim().toLowerCase();
  if(addresses.some(address=>{
-  const current=named&&!address.firstName?orderAddressName(profile):profile;
+  const current=tag&&!address.firstName?orderAddressName(profile):profile;
   return ['firstName','lastName'].some(k=>current[k]&&name(current[k])!==name(address[k]));
  }))throw review(CUSTOMER_REVIEW);
  return {id,state};
 }
 function orderCustomerState(profile){
  if(profile?.addressesV2?.pageInfo?.hasNextPage!==false)return null;
- return JSON.stringify([profile.id,profile.firstName,profile.lastName,profile.defaultAddress?.id,profile.defaultEmailAddress,profile.defaultPhoneNumber,
+ return JSON.stringify([profile.id,customerSourceTags(profile.tags).sort(),profile.firstName,profile.lastName,profile.defaultAddress?.id,profile.defaultEmailAddress,profile.defaultPhoneNumber,
   profile.addressesV2.nodes.map(a=>[a.id,addressKey(a)]).sort()]);
 }
 async function attachHistoricalCustomer(id,customer,{email,phone},query){
@@ -1037,7 +1042,7 @@ async function action(plan,row,query,fetcher,preview){
 export async function verifyAdditionalSource(plan,sourceConnection,fetcher,windowProof,stop){
  if(sourceConnection?.url!==plan.origin)throw Error(translate('z4k'));
  const exactIds=customerWitnessTarget&&exactProductSelection(plan.entity,plan.page,plan.demo,plan.options,windowProof);
- if(customerWitnessTarget&&exactIds)fetcher=freshExactProducts(fetcher);
+ if(customerWitnessTarget&&exactIds)fetcher=freshFullWooFetch(fetcher);
  if(plan.entity!=='category_menu'){
   const window=cutoverWindow(plan.options.modifiedAfter,plan.options.modifiedBefore);
   if(customerWitnessTarget&&exactIds)window.include=exactIds.join(',');
@@ -1065,7 +1070,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
   if(sourceConnection?.url!==plan.origin)throw Error(translate('z4k'));
   const linkedMode=customerWitnessTarget&&plan.options.linkedCollectionMembers===true;
   if(linkedMode&&(plan.page!==1||plan.demo||plan.options.modifiedAfter||plan.options.modifiedBefore||windowProof||resumeKey))throw Error(translate('z4k'));
-  const current=await previewCollectionMembers(plan.origin,shop,plan.options,wooRead(sourceConnection,linkedMode?freshExactProducts(fetcher):fetcher),query,stop);
+  const current=await previewCollectionMembers(plan.origin,shop,plan.options,wooRead(sourceConnection,linkedMode?freshFullWooFetch(fetcher):fetcher),query,stop);
   const latest=current.records[0].payload,expected=plan.records[0].payload;
   if(current.sourceFingerprint!==plan.sourceFingerprint||!latest||latest.row.existingId!==expected.row.existingId||latest.row.handle!==expected.row.handle||
      latest.row.legacyTitle&&latest.row.legacyTitle!==expected.row.legacyTitle||!sameJson(latest.ids,expected.ids))throw Error(translate('z4k'));
@@ -1142,7 +1147,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
       if(origin!==plan.origin||plan.options.exactProductIds[row.position-1]!==sourceId||mapping?.get(wooProductKey(origin,sourceId))?.id!==id)throw review(translate('z4e'));
      }
      if(customerWitnessTarget&&linkedWrite){
-      const latest=await collectionMemberSource(plan.options,wooRead(sourceConnection,freshExactProducts(fetcher)),stop,true).catch(()=>null);
+      const latest=await collectionMemberSource(plan.options,wooRead(sourceConnection,freshFullWooFetch(fetcher)),stop,true).catch(()=>null);
       if(latest?.sourceFingerprint!==plan.sourceFingerprint)throw review(translate('z4h'));
      }
      const write=await action(destinationPlan,row,query,fetcher);

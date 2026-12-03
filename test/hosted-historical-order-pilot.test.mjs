@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {applyHistoricalOrders, parseHistoricalOrderIds, previewHistoricalOrders} from '../shopify-hosted/extensions/additional-data-action/src/historical-order-pilot.js';
+import {customerSourceTag} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 import {shopifyOrderIndexFixture} from './helpers/shopify-order-index-fixture.mjs';
 
@@ -166,6 +167,21 @@ test('late customer association drift holds under the native claim and the previ
  assert.match(approved.guestContactCaveat,/may create a customer profile/);
  assert.doesNotMatch(JSON.stringify(approved),/recipient-private|Customer\/2/);
  assert.deepEqual((await run.apply(approved,[41])).results.map(row=>[row.sourceId,row.status]),[[41,'held']]);
+ assert.equal(run.creates.length,0);
+ assert.equal(JSON.parse(run.fields.get('history_pending_v1').value).pending,null);
+});
+
+test('exact order preview and confirmation hold a registered customer without its source tag',async()=>{
+ const customer={id:'gid://shopify/Customer/7',tags:[],defaultEmailAddress:{emailAddress:email}};
+ const run=fixture({afterClaim:()=>{customer.tags=[];}});
+ Object.assign(run.orders[0],{customer_id:7,billing:{email}});
+ run.customer=customer;
+ assert.equal((await run.preview([41])).rows[0].status,'held');
+ assert.equal(run.fields.size,0);
+ customer.tags=[await customerSourceTag(conn.url,7)];
+ const approved=await run.preview([41]);
+ assert.equal(approved.rows[0].status,'ready');
+ assert.equal((await run.apply(approved,[41])).results[0].status,'held');
  assert.equal(run.creates.length,0);
  assert.equal(JSON.parse(run.fields.get('history_pending_v1').value).pending,null);
 });

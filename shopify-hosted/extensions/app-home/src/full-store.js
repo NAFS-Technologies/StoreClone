@@ -201,8 +201,38 @@ async function runCatalogRows(plan,entity,config,summary,query,stop,progress,sav
 async function previousPage(conn,entity,page,summary,fetcher,config,windowProof){
  if(page===1||special.has(entity))return;
  const r=await sourcePage(conn,entity,page-1,fetcher,windowProof?config.window:{},100,windowProof);
- if(!summary.previousPageFingerprint||!Array.isArray(r.body)||await sourcePageFingerprint(entity,r.body)!==summary.previousPageFingerprint)throw Error(translate('z4k'));
+ const {total}=pageCheck(r,page-1);
+ if(summary.total!=null&&total!==summary.total||!summary.previousPageFingerprint||await sourcePageFingerprint(entity,r.body)!==summary.previousPageFingerprint)throw Error(translate('z4k'));
  return r.body.at(-1)?.id;
+}
+async function verifySettledOrders(conn,summary,config,shop,{query,fetcher,stop,windowProof,orderGuard}){
+ const options=additionalOptions('orders',config,true);
+ let matched=0,previousLastId,orderSourceFingerprint;
+ try{
+  const held=new Set(summary.exceptions.filter(row=>row.position&&row.page&&row.page<summary.nextPage).map(row=>row.page+':'+row.position));
+  if(held.size!==summary.review)throw Error(translate('z4k'));
+  for(let page=1;page<summary.nextPage;page++){
+   if(stop())return false;
+   const plan=await scanAdditional(conn,{entity:'orders',page,authorized:true,crossCheck:true,stop,options,
+    expectedTotal:summary.total,previousLastId,windowProof,orderGuard},query,fetcher);
+   if(plan.shop.myshopifyDomain!==shop.myshopifyDomain||plan.shop.currencyCode!==shop.currencyCode)throw Error(translate('z6h'));
+   if(plan.records.some(row=>(row.issue||!row.skip)&&!held.has(page+':'+row.position))||page===summary.nextPage-1&&plan.sourceFingerprint!==summary.previousPageFingerprint)throw Error(translate('z4k'));
+   matched+=plan.records.length;
+   previousLastId=plan.lastSourceId;
+   orderSourceFingerprint=await fingerprint([orderSourceFingerprint,plan.sourceFingerprint]);
+  }
+  if(matched!==summary.processed||summary.orderSourceFingerprint&&orderSourceFingerprint!==summary.orderSourceFingerprint)throw Error(translate('z4k'));
+  if(!stop()){
+   await orderGuard.verify();
+   if(!stop())summary.orderSourceFingerprint=orderSourceFingerprint;
+  }
+ }catch(error){
+  if(!stop()){
+   summary.state='interrupted';
+   throw error;
+  }
+ }
+ return !stop();
 }
 async function runDurablePages(first,conn,summary,config,{query,fetcher,stop,progress,onExport,save,runId,windowProof,orderGuard}){
  let plan=first;
@@ -244,6 +274,8 @@ async function runDurablePages(first,conn,summary,config,{query,fetcher,stop,pro
    if(lock.pending||results.length!==plan.records.length)return false;
    for(const r of results)summaryRecord(summary,{page,position:r.position,reason:r.reason||translate('ts')},r.status);
   }
+  if(first.entity==='orders'&&(page===1||summary.orderSourceFingerprint))
+   summary.orderSourceFingerprint=await fingerprint([summary.orderSourceFingerprint,plan.sourceFingerprint]);
   summary.previousPageFingerprint=summary.pageFingerprint;delete summary.pageFingerprint;
   delete summary.pageDependencyFingerprint;
   delete summary.pageBase;summary.nextPage=page+1;await save();progress();
@@ -268,15 +300,23 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
  let report={origin:preview.origin,destination:preview.target.domain,startedAt:new Date().toISOString(),demo:config.demo,state:'running',modules:preview.counts.map(r=>newModule(r.entity,r.total))};
  const ledger=await openRunLedger(query,preview,report,{resume});report=ledger.report;
  const productAudit=!config.demo&&config.selected.includes('product_updates')&&report.modules.find(m=>m.entity==='products');
+ const orders=report.modules.find(m=>m.entity==='orders');
  const audit=report.modules.find(m=>m.entity==='orders_audit');
- const orderGuardFor=entity=>createShopifyOrderMarkerGuard({query,shop,stop,verifyAtStart:entity==='orders'});
- let checkedOrderAudit=false;
+ const orderGuardFor=(entity,verifyAtStart=entity==='orders')=>createShopifyOrderMarkerGuard({query,shop,stop,verifyAtStart});
  const publish=async(finish=false)=>{const snapshot=structuredClone(report);await ledger.checkpoint(snapshot,{finish});progress(snapshot);await checkpoint(snapshot);};
  try{
   if(unfinished(active))await releaseFullRunBatch(query,ledger.id);
   for(const summary of report.modules){
    const catalog=catalogEntity(summary.entity);
    const settled=summary.state==='complete'||summary.state==='review';
+   const orderGuard=deltaEntities.includes(summary.entity)?orderGuardFor(summary.entity):undefined;
+   if(resume&&!config.demo&&summary.entity==='orders'&&summary.processed){
+    // Committed pages have left the per-page write cursor. Reconcile them before resuming writes or skipping the module.
+    const windowProof=await readWindow(summary.entity);
+    if(!await verifySettledOrders(conn,summary,config,shop,{query,fetcher,stop,windowProof,orderGuard})){
+     report.state='paused';break;
+    }
+   }
    if(resume&&catalog&&settled&&!summary.review){
     if(summary===productAudit){
      const {productMappings}=await readOrderCatalog(query),plan=preview.catalog;
@@ -311,13 +351,11 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
     if(page>1&&special.has(summary.entity)){summary.state=summary.review?'review':'complete';await publish();continue;}
     if(summary.total!=null&&!special.has(summary.entity)&&page>Math.max(1,Math.ceil(summary.total/100))){summary.state=summary.review?'review':'complete';await publish();continue;}
     const windowProof=await readWindow(summary.entity);
-    const orderGuard=deltaEntities.includes(summary.entity)?orderGuardFor(summary.entity):undefined;
     const first=await scanAdditional(conn,{entity:summary.entity,page,blogHandle:config.blogHandle,authorized:true,demo:config.demo,options,windowProof,orderGuard,previousLastId:await previousPage(conn,summary.entity,page,summary,fetcher,config,windowProof),...(!special.has(summary.entity)&&summary.total!=null?{expectedTotal:summary.total}:{})},query,fetcher);
     if(first.shop.myshopifyDomain!==preview.target.domain||first.shop.currencyCode!==preview.target.currency)throw Error(translate('z6h'));
     const firstSourceFingerprint=preview.counts.find(row=>row.entity===summary.entity)?.firstSourceFingerprint;
     if(page===1&&firstSourceFingerprint&&first.sourceFingerprint!==firstSourceFingerprint)throw Error(translate('z4k'));
     const ok=await runDurablePages(first,conn,summary,config,{query,fetcher,stop,progress:moduleProgress,onExport,save:()=>publish(),runId:ledger.id,windowProof,orderGuard});
-    if(summary===audit&&ok)checkedOrderAudit=true;
     summary.state=ok?(summary.review?'review':'complete'):'interrupted';
     if(!ok){report.state=stop()?'paused':'interrupted';await publish();break;}
    }
@@ -331,10 +369,21 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
    else productAudit.state=productAudit.review||productAudit.auditMissing?'review':'complete';
   }
   if(report.state==='running'){
-   const finalWindow=sourceWindows(conn,config,fetcher,stop);
-   for(const row of windows)if((await finalWindow(row.entity)).fingerprint!==row.windowFingerprint)throw Error(translate('z4k'));
-   if(audit?.orderAuditFingerprint&&(!checkedOrderAudit||productAudit))await orderGuardFor('orders_audit').verify(audit.orderAuditFingerprint);
-   report.state=report.modules.some(x=>x.review||x.auditMissing||x.state==='review')?'review':'complete';
+   try{
+    if(!stop()){
+     const finalWindow=sourceWindows(conn,config,fetcher,stop);
+     for(const row of windows)if((await finalWindow(row.entity)).fingerprint!==row.windowFingerprint)throw Error(translate('z4k'));
+     const audited=audit?.orderAuditFingerprint&&audit.state==='complete'&&audit.verified===audit.total;
+     if(!stop()&&!config.demo&&orders?.state==='complete'&&orders.processed&&!audited){
+      const windowProof=await finalWindow('orders');
+      await verifySettledOrders(conn,orders,config,shop,{query,fetcher,stop,windowProof,orderGuard:orderGuardFor('orders',false)});
+     }
+     if(!stop()&&audit?.previousPageFingerprint)
+      await previousPage(conn,audit.entity,audit.nextPage,audit,fetcher,config,await finalWindow(audit.entity));
+     if(!stop()&&audit?.orderAuditFingerprint)await orderGuardFor('orders_audit').verify(audit.orderAuditFingerprint);
+    }
+   }catch(error){if(!stop())throw error;}
+   report.state=stop()?'paused':report.modules.some(x=>x.review||x.auditMissing||x.state==='review')?'review':'complete';
   }
  }catch{report.state='interrupted';const active=report.modules.find(x=>x.state==='running');if(active){active.state='interrupted';addException(active,{reason:translate('z4p')})}}
  report.finishedAt=new Date().toISOString();await publish(true);return report;

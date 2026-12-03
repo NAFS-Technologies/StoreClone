@@ -4,7 +4,7 @@ import {useEffect,useMemo,useRef,useState} from 'preact/hooks';
 import {prepareImport} from './catalog.js';
 import {importCatalog,readDestination,adminQuery,destinationLocations} from './admin.js';
 import {prepareWooImport} from './woo.js';
-import {readState,savePreset,removePreset,safeSettings,beginSession,recoveryPlan,journalResults,unfinished,abandonPending,archiveDraft,resolveBlocked,MAX_BATCH} from './state.js';
+import {readState,savePreset,removePreset,safeSettings,beginSession,recoveryPlan,journalResults,unfinished,abandonPending,MAX_BATCH} from './state.js';
 import {nextBatch,mappingSuggestions,transformPlan,collectionsOnly} from './controls.js';
 import {readHistory,normalizeHistory,migrationId,migrationPath,readRoute,migrationSummary,persistMigration,upsertMigration,selectCatalog,resourceStatus,filterResources,changeSelection,pageRows} from './workspace.js';
 import {Migrations,SourceCatalogs,Settings,SourceForm,OptionsForm,MigrationDetail,Catalog,ResourceDetail,Review,Activity,Unavailable} from './pages.jsx';
@@ -13,6 +13,8 @@ import {FullMigration} from './FullMigration.jsx';
 import {defaultFields} from './full-store.js';
 import {WooConnect} from './WooConnect.jsx';
 
+const defaultPrefs={demo:false,percentage:'100',fields:defaultFields};
+const defaultForm={...defaultPrefs,platform:'shopify',source:'',fx:'1',stock:'',markup:'0',vendor:'',type:'',suggestions:false,collectionOnly:false};
 const runtime=()=>globalThis.shopify;
 function toast(message,error=false){runtime()?.toast?.show(message,{isError:error})}
 function loading(on){runtime()?.loading?.(on)}
@@ -40,21 +42,26 @@ function StoreClone(){
   const [identity,setIdentity]=useState(null),[history,setHistory]=useState([]),[identityError,setIdentityError]=useState('');
   const [locations,setLocations]=useState([]),[locationError,setLocationError]=useState('');
   const [wooSession,setWooSession]=useState(null);
-  const [platform,setPlatform]=useState('shopify'),[source,setSource]=useState(''),[catalogConnection,setCatalogConnection]=useState(null);
-  const [percentage,setPercentage]=useState('100'),[fx,setFx]=useState('1'),[stock,setStock]=useState(''),[demo,setDemo]=useState(false),[fields,setFields]=useState({...defaultFields});
+  const [form,setForm]=useState(defaultForm),[catalogConnection,setCatalogConnection]=useState(null);
+  const {platform,source,percentage,fx,stock,demo,fields,collectionOnly}=form;
+  const updateForm=changes=>setForm(old=>({...old,...changes}));
   const [plan,setPlan]=useState(null),[activeId,setActiveId]=useState(null),[excluded,setExcluded]=useState(new Set()),[excludedCollections,setExcludedCollections]=useState(new Set());
   const [permission,setPermission]=useState(false),[currency,setCurrency]=useState(false),[busy,setBusy]=useState(''),[error,setError]=useState(''),[scanProgress,setScanProgress]=useState('');
   const [progress,setProgress]=useState(null),[results,setResults]=useState([]),[phase,setPhase]=useState('draft'),[storageWarning,setStorageWarning]=useState(false);
   const running=useRef(false),stop=useRef(false),checkpointed=useRef([]);
-  const [saved,setSaved]=useState(null),[stateError,setStateError]=useState(''),[restoring,setRestoring]=useState(false),[collectionOnly,setCollectionOnly]=useState(false);
-  const [markup,setMarkup]=useState('0'),[vendor,setVendor]=useState(''),[type,setType]=useState(''),[suggestions,setSuggestions]=useState(false);
-  const [prefs,setPrefs]=useState({demo:false,percentage:'100',fields:{...defaultFields}});
+  const [saved,setSaved]=useState(null),[stateError,setStateError]=useState(''),[restoring,setRestoring]=useState(false);
+  const [prefs,setPrefs]=useState(defaultPrefs);
   const activePlan=useMemo(()=>!plan?null:restoring||phase!=='draft'?plan:collectionOnly?collectionsOnly({...plan,collections:plan.collections.filter(c=>!excludedCollections.has(c.handle))}):selectCatalog(plan,excluded,excludedCollections,fields),[plan,excluded,excludedCollections,fields,restoring,phase,collectionOnly]);
   const selectionLocked=!!busy||phase!=='draft'||restoring||collectionOnly;
   function resetConsent(){setPermission(false);setCurrency(false)}
   function clearPlan(){setPlan(null);setActiveId(null);setExcluded(new Set());setExcludedCollections(new Set());setResults([]);setPhase('draft');setProgress(null);setError('');resetConsent()}
-  function settings(){const input=source.trim();return safeSettings({source:/^https?:\/\//i.test(input)?input:'https://'+input,platform,percentage,fx,stock,demo,fields,markup,vendor,type,suggestions,collectionOnly})}
-  function applySettings(c){setPlatform(c.platform);setSource(c.source);setPercentage(String(c.percentage));setFx(String(c.fx));setStock(c.stock||'');setDemo(c.demo);setFields({...defaultFields,...c.fields});setMarkup(String(c.markup||0));setVendor(c.vendor||'');setType(c.type||'');setSuggestions(!!c.suggestions);setCollectionOnly(!!c.collectionOnly);setCatalogConnection(null)}
+  function settings(){const input=source.trim();return safeSettings({...form,source:/^https?:\/\//i.test(input)?input:'https://'+input})}
+  function applySettings(c){
+    setForm({platform:c.platform,source:c.source,percentage:String(c.percentage),fx:String(c.fx),stock:c.stock||'',
+      demo:c.demo,fields:{...defaultFields,...c.fields},markup:String(c.markup||0),vendor:c.vendor||'',
+      type:c.type||'',suggestions:!!c.suggestions,collectionOnly:!!c.collectionOnly});
+    setCatalogConnection(null);
+  }
   function showSaved(value){setSaved(value);setStateError('');setHistory(old=>{const records=value.history.map(r=>({...r,state:r.completed?(r.outcomes.review?'review':'complete'):'interrupted'}));const ids=new Set(records.map(r=>r.id));return [...records,...old.filter(r=>!ids.has(r.id))].sort((a,b)=>b.updated-a.updated).slice(0,30)})}
   async function refreshState(){try{const snapshot=await readState(adminQuery);showSaved(snapshot.value);return snapshot.value}catch(e){setStateError(e.message);return null}}
   async function manage(fn){if(running.current)return;running.current=true;setBusy('settings');setError('');try{const response=await fn();if(response?.value)showSaved(response.value);toast(translate('qy'))}catch(e){setError(e.message);toast(e.message,true);await refreshState()}finally{running.current=false;setBusy('')}}
@@ -77,13 +84,15 @@ function StoreClone(){
   useEffect(()=>()=>{stop.current=true;loading(false)},[]);
   function beginNew(record){
     if(running.current)return;
-    clearPlan();setRestoring(false);setCollectionOnly(false);setMarkup('0');setVendor('');setType('');setSuggestions(false);
+    clearPlan();
     if(saved?.active&&unfinished(saved.active)&&record?.id===saved.active.id){applySettings(saved.active.settings);setRestoring(true);go('/migrations/new');return}
-    setSource(record?.source||'');setPlatform(record?.platform==='woocommerce'?'woocommerce':'shopify');setCatalogConnection(null);setStock('');setFx('1');setDemo(prefs.demo);setPercentage(prefs.percentage);setFields({...prefs.fields});go('/migrations/new');
+    setForm({...defaultForm,demo:prefs.demo,percentage:prefs.percentage,fields:{...prefs.fields},
+      source:record?.source||'',platform:record?.platform==='woocommerce'?'woocommerce':'shopify'});
+    setRestoring(false);setCatalogConnection(null);go('/migrations/new');
   }
-  function sourceChanged(value){if(restoring)return;setSource(value);setCatalogConnection(null);setError('')}
-  function choosePlatform(value){if(restoring)return;setPlatform(value);setSource('');setCatalogConnection(null);setStock('');setFx('1');setError('')}
-  function nextWooSource(conn){setCatalogConnection(conn);setSource(conn.url);setError('');go('/migrations/new/options')}
+  function sourceChanged(value){if(restoring)return;updateForm({source:value});setCatalogConnection(null);setError('')}
+  function choosePlatform(value){if(restoring)return;updateForm({platform:value,source:'',stock:'',fx:'1'});setCatalogConnection(null);setError('')}
+  function nextWooSource(conn){setCatalogConnection(conn);updateForm({source:conn.url});setError('');go('/migrations/new/options')}
   function nextSource(){
     try{
       const input=source.trim(),u=new URL(/^https?:\/\//i.test(input)?input:'https://'+input);
@@ -170,10 +179,9 @@ function StoreClone(){
   const headerWarning=<>{stateError&&<s-banner tone="critical">{stateError} <s-button disabled={!!busy} onClick={refreshState}>{translate('q13')}</s-button></s-banner>}{pending&&busy!=='import'&&<s-banner tone="warning" heading={translate('yy22')}><s-text>{saved.active.origin} · {saved.active.rows.length}{translate('y22')}</s-text><s-stack direction="inline" gap="small"><s-button disabled={!!busy} onClick={()=>beginNew({id:saved.active.id})}>{translate('q14')}</s-button><s-button disabled={!!busy} onClick={()=>manage(async()=>{const result=await abandonPending(adminQuery);clearPlan();setRestoring(false);go('/migrations');return result})}>{translate('y23')}</s-button></s-stack></s-banner>}{storageWarning&&<s-banner tone="warning">{translate('y24')}</s-banner>}</>;
   const presetProps={presets:saved?.presets||[],loadPreset:c=>{applySettings(c);setRestoring(false);go('/migrations/new')},deletePreset:name=>manage(()=>removePreset(adminQuery,name))};
   const saveNamedPreset=name=>manage(()=>savePreset(adminQuery,name,settings()));
-  const newBatch=()=>{if(selectionLocked)return;setExcluded(nextBatch(plan,250,saved?.blocked||[]));setExcludedCollections(new Set(plan.collections.map(c=>c.handle)));setCollectionOnly(false);resetConsent()};
-  const onlyCollections=()=>{if(!plan||busy||phase!=='draft'||restoring)return;setCollectionOnly(true);resetConsent()};
-  const safety={saved,pending,archive:handle=>manage(()=>archiveDraft(adminQuery,handle)),clearBlock:r=>manage(()=>resolveBlocked(adminQuery,...r))};
-  const context={beginNew,history,plan,activePlan,activeId,phase,results,busy,progress,error,headerWarning,selectionLocked,excluded,excludedCollections,selectRows,saveSelection,permission,currency,setPermission,setCurrency,runImport,stop:()=>{stop.current=true},inspectDestination,newBatch,onlyCollections,collectionOnly,resetCollectionMode:()=>{setCollectionOnly(false);resetConsent()},blocked:!!stateError||!!pending&&!restoring,restoring};
+  const newBatch=()=>{if(selectionLocked)return;setExcluded(nextBatch(plan,250,saved?.blocked||[]));setExcludedCollections(new Set(plan.collections.map(c=>c.handle)));updateForm({collectionOnly:false});resetConsent()};
+  const onlyCollections=()=>{if(!plan||busy||phase!=='draft'||restoring)return;updateForm({collectionOnly:true});resetConsent()};
+  const context={beginNew,history,plan,activePlan,activeId,phase,results,busy,progress,error,headerWarning,selectionLocked,excluded,excludedCollections,selectRows,saveSelection,permission,currency,setPermission,setCurrency,runImport,stop:()=>{stop.current=true},inspectDestination,newBatch,onlyCollections,collectionOnly,resetCollectionMode:()=>{updateForm({collectionOnly:false});resetConsent()},blocked:!!stateError||!!pending&&!restoring,restoring};
   const wooProps={wooSession,setWooSession};
   let page;
   if(identityError)page=<s-page heading="StoreClone"><s-banner tone="critical" heading={translate('y25')}>{identityError}</s-banner><s-button slot="primary-action" variant="primary" onClick={boot}>Retry</s-button></s-page>;
@@ -185,12 +193,12 @@ function StoreClone(){
     <s-paragraph>Open StoreClone Additional data from the Products More actions menu to preview one source page.</s-paragraph>
     <s-link href="shopify:admin/products">Open Products</s-link>
   </s-section></s-page>;
-  else if(route.page==='settings')page=<Settings identity={identity} prefs={prefs} save={savePrefs} {...safety} busy={busy} error={error}/>;
+  else if(route.page==='settings')page=<Settings identity={identity} prefs={prefs} save={savePrefs} error={error}/>;
   else if(route.page==='new'||route.page==='options'&&(!source||platform==='woocommerce'&&!catalogConnection&&busy!=='scan')){
     const wooConnect=<WooConnect source={source} setSource={sourceChanged} resume={restoring} session={wooSession} setSession={setWooSession} onConnect={nextWooSource}/>;
     page=<SourceForm {...{platform,source,wooConnect,error,choosePlatform,restoring}} setSource={sourceChanged} next={nextSource} {...presetProps}/>;
   }
-  else if(route.page==='options')page=<OptionsForm {...{platform,source,percentage,setPercentage,fx,setFx,stock,setStock,locations,locationError,demo,setDemo,fields,setFields,busy,error,scanProgress,scan}} stop={()=>{stop.current=true}} restoring={restoring} {...{markup,setMarkup,vendor,setVendor,type,setType,suggestions,setSuggestions,saveNamedPreset}}/>;
+  else if(route.page==='options')page=<OptionsForm {...{form,updateForm,locations,locationError,busy,error,scanProgress,scan,restoring,saveNamedPreset}} stop={()=>{stop.current=true}}/>;
   else if(route.id&&isActive){
     if(route.handle)page=<ResourceDetail {...context} kind={route.page} handle={route.handle}/>;
     else if(['products','collections','images'].includes(route.page))page=<Catalog {...context} kind={route.page}/>;
