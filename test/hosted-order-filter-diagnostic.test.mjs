@@ -23,6 +23,7 @@ const cohort = [older,newer,...windowRows];
 
 function fixture(rows, {readStatus = () => status(), readWp = () => wp, alter} = {}) {
   const metadata = [], pages = [];
+  let timezone;
   const fetcher = async (target, options) => {
     const url = new URL(target);
     assert.equal(url.origin,'https://filter.example.com');
@@ -34,7 +35,8 @@ function fixture(rows, {readStatus = () => status(), readWp = () => wp, alter} =
       assert.deepEqual(params,{_fields:wpFields});
       assert.equal(new Headers(options.headers).has('Authorization'),false);
       metadata.push('wordpress');
-      return Response.json(readWp(metadata.filter(kind=>kind==='wordpress').length));
+      timezone = readWp(metadata.filter(kind=>kind==='wordpress').length);
+      return Response.json(timezone);
     }
     assert.match(new Headers(options.headers).get('Authorization') ?? '',/^Basic /);
     if (url.pathname === '/shop/wp-json/wc/v3/system_status') {
@@ -43,20 +45,24 @@ function fixture(rows, {readStatus = () => status(), readWp = () => wp, alter} =
       return Response.json(readStatus(metadata.filter(kind=>kind==='woocommerce').length));
     }
     assert.equal(url.pathname,'/shop/wp-json/wc/v3/orders');
-    const {modified_after:after,modified_before:before} = params;
+    const {modified_after:after,modified_before:before,dates_are_gmt:gmt} = params;
     const page = Number(params.page), perPage = Number(params.per_page);
     const ids = params.include?.split(',').map(Number);
     assert.equal(params.orderby,'id');
     assert.equal(params.order,'asc');
     assert.equal(params._fields,fields);
     assert.equal(options.cache,'no-store');
-    assert.equal(params.dates_are_gmt,after||before?'true':undefined);
+    if (after||before) assert.ok(['true','false'].includes(gmt));
+    else assert.equal(gmt,undefined);
     for (const bound of [after,before].filter(Boolean)) assert.match(bound,/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);
+    const utc = time => gmt === 'false' && time
+      ? new Date(Date.parse(time+'Z')-Number(timezone.gmt_offset)*3_600_000).toISOString().slice(0,19) : time;
+    const afterUtc = utc(after), beforeUtc = utc(before);
     const selected = rows.filter(({id,date_modified_gmt:time})=>
-      (!ids||ids.includes(id))&&(!after||time>after)&&(!before||time<before)).toSorted((a,b)=>a.id-b.id);
+      (!ids||ids.includes(id))&&(!afterUtc||time>afterUtc)&&(!beforeUtc||time<beforeUtc)).toSorted((a,b)=>a.id-b.id);
     const body = selected.slice((page-1)*perPage,page*perPage);
     const headers = count => ({'X-WP-Total':String(count),'X-WP-TotalPages':String(Math.ceil(count/perPage))});
-    const query = {after,before,page,perPage,ids,body,total:selected.length,
+    const query = {after,before,gmt,page,perPage,ids,body,total:selected.length,
       reply:(records=body,count=selected.length)=>Response.json(records,{headers:headers(count)})};
     pages.push(query);
     return alter?.(query,pages) ?? query.reply();
@@ -95,6 +101,7 @@ test('the filtered diagnostic proves all partition counts, UTC seconds and exact
   assert.deepEqual(included.at(-2).ids,windowRows.slice(0,100).map(({id})=>id));
   assert.deepEqual(included.at(-1).ids,[windowRows.at(-1).id]);
   assert.deepEqual(run.pages.filter(r=>r.ids&&(r.after||r.before)).map(r=>r.total),[1,0,0,1]);
+  assert.ok(!run.pages.some(r=>r.gmt==='false'));
   assert.doesNotMatch(JSON.stringify(report),/fixture-private|billing|ck_|cs_|authorization/i);
 });
 
@@ -136,6 +143,49 @@ test('rejects inconsistent bins, candidate replacement, and drift during an exac
     await assert.rejects(prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),/WooCommerce|WordPress|window/i);
     assert.equal(triggered,true);
   });
+});
+
+test('partition failure reports safe GMT and local evidence while holding a passing local comparison', async () => {
+  const run = fixture(cohort,{alter:query=>{
+    if (query.gmt==='true'&&!query.ids&&query.after===lowerPrevious&&query.before===upper) return query.reply([older]);
+    if (query.gmt==='true'&&query.ids&&query.after===lower&&query.total===0) return query.reply([windowRows[0]],1);
+  }});
+  await assert.rejects(prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),error=>{
+    assert.equal(error.code,'FILTER_PARTITION_UNCORROBORATED');
+    assert.equal(error.evidence.offsetMinutes,360);
+    assert.equal(error.evidence.metadataRecheck,'matched');
+    const counts = {all:103,older:1,window:101,newer:1};
+    const controls = {afterPreviousSecond:'matched',afterSameSecond:'matched',beforeSameSecond:'matched',beforeNextSecond:'matched'};
+    assert.deepEqual(error.evidence.gmt,{counts,heads:{older:'inside',window:'outside',newer:'inside'},
+      controls:{...controls,afterSameSecond:'different'}});
+    assert.deepEqual(error.evidence.local,{counts,heads:{older:'inside',window:'inside',newer:'inside'},controls});
+    assert.match(error.message,/GMT counts all 103, older 1, window 101, newer 1/);
+    assert.match(error.message,/GMT first rows older inside, window outside, newer inside/);
+    assert.match(error.message,/GMT exact boundary controls 3 of 4 matched/);
+    assert.match(error.message,/Local exact boundary controls 4 of 4 matched/);
+    assert.doesNotMatch(error.message+JSON.stringify(error.evidence),/2026-|fixture-private|billing|ck_|cs_|authorization/i);
+    return true;
+  });
+  assert.deepEqual(run.pages.filter(r=>!r.ids&&r.gmt==='false').map(r=>[r.after,r.before]),[
+    [undefined,'2026-01-02T06:00:00'],['2026-01-02T05:59:59','2026-01-02T06:15:00'],['2026-01-02T06:14:59',undefined],
+  ]);
+  assert.ok(run.pages.some(r=>r.ids?.length===1&&r.ids[0]===windowRows[0].id&&!r.gmt));
+  assert.ok(!run.pages.some(r=>r.perPage===100));
+});
+
+test('late partition disambiguation stays within the existing 60-read budget', async () => {
+  const rows = [older,newer,...Array.from({length:1000},(_,i)=>row(101+i,lower))];
+  const run = fixture(rows,{alter:(query,pages)=>!query.ids&&query.perPage===1&&query.gmt==='true'&&query.after===lowerPrevious&&
+    query.before===upper&&pages.filter(r=>!r.ids&&r.perPage===1&&r.gmt==='true'&&r.after===lowerPrevious&&r.before===upper).length===2
+    ? query.reply(query.body,999) : null});
+  await assert.rejects(prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),error=>{
+    assert.equal(error.code,'FILTER_PARTITION_UNCORROBORATED');
+    assert.deepEqual(error.evidence.gmt.counts,{all:1002,older:1,window:999,newer:1});
+    assert.deepEqual(error.evidence.local.counts,{all:1002,older:1,window:1000,newer:1});
+    assert.equal(error.evidence.metadataRecheck,'matched');
+    return true;
+  });
+  assert.equal(run.metadata.length+run.pages.length,60);
 });
 
 test('rejects changed WooCommerce or WordPress metadata after the proofs', async t => {

@@ -8,7 +8,7 @@ const HPOS_ORDER_STORE = 'Automattic\\WooCommerce\\Internal\\DataStores\\Orders\
 const WORDPRESS = new Set(['6.8.5','6.9','6.9.1','6.9.2','6.9.3','6.9.4','6.9.5','7.0','7.0.1','7.0.2','7.0.3','7.0.4','7.1','7.1.5']);
 const PAGE = 100, MAX_CANDIDATES = 1_000, MAX_REQUESTS = 60;
 const SECOND = 1_000, WEEK = 604_800_000, MODERN_DHAKA = Date.UTC(2010,0,2);
-const changed = () => Error('WooCommerce filtered order evidence changed during the diagnostic.');
+const changed = () => Object.assign(Error('WooCommerce filtered order evidence changed during the diagnostic.'),{code:'FILTER_SOURCE_CHANGED'});
 const timestamp = time => new Date(time).toISOString();
 const literal = time => timestamp(time).slice(0,19);
 
@@ -32,10 +32,11 @@ function timezoneProof(value, after) {
   throw Error('The diagnostic requires a verified UTC or supported fixed WordPress timezone.');
 }
 
-function dateFilter(after, before) {
-  // Woo 11.2.1 gives these strict wall-clock literals to WP_Date_Query for the GMT column.
-  return {dates_are_gmt:true, ...(after === undefined ? {} : {modified_after:literal(after)}),
-    ...(before === undefined ? {} : {modified_before:literal(before)})};
+function dateFilter(after, before, offsetMinutes) {
+  // The optional local probe uses HPOS's separate local-wall-clock conversion to GMT.
+  const wall = time => literal(time + (offsetMinutes ?? 0) * 60_000);
+  return {dates_are_gmt:offsetMinutes === undefined, ...(after === undefined ? {} : {modified_after:wall(after)}),
+    ...(before === undefined ? {} : {modified_before:wall(before)})};
 }
 
 function countHeader(value) {
@@ -74,6 +75,27 @@ async function exactRows(read, expected, filter = {}, include = expected) {
   const checks = include.map(([id]) => id).join(',');
   const observed = await readPage(read,{...filter,include:checks},1,include.length);
   if (observed.total !== expected.length || !sameJson(observed.rows,expected)) throw changed();
+}
+
+function boundaryControls(time, filter = dateFilter) {
+  return {
+    afterPreviousSecond:[filter(time - SECOND),true], afterSameSecond:[filter(time),false],
+    beforeSameSecond:[filter(undefined,time),false], beforeNextSecond:[filter(undefined,time + SECOND),true],
+  };
+}
+
+function partitionHold(evidence) {
+  const summary = (label, mode) => {
+    const counts = mode.counts && Object.entries(mode.counts).map(([bin,count])=>`${bin} ${count}`).join(', ');
+    const heads = mode.heads && Object.entries(mode.heads).map(([bin,verdict])=>`${bin} ${verdict}`).join(', ');
+    const matched = mode.controls && Object.values(mode.controls).filter(verdict=>verdict === 'matched').length;
+    return `${label} counts ${counts ?? 'unavailable'}. ${label} first rows ${heads ?? 'unavailable'}. ` +
+      `${label} exact boundary controls ${matched === null ? 'unverified' : `${matched} of 4 matched`}.`;
+  };
+  return Object.assign(Error('WooCommerce did not corroborate the order interval with its surrounding counts. ' +
+    `${summary('GMT',evidence.gmt)} ${evidence.local ? summary('Local',evidence.local) : 'Local comparison unavailable.'} ` +
+    `WordPress UTC offset ${evidence.offsetMinutes} minutes. Source metadata recheck ${evidence.metadataRecheck}.`),
+    {code:'FILTER_PARTITION_UNCORROBORATED',evidence});
 }
 
 export async function prepareFilteredOrderWindowAuditCsv(conn, {
@@ -123,20 +145,54 @@ export async function prepareFilteredOrderWindowAuditCsv(conn, {
     return {sourceVersion,wordpressVersion,...timezoneProof(timezone,after)};
   }
 
-  const olderFilter = dateFilter(undefined,after), windowFilter = dateFilter(after - SECOND,before), newerFilter = dateFilter(before - SECOND);
+  const filters = offset => ({all:{},older:dateFilter(undefined,after,offset),window:dateFilter(after - SECOND,before,offset),
+    newer:dateFilter(before - SECOND,undefined,offset)});
+  const gmtFilters = filters(), windowFilter = gmtFilters.window;
   const within = time => time >= after && time < before;
-  async function readPartition() {
-    const observed = await Promise.allSettled([{},olderFilter,windowFilter,newerFilter].map(filter=>readPage(read,filter)));
-    const [all,older,window,newer] = observed.map(result=>{
+  async function observePartition(criteria) {
+    const bins = Object.entries(criteria);
+    const observed = await Promise.allSettled(bins.map(([,filter])=>readPage(read,filter)));
+    return Object.fromEntries(observed.map((result,index)=>{
       if (result.status === 'rejected') throw result.reason;
-      return result.value;
-    });
-    if (!all.total || all.total !== older.total + window.total + newer.total ||
-        older.rows.some(([,time])=>time >= after) || window.rows.some(([,time])=>!within(time)) ||
-        newer.rows.some(([,time])=>time < before)) {
-      throw Error('WooCommerce did not corroborate the order interval with its surrounding counts.');
-    }
-    return {all,older,window,newer};
+      return [bins[index][0],result.value];
+    }));
+  }
+  function partitionEvidence(partition) {
+    const fits = {older:time=>time < after,window:within,newer:time=>time >= before};
+    if (!partition) return {counts:null,heads:null};
+    return {counts:Object.fromEntries(Object.entries(partition).map(([bin,{total}])=>[bin,total])),
+      heads:Object.fromEntries(Object.entries(fits).map(([bin,accept])=>{
+        const time = partition[bin].rows[0]?.[1];
+        return [bin,time === undefined ? 'empty' : accept(time) ? 'inside' : 'outside'];
+      }))};
+  }
+  const controlPoint = (points, metadata) => points.filter(([,time])=>metadata.zone !== 'Asia/Dhaka' || time >= MODERN_DHAKA)
+    .sort((a,b)=>Math.abs(a[1]-after)-Math.abs(b[1]-after))[0];
+  async function optional(probe) {
+    try { return await probe(); }
+    catch { checkStop(); return null; }
+  }
+  async function probeBoundaries(control, filter) {
+    const point = [control], checks = Object.entries(boundaryControls(control[1],filter));
+    const results = await Promise.allSettled(checks.map(([, [params,wanted]])=>exactRows(read,wanted ? point : [],params,point)));
+    checkStop();
+    return Object.fromEntries(results.map((result,index)=>[checks[index][0],result.status === 'fulfilled' ? 'matched' :
+      result.reason?.code === 'FILTER_SOURCE_CHANGED' ? 'different' : 'unverified']));
+  }
+  async function readPartition(metadata) {
+    const partition = await observePartition(gmtFilters), gmt = partitionEvidence(partition);
+    const {all,older,window,newer} = gmt.counts;
+    if (all && all === older + window + newer && !Object.values(gmt.heads).includes('outside')) return partition;
+
+    const alternate = await optional(()=>observePartition(filters(metadata.minutes)));
+    const points = [partition,alternate].filter(Boolean).flatMap(observed=>Object.values(observed).flatMap(({rows})=>rows));
+    const control = controlPoint(points,metadata);
+    const confirmed = control && await optional(async()=>{ await exactRows(read,[control]); return true; });
+    const gmtControls = confirmed ? await probeBoundaries(control,dateFilter) : null;
+    const localControls = confirmed ? await probeBoundaries(control,(a,b)=>dateFilter(a,b,metadata.minutes)) : null;
+    const recheck = await optional(readMetadata);
+    throw partitionHold({offsetMinutes:metadata.minutes,metadataRecheck:recheck ? sameJson(metadata,recheck) ? 'matched' : 'changed' : 'unverified',
+      gmt:{...gmt,controls:gmtControls},local:alternate || localControls ? {...partitionEvidence(alternate),controls:localControls} : null});
   }
 
   async function readCandidates(partition, phase) {
@@ -154,7 +210,7 @@ export async function prepareFilteredOrderWindowAuditCsv(conn, {
     return rows;
   }
 
-  const metadata = await readMetadata(), first = await readPartition();
+  const metadata = await readMetadata(), first = await readPartition(metadata);
   const candidates = await readCandidates(first,'source');
   const anchors = new Map();
   for (const {rows} of Object.values(first)) for (const row of rows) {
@@ -163,14 +219,10 @@ export async function prepareFilteredOrderWindowAuditCsv(conn, {
   }
   const points = [...anchors.values()].sort((a,b)=>a[0]-b[0]);
   await exactRows(read,points);
-  const control = points.filter(([,time])=>metadata.zone !== 'Asia/Dhaka' || time >= MODERN_DHAKA)
-    .sort((a,b)=>Math.abs(a[1]-after)-Math.abs(b[1]-after))[0];
+  const control = controlPoint(points,metadata);
   if (!control) throw Error('WooCommerce did not return a suitable order for checking exact date boundaries.');
-  const time = control[1], point = [control];
-  await exactRows(read,point,dateFilter(time - SECOND));
-  await exactRows(read,[],dateFilter(time),point);
-  await exactRows(read,[],dateFilter(undefined,time),point);
-  await exactRows(read,point,dateFilter(undefined,time + SECOND));
+  const point = [control];
+  for (const [params,wanted] of Object.values(boundaryControls(control[1]))) await exactRows(read,wanted ? point : [],params,point);
 
   const verified = await readCandidates(first,'verify');
   if (!sameJson(candidates,verified)) throw changed();
@@ -178,7 +230,7 @@ export async function prepareFilteredOrderWindowAuditCsv(conn, {
     await exactRows(read,candidates.slice(start,start + PAGE));
     progress({phase:'details',done:Math.min(start + PAGE,candidates.length),total:candidates.length});
   }
-  const final = await readPartition(), finalMetadata = await readMetadata();
+  const final = await readPartition(metadata), finalMetadata = await readMetadata();
   if (!sameJson(first,final) || !sameJson(metadata,finalMetadata)) throw changed();
   checkStop();
 
