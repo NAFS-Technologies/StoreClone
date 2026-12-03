@@ -65,8 +65,11 @@ try{
    const customerAction=location.pathname==='/customer-audit';
    const districtAction=location.pathname==='/customer-district-backfill';
    const catalogAction=location.pathname==='/catalog-audit';
+   let cutoverHeadReads=0;
    const targetedLinkAction=location.pathname==='/targeted-product-links';
    const additionalAction=location.pathname==='/additional-data-action';
+   const historyFixture=JSON.parse(sessionStorage.getItem('mock-migration-history')||'null');
+   if(historyFixture){fullRun=historyFixture;fullDigest='migration-history-start'}
    const catalogRecoveryWorkspace=JSON.parse(sessionStorage.getItem('mock-catalog-recovery-workspace')||'null');
    if(catalogRecoveryWorkspace){saved=catalogRecoveryWorkspace;digest='recovery-start'}
    const exactMappedPreview=additionalAction&&sessionStorage.getItem('mock-exact-mapped-preview')==='yes';
@@ -276,6 +279,7 @@ try{
         targetedLinkAction?targetedLinkOperationNames:additionalAction?additionalOperationNames:districtAction?districtOperationNames:customerAction?customerOperationNames:operationNames)[document];
        const query=!name?document:document.startsWith('{')?'query '+name+document:
         document.replace(/^(query|mutation)(?: \w+)?/,'$1 '+name);
+       if(historyFixture&&additionalAction&&!/^query\b/.test(query))throw Error('Migration history attempted a write');
        if(verifiedMembersFixture&&query.startsWith('mutation '))collectionMutations.push(/^mutation (\w+)/.exec(query)?.[1]);
        if((nativeAudit||exactMappedPreview)&&(!/^\s*(?:query(?=[\s({])|\{)/.test(document)||/\b(?:mutation|subscription)\b/.test(document))){
          writes.push({unexpectedMutation:true});throw Error('Native audit admitted a non-query operation');
@@ -790,7 +794,9 @@ try{
        if(params.has('modified_after')||params.has('modified_before')||params.has('dates_are_gmt'))throw Error('The cutover audit must pin dates locally');
        const recent={id:2,date_modified_gmt:'2026-09-28T01:00:00'};
        const all=[{id:1,date_modified_gmt:'2020-01-01T12:00:00'},recent],include=params.get('include');
-       const rows=include?all.filter(row=>include.split(',').includes(String(row.id))):all;
+       const descending=params.get('order')==='desc';
+       if(descending?cutoverHeadReads++>0:cutoverHeadReads>0)all.push({id:3,date_modified_gmt:'2026-09-29T00:01:00'});
+       const rows=include?all.filter(row=>include.split(',').includes(String(row.id))):descending?all.toReversed():all;
        return new Response(JSON.stringify(rows.slice((page-1)*per,page*per)),{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':String(Math.ceil(rows.length/per))}});
      }
      if(url.includes('/wp-json/wc/v3/orders')&&isOrderAuditFixture()){
@@ -2254,7 +2260,7 @@ try{
  await review.waitFor({state:'attached'});
  const totalFor=name=>review.locator('s-table-row').filter({hasText:name}).locator('s-table-cell').nth(1).textContent();
  assert.equal(await totalFor('Historical orders'),'1');
- assert.equal(await totalFor('Order financial reconciliation (CSV)'),'2');
+ assert.equal(await totalFor('Order financial reconciliation (CSV)'),'3');
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await page.goto(base+'/full-migration');await heading('WooCommerce full-store migration');
  await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
@@ -2292,6 +2298,32 @@ try{
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{archived:'gid://shopify/Product/35'}]);
  await action('Back');await heading('Additional WooCommerce data');
  await page.evaluate(()=>sessionStorage.removeItem('mock-catalog-recovery-workspace'));
+ await page.evaluate(()=>sessionStorage.setItem('mock-migration-history',JSON.stringify({
+  version:2,id:'d'.repeat(24),fingerprint:'a'.repeat(64),lease:null,
+  report:{origin:'https://source.example.com',destination:'destination.myshopify.com',
+   startedAt:'2026-11-30T13:00:00Z',state:'complete',
+   modules:[{entity:'orders',total:2,state:'complete',created:2,processed:2,exceptions:[]}]},
+  history:[{origin:'https://source.example.com',destination:'destination.myshopify.com',
+   startedAt:'2026-11-29T13:00:00Z',state:'complete',
+   modules:[{entity:'customers',total:1,state:'complete',created:1,processed:1,exceptions:[]}]}],
+ })));
+ await page.goto(base+'/migration-history');await heading('Full migration history');
+ await page.locator('s-link[href="shopify:admin/products"]').waitFor({state:'attached'});
+ assert.match(await page.locator('s-page').innerText(),/StoreClone Additional data → Full migration history/);
+ await page.goto(base+'/additional-data-action');await heading('Additional WooCommerce data');
+ await action('Full migration history');await heading('Full migration history');
+ const historyRuns=page.locator('s-select[label="Migration run"]');
+ await historyRuns.waitFor({state:'attached'});
+ assert.equal(await historyRuns.locator('s-option').count(),2);
+ const historyDownload=page.locator('s-button[download="storeclone-report.csv"]');
+ assert.equal((await csvRows(historyDownload))[0].module,'orders');
+ await action('Show CSV');
+ await field('Migration run','1');
+ assert.equal((await csvRows(historyDownload))[0].module,'customers');
+ assert.match(await page.locator('s-text-area[readonly]').evaluate(node=>node.value),/customers/);
+ await action('Back');await heading('Additional WooCommerce data');
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.evaluate(()=>sessionStorage.removeItem('mock-migration-history'));
  assert.deepEqual(errors,[]);
  console.log('PASS: catalog confirmation, saved connection, native audit CSVs, targeted catalog updates, customer pause and replay, cutover preview, and WordPress draft readback (mocked Shopify host).');
 }finally{

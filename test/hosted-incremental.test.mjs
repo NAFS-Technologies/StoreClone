@@ -8,7 +8,7 @@ import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 const start='2026-01-01T00:00:00.000Z',end='2026-01-02T00:00:00.000Z',later='2026-01-03T00:00:00.000Z',origin='https://source.example.com';
 const module={entity:'orders',state:'complete',processed:10,total:10,review:0,auditMissing:0};
 const report={origin,startedAt:start,state:'complete',modules:[module]};
-const orderMark=at=>({at,scope:'3',reconciliation:'5'});
+const orderMark=at=>({at,scope:'3',reconciliation:'6'});
 test('incremental checkpoints advance only fully reconciled contiguous source windows',()=>{
  assert.deepEqual(advanceWatermarks({},report),{orders:orderMark(start)});
  assert.deepEqual(advanceWatermarks({},report,{modified_after:start,modified_before:end}),{});
@@ -91,6 +91,40 @@ test('readable legacy marks require a fresh baseline before advancing a Woo chan
  await assert.rejects(read({...scoped,product_updates:{...scoped.product_updates,scope:'bad-scope'}}));
  await assert.rejects(read({...scoped,orders:{at:start,scope:'bad-scope'}}));
 });
+test('a legacy order run can resume without using its v5 watermarks as a complete baseline',async()=>{
+ const watermarks=Object.fromEntries(['orders','orders_audit'].map(key=>[key,{at:start,scope:'3',reconciliation:'5'}]));
+ const window={modified_after:start,modified_before:end};
+ const config={selected:['orders','orders_audit'],window};
+ const target={domain:'target.myshopify.com',currency:'BDT'};
+ const counts=config.selected.map(entity=>({entity,total:0,windowFingerprint:'c'.repeat(64)}));
+ const preview={origin,target,sourceCurrency:'BDT',config,counts};
+ const modules=counts.map(({entity,total})=>({...module,entity,total,processed:0,verified:0,exceptions:[]}));
+ const complete={...report,startedAt:later,modules};
+ const persistedSignature=await fingerprint([origin,target.domain,target.currency,preview.sourceCurrency,config,
+  counts.map(r=>[r.entity,r.total,r.windowFingerprint]),null,'5']);
+ let stored={version:2,id:'a'.repeat(24),fingerprint:persistedSignature,lease:null,settings:config,
+  report:{...complete,state:'paused'},watermarks};
+ const query=async(document,variables)=>{
+  if(document.startsWith('query ReadAppField'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',
+   metafield:{value:JSON.stringify(stored),compareDigest:'digest'}}};
+  assert.match(document,/^mutation WriteAppField/);
+  stored=JSON.parse(variables.fields[0].value);
+  return {metafieldsSet:{metafields:[{compareDigest:'digest'}],userErrors:[]}};
+ };
+ const {value}=await readRunLedger(query);
+ assert.deepEqual(value.watermarks,watermarks);
+ for(const entity of config.selected)assert.equal(savedChangeWindow(value,origin,[entity],Date.parse(later)),null);
+ const resumed=await openRunLedger(query,preview,complete,{resume:true});
+ assert.equal(resumed.id,stored.id);
+ assert.equal(stored.fingerprint,persistedSignature);
+ assert.ok(stored.lease);
+ await resumed.checkpoint(complete,{finish:true});
+ assert.deepEqual(stored.watermarks,watermarks);
+ const fresh=advanceWatermarks(watermarks,complete);
+ assert.deepEqual(fresh,Object.fromEntries(config.selected.map(key=>[key,{at:later,scope:'3',reconciliation:'6'}])));
+ const cutover=advanceWatermarks(watermarks,complete,window,{cutover:true});
+ assert.deepEqual(cutover,fresh);
+});
 test('fingerprints pin the order window and reject older field-check checkpoints',async()=>{
  const target={domain:'target.myshopify.com',currency:'BDT'},sourceCurrency='BDT',config={selected:['orders']};
  const row={entity:'orders',total:2};
@@ -144,7 +178,7 @@ test('adjacent UTC order windows select an exact midnight update once',async()=>
   assert.deepEqual(page.body,total?[source]:[]);
  }
  assert.deepEqual(requested,[42]);
- assert.deepEqual(cacheModes,['no-store','no-store','no-store']);
+ assert.deepEqual(cacheModes,Array(7).fill('no-store'));
 });
 test('WooCommerce order window evidence requires complete HTTP 200 responses',async t=>{
  const conn=connection(origin,'ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
@@ -174,6 +208,46 @@ test('WooCommerce order window cannot prove a future end',async()=>{
  await assert.rejects(sourceWindow(conn,'orders',fetcher,bounds),/Source page changed/);
  assert.equal(requests,0);
 });
+test('WooCommerce closed order windows tolerate only verified post-cutoff appends',async t=>{
+ const conn=connection(origin,'ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
+ const bounds={modified_after:start,modified_before:later};
+ const original=Array.from({length:201},(_,i)=>({
+  id:10+3*i,date_modified_gmt:i===100?end.slice(0,19):'2025-12-31T00:00:00',
+ }));
+ for(const scenario of ['post-cutoff tail','backdated tail','masked removal','duplicate boundary','changed starting revision','unread tail','contradictory count'])await t.test(scenario,async()=>{
+  const tail=Array.from({length:105},(_,i)=>({
+   id:1001+i,date_modified_gmt:scenario==='backdated tail'&&i===102?end.slice(0,19):later.slice(0,19),
+  }));
+  const requests=[];
+  let source=original,headReads=0;
+  const fetcher=async url=>{
+   const params=new URL(url).searchParams, page=Number(params.get('page')),size=Number(params.get('per_page'));
+   const head=params.get('order')==='desc';
+   requests.push({head,page,size});
+   let rows=source;
+   if(head){
+    headReads++;
+    if(headReads===2&&scenario==='unread tail')rows=[...rows,{id:2000,date_modified_gmt:end.slice(0,19)}];
+   }else if(page===3&&scenario==='changed starting revision'){
+    rows=rows.map(r=>r.id===original.at(-1).id?{...r,date_modified_gmt:end.slice(0,19)}:r);
+   }else if(page===2&&scenario==='duplicate boundary'){
+    rows=rows.map((r,i)=>i===100?rows[i-1]:r);
+   }else if(page===4&&scenario==='contradictory count'){
+    rows=rows.slice(0,-1);
+   }
+   const selected=head?rows.toReversed():rows;
+   const body=selected.slice((page-1)*size,page*size);
+   if(!head&&page===1)source=scenario==='masked removal'?[...original.slice(1),tail[0]]:[...original,...tail];
+   return Response.json(body,{headers:{'x-wp-total':String(rows.length),'x-wp-totalpages':String(Math.ceil(rows.length/size))}});
+  };
+  if(scenario==='post-cutoff tail'){
+   const proof=await sourceWindow(conn,'orders',fetcher,bounds);
+   assert.deepEqual(proof.rows,[[310,Date.parse(end)]]);
+   assert.equal(requests.filter(r=>r.head).length,2);
+   assert.equal(requests.some(r=>!r.head&&r.page===4),true);
+  }else await assert.rejects(sourceWindow(conn,'orders',fetcher,bounds),/Source page changed|order response/i);
+ });
+});
 test('WooCommerce order window pages are bounded and consumed in ascending ID order',async t=>{
  const conn=connection(origin,'ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
  const bounds={modified_after:start,modified_before:later},sourceCount=501;
@@ -189,6 +263,11 @@ test('WooCommerce order window pages are bounded and consumed in ascending ID or
   const fetcher=async url=>{
    const {pathname,searchParams:params}=new URL(url),page=Number(params.get('page'));
    assert.match(pathname,/\/orders$/);
+   if(params.get('order')==='desc'){
+    assert.deepEqual(Object.fromEntries(params),{page:'1',per_page:'1',orderby:'id',order:'desc',_fields:'id,date_modified_gmt'});
+    return Response.json([{id:sourceCount,date_modified_gmt:end.slice(0,19)}],
+     {headers:{'x-wp-total':String(sourceCount),'x-wp-totalpages':String(sourceCount)}});
+   }
    assert.deepEqual(Object.fromEntries(params),{page:String(page),per_page:'100',orderby:'id',order:'asc',_fields:'id,date_modified_gmt'});
    requested.push(page);
    peak=Math.max(peak,++active);
@@ -198,7 +277,7 @@ test('WooCommerce order window pages are bounded and consumed in ascending ID or
    completed.push(page);
    if(page===2&&scenario==='stopped wave')stopped=true;
    if(page===2&&scenario==='failed page')return Response.json(null,{status:500});
-   const count=page===3&&scenario==='count drift'?sourceCount+1:sourceCount;
+   const count=page===3&&scenario==='count drift'?sourceCount-1:sourceCount;
    const offset=(page-1)*100,first=offset+(page===3&&scenario==='repeated boundary ID'?0:1);
    const rows=Array.from({length:Math.min(100,count-offset)},(_,i)=>({id:first+i,date_modified_gmt:end.slice(0,19)}));
    return Response.json(rows,{headers:{'x-wp-total':String(count),'x-wp-totalpages':String(Math.ceil(count/100))}});

@@ -11,7 +11,7 @@ The app targets Shopify API **2026-10**. Automated checks and a successful build
 | Migrations | Scan a public Shopify storefront/collection or authorized WooCommerce catalog, select records, review mappings and confirm draft creation. |
 | Full migration | Connect WooCommerce, select catalog/customer/sales/content/export modules, review counts and permissions, then process in dependency order. |
 | Incremental migration | Reuse the last fully reconciled UTC change window for supported modules, scan new catalog/customer records, update selected mapped fields and reconcile orders. |
-| Full migration history | Download the latest detailed run and up to five prior non-PII summary reports. |
+| Full migration history | Open Products → More actions → StoreClone Additional data → Full migration history to view the latest run, up to five prior summaries and their CSVs. |
 | Final cutover | Guided non-demo run with explicit freeze/backup confirmation and required catalog/customer/order reconciliation modules. Does not publish the store or change DNS. |
 | Additional data | Open the Products action to reconcile or selectively process one source page, including mapped-product updates and customer detail merges. |
 | Source catalogs | Find prior source summaries and make a fresh scan. |

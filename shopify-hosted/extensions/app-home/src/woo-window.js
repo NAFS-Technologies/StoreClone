@@ -1,5 +1,5 @@
 import {translate} from './i18n.js';
-import {fingerprint,positiveId} from './values.js';
+import {fingerprint,positiveId,sameJson} from './values.js';
 
 const PAGE=100;
 export const WOO_WINDOW_VERSION='3';
@@ -15,30 +15,42 @@ function utcTime(value){
 export async function readWooWindow(read,path,bounds,pageCheck,stop=()=>false){
  const after=utcTime(bounds.modified_after),before=utcTime(bounds.modified_before);
  if(after>=before||(path==='orders'&&before>Date.now()))throw changed();
- const rows=[];
- let total,pages=1,last=0;
  const checkStop=()=>{if(stop())throw Error(translate('y1t'))};
+ const readPage=(page,per_page=PAGE,order='asc')=>{
+  checkStop();
+  return read(path,{page,per_page,orderby:'id',order,_fields:'id,date_modified_gmt'});
+ };
+ async function head(){
+  const page=await readPage(1,1,'desc');
+  checkStop();
+  const total=pageCheck(page,1,1).total,row=page.body[0];
+  return [total,row?.id??0,row?utcTime(row.date_modified_gmt):0];
+ }
+ const [start,upper,upperTime]=await head();
+ const rows=[];
+ let total=start,pages=1,seen=0,last=0,lastTime=0;
  // Filter the complete GMT census locally so adjacent windows share no gaps.
- // The first page sets the range. Drain each batch before consuming it in order.
+ // The starting ID and rank detect missing observations through concurrent appends.
+ // Verify the appended tail instead of assuming that later IDs have later revisions.
  for(let page=1;page<=pages;){
-  const pending=Array.from({length:Math.min(4,pages-page+1)},async(_,offset)=>{
-   checkStop();
-   return read(path,{page:page+offset,per_page:PAGE,orderby:'id',order:'asc',_fields:'id,date_modified_gmt'});
-  });
+  const observed=total;
+  const pending=Array.from({length:Math.min(4,pages-page+1)},async(_,offset)=>readPage(page+offset));
   for(const result of await Promise.allSettled(pending)){
    checkStop();
    if(result.status==='rejected')throw result.reason;
    const response=result.value,counts=pageCheck(response,page++,PAGE);
-   if(total!==undefined&&total!==counts.total)throw changed();
-   ({total,pages}=counts);
+   if(counts.total<observed)throw changed();
+   total=Math.max(total,counts.total);
+   pages=Math.max(pages,counts.pages);
    for(const {id,date_modified_gmt} of response.body){
-    if(id<=last)throw changed();
-    last=id;
     const time=utcTime(date_modified_gmt);
+    if(id<=last||++seen===start&&(id!==upper||time!==upperTime)||seen>start&&time<before)throw changed();
+    last=id;lastTime=time;
     if(time>=after&&time<before)rows.push([id,time]);
    }
   }
  }
+ if(seen!==total||!sameJson(await head(),[total,last,lastTime]))throw changed();
  return {rows,fingerprint:await fingerprint([WOO_WINDOW_VERSION,rows])};
 }
 

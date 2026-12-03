@@ -150,7 +150,7 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
   jsc:{target:'es2022',minify:{compress,mangle:false}}
  });
  const {code,map}=await minify({[filename]:optimized.code},{
-  ecma:2022,toplevel:true,compress:{...compress,reduce_funcs:true,...(appHome?{passes:4}:{})},format:{quote_style:2},
+  ecma:2022,toplevel:true,compress:{...compress,reduce_funcs:true,...(appHome?{passes:4}:{})},format:{quote_style:appHome?0:2},
   mangle:{
    nth_identifier:{get:bundleIdentifier},
    properties:{nth_identifier:{get:index=>bundleIdentifier(index,propertyAlphabet)},regex:new RegExp('^(?:'+privateProperties.join('|')+')$')}

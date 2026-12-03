@@ -8,6 +8,23 @@ const docs={
  collections:'query BulkCatalogCollections{collections{edges{node{id handle title metafield(namespace:"$app",key:"storeclone_source_identity"){value}}}}}'
 };
 const MAX=250000,MAX_BYTES=64*1024*1024;
+export function createCatalogIndex(collectTitles){
+ const handles=new Map(),identities=new Map(),vendors=new Set(),types=new Set(),titles=new Set();
+ return {
+  add({id,handle,title,vendor,productType,metafield}){
+   if(handles.has(handle))return false;
+   handles.set(handle,id);
+   if(vendor)vendors.add(vendor);
+   if(productType)types.add(productType);
+   if(collectTitles&&title)titles.add(normalizedCatalogTitle(title));
+   let marker;
+   try{const value=JSON.parse(metafield?.value);if(Array.isArray(value)&&value.length===2)marker=JSON.stringify(value)}catch{}
+   if(marker)identities.set(marker,identities.has(marker)?null:{id,handle});
+   return true;
+  },
+  result:()=>({handles,identities,vendors:[...vendors],types:[...types],titles}),
+ };
+}
 export function bulkResultUrl(raw){
  const u=new URL(raw);
  if(u.protocol!=='https:'||u.username||u.password||u.port||u.hash||!['storage.googleapis.com','shopify-bulk-operations.storage.googleapis.com'].includes(u.hostname))throw Error(translate('bulkHost'));
@@ -49,18 +66,14 @@ export async function bulkCatalog(kind,query,{fetcher=fetch,stop=()=>false,progr
  }
  const count=Number(op?.rootObjectCount),objects=Number(op?.objectCount);
  if(op?.status!=='COMPLETED'||!Number.isSafeInteger(count)||count<0||count>MAX||objects!==count)throw Error(translate('bulkSize'));
- const handles=new Map(),identities=new Map(),vendors=new Set(),types=new Set(),titles=new Set();
- const consume=row=>{
-  if(!new RegExp('^gid://shopify/'+(kind==='products'?'Product':'Collection')+'/\\d+$').test(row.id)||typeof row.handle!=='string'||!row.handle||handles.has(row.handle))throw Error(translate('bulkId'));
-  handles.set(row.handle,row.id);if(row.vendor)vendors.add(row.vendor);if(row.productType)types.add(row.productType);
-  if(collectTitles&&row.title)titles.add(normalizedCatalogTitle(row.title));
-  let marker;try{const value=JSON.parse(row.metafield?.value);if(Array.isArray(value)&&value.length===2)marker=JSON.stringify(value)}catch{}
-  if(marker)identities.set(marker,identities.has(marker)?null:{id:row.id,handle:row.handle});
- };
+ const index=createCatalogIndex(collectTitles);
  if(count){
+  const gid=new RegExp('^gid://shopify/'+(kind==='products'?'Product':'Collection')+'/\\d+$');
   const url=bulkResultUrl(op.url);
   const res=await fetcher(url,{credentials:'omit',redirect:'error',signal:AbortSignal.timeout(120000)});
-  await readBulkRows(res,consume,{expected:count,stop});
+  await readBulkRows(res,row=>{
+   if(!gid.test(row.id)||typeof row.handle!=='string'||!row.handle||!index.add(row))throw Error(translate('bulkId'));
+  },{expected:count,stop});
  }
- return {handles,identities,vendors:[...vendors],types:[...types],titles};
+ return index.result();
 }

@@ -1,7 +1,7 @@
 import {batches,reviewError,sleep,sourceIdentity,sourceMetafield,text as variantIdentifier} from './values.js';
 import {translate} from './i18n.js';
 import {normalizedCatalogTitle} from './catalog.js';
-import {bulkCatalog} from './bulk-read.js';
+import {bulkCatalog,createCatalogIndex} from './bulk-read.js';
 import {sharedImages} from './media.js';
 import {auditProduct,readCollection} from './catalog-audit.js';
 const DESTINATION = `query Destination {
@@ -69,18 +69,20 @@ export async function adminQuery(query, variables, {retryThrottles = true} = {})
 }
 
 async function destinationHandles(query, operation, key, collectTitles) {
-  const handles = new Map();const ids=new Set(),vendors=new Set(),types=new Set(),identities=new Map(),titles=new Set();let pages=0;
+  const index=createCatalogIndex(collectTitles),ids=new Set();let pages=0;
   let after = null;
   do {
     const {[key]: connection} = await query(operation, {after});
     if(++pages>2000)throw Error(translate('y29'));
-    for (const record of connection.nodes){if(handles.has(record.handle)||ids.has(record.id))throw Error(translate('y2a'));ids.add(record.id);handles.set(record.handle,record.id);if(record.vendor)vendors.add(record.vendor);if(record.productType)types.add(record.productType);let marker;try{const value=JSON.parse(record.metafield?.value);if(Array.isArray(value)&&value.length===2)marker=JSON.stringify(value)}catch{}if(marker){if(identities.has(marker))identities.set(marker,null);else identities.set(marker,{id:record.id,handle:record.handle});}}
-    if(collectTitles)for(const record of connection.nodes)if(record.title)titles.add(normalizedCatalogTitle(record.title));
+    for(const record of connection.nodes){
+      if(ids.has(record.id)||!index.add(record))throw Error(translate('y2a'));
+      ids.add(record.id);
+    }
     const next = connection.pageInfo.hasNextPage ? connection.pageInfo.endCursor : null;
     if (connection.pageInfo.hasNextPage && (!next || next === after)) throw new Error(`Shopify pagination stalled for ${key}.`);
     after = next;
   } while (after);
-  return {handles,vendors:[...vendors],types:[...types],identities,titles};
+  return index.result();
 }
 
 export async function readOrderCatalog(query) {

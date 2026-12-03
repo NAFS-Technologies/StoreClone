@@ -17,7 +17,7 @@ const hash=v=>/^[a-f0-9]{64}$/.test(v||'');
 const clip=(v,n)=>String(v??'').slice(0,n);
 const n=v=>Number.isSafeInteger(v)&&v>=0?v:0;
 export const deltaEntities=['orders','orders_audit'];
-const reconciliationVersion='5';
+const reconciliationVersion='6';
 const counters=['processed','created','skipped','review','exported','verified'];
 export const pageCounters=['processed','created','skipped','review','verified','exported','omittedExceptions'];
 const resumable=state=>['running','paused','interrupted'].includes(state);
@@ -81,7 +81,8 @@ export async function previewFingerprint(p){
  const config=selected.includes('product_updates')?[p.config,'all-products']:p.config;
  const signature=[p.origin,p.target.domain,p.target.currency,p.sourceCurrency,config,p.counts.map(r=>r.windowFingerprint===undefined?[r.entity,r.total]:[r.entity,r.total,r.windowFingerprint]),catalog];
  const content=['media','pages','posts'].some(k=>selected.includes(k));
- if(deltaEntities.some(k=>selected.includes(k)))signature.push(reconciliationVersion);
+ // Preserve resumable run signatures while requiring a newer verified baseline.
+ if(deltaEntities.some(k=>selected.includes(k)))signature.push('5');
  else if(content)signature.push('4');
  if(content)signature.push('original-file-bytes');
  return fingerprint(signature);

@@ -28,15 +28,17 @@ function datedSource(entity,rows,requests=[],includeRows=rows){
   if(!u.pathname.endsWith('/'+entity))return source()(url,options);
   const params=u.searchParams,per=Number(params.get('per_page')),page=Number(params.get('page'));
   const fields=params.get('_fields'),include=params.get('include')?.split(',').map(Number);
+  const descending=params.get('order')==='desc';
   assert.equal(params.get('modified_after'),null);
   assert.equal(params.get('modified_before'),null);
   assert.equal(params.get('dates_are_gmt'),null);
-  assert.equal(params.get('order'),'asc');
+  if(descending)assert.deepEqual([entity,page,per,fields,include],['orders',1,1,'id,date_modified_gmt',undefined]);
+  else assert.equal(params.get('order'),'asc');
   assert.equal(params.get('orderby'),'id');
   if(fields)assert.equal(fields,'id,date_modified_gmt');
   if(include){assert.equal(page,1);assert.equal(per,include.length)}
-  requests.push({page,per,fields,include});
-  const matches=include?includeRows.filter(row=>include.includes(row.id)):rows;
+  requests.push({page,per,fields,include,...(descending?{descending}: {})});
+  const matches=include?includeRows.filter(row=>include.includes(row.id)):descending?rows.toReversed():rows;
   let body=matches.slice((page-1)*per,page*per);
   if(fields)body=body.map(({id,date_modified_gmt})=>({id,date_modified_gmt}));
   return new Response(JSON.stringify(body),{headers:{'x-wp-total':String(matches.length),'x-wp-totalpages':String(Math.ceil(matches.length/per))}});
@@ -554,7 +556,8 @@ test('incremental preview checks the first full source page and rejects same-cou
  assert.equal(count.total,2);
  assert.match(count.firstSourceFingerprint,/^[a-f0-9]{64}$/);
  assert.match(count.windowFingerprint,/^[a-f0-9]{64}$/);
- assert.deepEqual(requests,[{page:1,per:100,fields:'id,date_modified_gmt',include:undefined},{page:1,per:2,fields:null,include:[1,2]}]);
+ const anchor={page:1,per:1,fields:'id,date_modified_gmt',include:undefined,descending:true};
+ assert.deepEqual(requests,[anchor,{page:1,per:100,fields:'id,date_modified_gmt',include:undefined},anchor,{page:1,per:2,fields:null,include:[1,2]}]);
  await assert.rejects(executeFullStore(clean,conn,{query,confirmed:true,fetcher:datedSource('orders',[first,windowItem(3),later])}),/changed|drift/i);
  assert.equal(m.writes,0);
 });

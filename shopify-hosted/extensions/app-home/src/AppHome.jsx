@@ -188,11 +188,17 @@ function StoreClone(){
   else if(!identity)page=<s-page heading="Migrations"><s-section><s-spinner accessibilityLabel={translate('yy23')}/></s-section></s-page>;
   else if(route.page==='index')page=<Migrations {...context}/>;
   else if(route.page==='catalogs')page=<SourceCatalogs {...context}/>;
-  else if(['full-migration','incremental','cutover','migration-history'].includes(route.page))page=<FullMigration key={route.page} incremental={['incremental','cutover'].includes(route.page)} cutover={route.page==='cutover'} historyOnly={route.page==='migration-history'} identity={identity} locations={locations} onSettled={refreshState} catalogPending={!!pending} disabled={!!stateError||!!busy} {...wooProps}/>;
-  else if(route.page==='additional')page=<s-page heading={translate('q17')}><s-section>
-    <s-paragraph>Open StoreClone Additional data from the Products More actions menu to preview one source page.</s-paragraph>
-    <s-link href="shopify:admin/products">Open Products</s-link>
-  </s-section></s-page>;
+  else if(['full-migration','incremental','cutover'].includes(route.page))page=<FullMigration key={route.page} incremental={route.page!=='full-migration'} cutover={route.page==='cutover'} identity={identity} locations={locations} onSettled={refreshState} catalogPending={!!pending} disabled={!!stateError||!!busy} {...wooProps}/>;
+  else if(route.page==='additional'||route.page==='migration-history'){
+    const history=route.page==='migration-history';
+    page=<s-page heading={translate(history?'z25':'q17')}>
+      {history&&<s-link slot="breadcrumb-actions" href="/migrations">{translate('rr')}</s-link>}
+      <s-section>
+        <s-link href="shopify:admin/products">Open Products</s-link>
+        <s-paragraph>More actions → StoreClone Additional data{history?' → '+translate('z25'):''}</s-paragraph>
+      </s-section>
+    </s-page>;
+  }
   else if(route.page==='settings')page=<Settings identity={identity} prefs={prefs} save={savePrefs} error={error}/>;
   else if(route.page==='new'||route.page==='options'&&(!source||platform==='woocommerce'&&!catalogConnection&&busy!=='scan')){
     const wooConnect=<WooConnect source={source} setSource={sourceChanged} resume={restoring} session={wooSession} setSession={setWooSession} onConnect={nextWooSource}/>;
