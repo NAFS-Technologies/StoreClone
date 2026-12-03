@@ -36,17 +36,17 @@ const markedAt=(marks,entity)=>{
  return mark?.scope===WOO_WINDOW_VERSION&&mark.reconciliation===reconciliationVersion?mark.at:null;
 };
 const validTimestamp=value=>typeof value==='string'&&Number.isFinite(Date.parse(value));
-// Advance only completed, fully accounted-for modules. Interrupted, demo and
-// gapped windows must not move the checkpoint. Keep the same source only.
+// A full cutover order audit can supply a baseline for a missing or gapped window.
 export function advanceWatermarks(previous,report,window={},config){
  const marks={...previous};
- if(report.demo||!['complete','review'].includes(report.state))return marks;
+ if(report.demo||(report.state!=='complete'&&report.state!=='review'))return marks;
+ const complete=m=>m.state==='complete'&&!m.review&&!m.auditMissing&&m.processed===m.total&&(m.entity!=='orders_audit'||m.verified===m.total);
  for(const m of report.modules){
-  if(!deltaEntities.includes(m.entity)||m.state!=='complete'||m.review||m.auditMissing||m.processed!==m.total||m.entity==='orders_audit'&&m.verified!==m.total)continue;
+  if(!deltaEntities.includes(m.entity)||!complete(m))continue;
   const bounds=fullOrderAudit(m.entity,config)?{}:window;
-  const end=bounds.modified_before||report.startedAt,old=markedAt(marks,m.entity);
-  if(!validTimestamp(end)||bounds.modified_after&&(!old||Date.parse(bounds.modified_after)>Date.parse(old)))continue;
-  if(!old||Date.parse(end)>Date.parse(old))marks[m.entity]={at:end,scope:WOO_WINDOW_VERSION,reconciliation:reconciliationVersion};
+  const old=markedAt(marks,m.entity),gapped=bounds.modified_after&&(!old||Date.parse(bounds.modified_after)>Date.parse(old));
+  const at=gapped?fullOrderAudit('orders_audit',config)&&report.modules.some(a=>a.entity==='orders_audit'&&complete(a))&&report.startedAt:bounds.modified_before||report.startedAt;
+  if(validTimestamp(at)&&(!old||Date.parse(at)>Date.parse(old)))marks[m.entity]={at,scope:WOO_WINDOW_VERSION,reconciliation:reconciliationVersion};
  }
  return marks;
 }

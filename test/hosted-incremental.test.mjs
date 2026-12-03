@@ -23,6 +23,26 @@ test('incremental checkpoints advance only fully reconciled contiguous source wi
  assert.deepEqual(advanceWatermarks(old,audits,window,{cutover:true}),{orders:orderMark(end),orders_audit:orderMark(later)});
  assert.deepEqual(advanceWatermarks(old,audits,window,{}),{orders:orderMark(end)});
 });
+test('cutover can rebaseline a missing or gapped order mark after a complete same-run historical audit',()=>{
+ const cutover={cutover:true},window={modified_after:start,modified_before:end};
+ const audit={...module,entity:'orders_audit',exported:10,verified:10};
+ const finished={...report,startedAt:later,modules:[module,audit]};
+ const fresh={orders:orderMark(later),orders_audit:orderMark(later)};
+ for(const marks of [{},{orders:'2025-12-30T00:00:00.000Z'},{orders:orderMark('2025-12-31T00:00:00.000Z')}]){
+  assert.deepEqual(advanceWatermarks(marks,finished,window,cutover),fresh);
+  assert.deepEqual(advanceWatermarks(marks,finished,window),marks);
+ }
+ const now=Date.parse(later)+60_000;
+ assert.deepEqual(savedChangeWindow({report:finished,watermarks:fresh},origin,['orders','orders_audit'],now),{
+  modifiedAfter:'2026-01-02T23:55:00.000Z',modifiedBefore:'2026-01-03T00:01:00.000Z',
+ });
+ for(const source of [
+  {...finished,demo:true},{...finished,state:'interrupted'},{...finished,state:'paused'},
+  {...finished,modules:[module]},
+  ...[{review:1},{auditMissing:1},{processed:9},{verified:9},{state:'review'}].map(changes=>({...finished,modules:[module,{...audit,...changes}]})),
+ ]) assert.deepEqual(advanceWatermarks({},source,window,cutover),{});
+ assert.deepEqual(advanceWatermarks({}, {...finished,modules:[{...module,processed:9},audit]},window,cutover),{orders_audit:orderMark(later)});
+});
 test('saved windows require a common same-source checkpoint and overlap five minutes',()=>{
  const ledger={report,watermarks:{orders:orderMark(start),orders_audit:orderMark(end)}};
  assert.deepEqual(savedChangeWindow(ledger,origin,['orders','orders_audit'],Date.parse(later)),{modifiedAfter:'2025-12-31T23:55:00.000Z',modifiedBefore:later});
