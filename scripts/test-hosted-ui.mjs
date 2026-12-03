@@ -67,6 +67,9 @@ try{
    const catalogAction=location.pathname==='/catalog-audit';
    const targetedLinkAction=location.pathname==='/targeted-product-links';
    const additionalAction=location.pathname==='/additional-data-action';
+   const exactMappedPreview=additionalAction&&sessionStorage.getItem('mock-exact-mapped-preview')==='yes';
+   const mappedProductIncludes=[];
+   window.__mappedProductIncludes=mappedProductIncludes;
    const customerMigrationFixture=additionalAction&&sessionStorage.getItem('mock-customer-migration')==='yes';
    const customerMigrationKeys=new Set(['full_run_v2','history_pending_v1','customer_resume_v1']);
    const customerMigrationFields=JSON.parse(sessionStorage.getItem('mock-customer-migration-fields')||'{}');
@@ -120,10 +123,12 @@ try{
    const original=window.fetch.bind(window);
    const shop={name:'Destination',myshopifyDomain:'destination.myshopify.com',currencyCode:'USD',primaryDomain:{url:'https://destination.myshopify.com'}};
    const products=['dress','coat'].map((handle,i)=>({id:i+1,handle,title:handle==='dress'?'Linen dress':'Cotton coat',vendor:'Brand',product_type:'Clothing',body_html:'<p>Test</p>',options:[{name:'Title'}],variants:[{option1:'Default Title',sku:'SKU-'+i,price:'10.00'}],images:[]}));
-   const linkSource={id:87,slug:'legacy-cream',name:'Legacy cream',type:'simple',status:'publish',sku:'LEGACY-87',virtual:false,backorders:'yes',price:'10.00',regular_price:'10.00'};
-   const linkVariant={id:'gid://shopify/ProductVariant/87',sku:linkSource.sku,price:'10.00',compareAtPrice:null,inventoryPolicy:'DENY',inventoryItem:{requiresShipping:false},selectedOptions:[{name:'Title',value:'Default Title'}]};
+   const linkSource={id:87,slug:'legacy-cream',name:'Legacy cream',type:'simple',status:'publish',sku:'LEGACY-87',virtual:false,backorders:'yes',price:'10.00',regular_price:'10.00',
+    ...(exactMappedPreview?{price:'12.50',regular_price:'12.50',manage_stock:true,stock_quantity:7}:{})};
+   const linkVariant={id:'gid://shopify/ProductVariant/87',sku:linkSource.sku,price:'10.00',compareAtPrice:null,inventoryPolicy:'DENY',
+    inventoryItem:{requiresShipping:false,...(exactMappedPreview?{id:'gid://shopify/InventoryItem/87',tracked:true}:{})},selectedOptions:[{name:'Title',value:'Default Title'}]};
    const shippingFixture=sessionStorage.getItem('mock-shipping-preview')==='yes';
-   const legacy={id:'gid://shopify/Product/87',handle:targetedLinkAction?'shopify-legacy-cream':linkSource.slug,title:linkSource.name,descriptionHtml:'',vendor:'',productType:'',updatedAt:'before',metafield:shippingFixture?{value:JSON.stringify(['https://source.example.com','woo:87'])}:null,variants:{nodes:[linkVariant],pageInfo:{hasNextPage:false}}};
+   const legacy={id:'gid://shopify/Product/87',handle:targetedLinkAction?'shopify-legacy-cream':linkSource.slug,title:linkSource.name,descriptionHtml:'',vendor:'',productType:'',updatedAt:'before',metafield:shippingFixture||exactMappedPreview?{value:JSON.stringify(['https://source.example.com','woo:87'])}:null,variants:{nodes:[linkVariant],pageInfo:{hasNextPage:false}}};
    const auditShop={...shop,id:'gid://shopify/Shop/1'},catalogStamp='2026-11-29T08:00:00Z';
    const warehouse='gid://shopify/Location/44',inventoryItem='gid://shopify/InventoryItem/87';
    const correctionSku='CORRECT-90',correctionInstall='gid://shopify/AppInstallation/90';
@@ -251,9 +256,10 @@ try{
         targetedLinkAction?targetedLinkOperationNames:additionalAction?additionalOperationNames:districtAction?districtOperationNames:customerAction?customerOperationNames:operationNames)[document];
        const query=!name?document:document.startsWith('{')?'query '+name+document:
         document.replace(/^(query|mutation)(?: \w+)?/,'$1 '+name);
-       if(nativeAudit&&(!/^\s*(?:query(?=[\s({])|\{)/.test(document)||/\b(?:mutation|subscription)\b/.test(document))){
+       if((nativeAudit||exactMappedPreview)&&(!/^\s*(?:query(?=[\s({])|\{)/.test(document)||/\b(?:mutation|subscription)\b/.test(document))){
          writes.push({unexpectedMutation:true});throw Error('Native audit admitted a non-query operation');
        }
+       if(exactMappedPreview&&/^query (?:Destination|CollectionHandles)\b/.test(query))throw Error('Exact mapped preview read an unrelated destination index');
        if(districtAction&&!/^query\b/.test(query)&&!/^mutation StoreCloneDistrictBackfill\b/.test(query)){
          writes.push({unexpectedMutation:true});throw Error('District action admitted an unrelated write');
        }
@@ -515,7 +521,7 @@ try{
        }
        else if(query.startsWith('mutation HistoryCustomerCreate')){const input=variables.input;writes.push({customer:true});customer={id:'gid://shopify/Customer/1',firstName:input.firstName,lastName:input.lastName,tags:input.tags,defaultEmailAddress:{emailAddress:input.email},addressesV2:{nodes:input.addresses,pageInfo:{hasNextPage:false}}};data={customerCreate:{customer:{id:customer.id},userErrors:[]}}}
        else if(query.startsWith('query StockLocations'))data={locations:{
-        nodes:catalogAction?[{id:warehouse,name:'Audit warehouse',isActive:true},{id:'gid://shopify/Location/45',name:'Other warehouse',isActive:true}]:[],
+        nodes:catalogAction||exactMappedPreview?[{id:warehouse,name:'Audit warehouse',isActive:true},{id:'gid://shopify/Location/45',name:'Other warehouse',isActive:true}]:[],
         pageInfo:{hasNextPage:false}
        }};
        else if(query.startsWith('query ProductHandles'))data={products:{nodes:isCollectionFixture()?collectionProducts:isOrderAuditFixture()?[orderCatalogProduct]:
@@ -538,11 +544,16 @@ try{
          data={product:{...retained.product,title:correctionProduct.name,updatedAt:catalogStamp,variants:closedPage([retained])}};
        }
        else if(query.startsWith('query CutoverProduct')){
+         if(exactMappedPreview&&variables.id!==legacy.id)throw Error('Unexpected mapped product detail');
          if(targetedLinkAction){
            if(variables.id!==legacy.id)throw Error('Unexpected product detail requested');
            targetedLinks.readback.push(legacy.metafield?.value??null);
          }
          data={product:targetedLinkAction&&sessionStorage.getItem('productLinkTitleMismatch')?{...legacy,title:'Different Shopify title'}:legacy};
+       }
+       else if(exactMappedPreview&&query.startsWith('query CutoverStock')){
+         if(JSON.stringify(variables.ids)!==JSON.stringify([inventoryItem])||variables.location!==warehouse)throw Error('Unexpected mapped stock read');
+         data={nodes:[{id:inventoryItem,tracked:true,inventoryLevel:{quantities:[{name:'available',quantity:2}]}}]};
        }
        else if(query.startsWith('mutation CutoverPrices')){
          const [patch]=variables.variants;
@@ -843,6 +854,13 @@ try{
      ]),{status:200,headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
      if(url.includes('/wp-json/wc/v3/products')){
        const fixture=sessionStorage.getItem('mock-source-changed')==='yes'?{...linkSource,virtual:true}:linkSource;
+       if(exactMappedPreview){
+         const {pathname,searchParams,origin}=new URL(url);
+         if(origin!=='https://source.example.com'||pathname!=='/wp-json/wc/v3/products'||opts.method!=='GET'||opts.credentials!=='omit'||opts.redirect!=='error'||opts.cache!=='no-store'||
+            searchParams.get('include')!=='87'||searchParams.get('page')!=='1'||searchParams.get('per_page')!=='100'||
+            searchParams.get('orderby')!=='id'||searchParams.get('order')!=='asc')throw Error('Unexpected exact mapped WooCommerce product read');
+         mappedProductIncludes.push(searchParams.get('include'));
+       }
        if(targetedLinkAction){
          const {pathname,searchParams,origin}=new URL(url),include=searchParams.get('include');
          if((include==='90'||searchParams.get('sku')===correctionSku)&&origin==='https://source.example.com'&&
@@ -1015,7 +1033,36 @@ try{
  await action('Import selected records');
  await page.getByText('1 updated · 0 skipped · 0 review',{exact:true}).waitFor({state:'attached'});
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{backorder:'gid://shopify/ProductVariant/87'}]);
- await page.evaluate(()=>{sessionStorage.removeItem('mock-shipping-preview');sessionStorage.setItem('mock-collection-preview','yes')});
+ await page.evaluate(()=>{sessionStorage.removeItem('mock-shipping-preview');sessionStorage.setItem('mock-exact-mapped-preview','yes')});
+ await page.reload();await heading('Additional WooCommerce data');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await field('Data to migrate','product_updates');
+ const mappedSourcePage=page.locator('s-number-field[label="Source page (100 records)"]');
+ const mappedDemo=page.locator('s-checkbox[label="Demo: five records"]');
+ const mappedPageScan=page.getByText('Scan source page',{exact:true});
+ await mappedSourcePage.waitFor({state:'attached'});
+ assert.equal(await mappedDemo.count(),1);
+ assert.equal(await mappedPageScan.count(),1);
+ assert.equal(await page.locator('s-text-field[label="WooCommerce product IDs"]').getAttribute('details'),
+  'Separate up to 25 IDs with commas or spaces. Leave blank to scan a source page.');
+ await field('WooCommerce product IDs','87');
+ await mappedSourcePage.waitFor({state:'detached'});
+ assert.equal(await mappedDemo.count(),0);
+ assert.equal(await mappedPageScan.count(),0);
+ await field('Inventory destination','gid://shopify/Location/44');
+ await action('Preview selected products');
+ await page.locator('s-checkbox[label*="WooCommerce product 87"]').waitFor({state:'attached'});
+ await page.getByText('Shopify product 87 · legacy-cream',{exact:true}).waitFor({state:'attached'});
+ const mappedVariant=page.getByText(/^Shopify variant 87.* · Price 10\.00 → 12\.50 · Available quantity 2 → 7$/);
+ await mappedVariant.waitFor({state:'attached'});
+ assert.equal(await page.getByText(/Compare-at price/).count(),0);
+ const updateSelected=page.locator('s-admin-action s-button',{hasText:'Update selected products'});
+ assert.equal(await updateSelected.evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>window.__mappedProductIncludes),['87']);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.evaluate(()=>{sessionStorage.removeItem('mock-exact-mapped-preview');sessionStorage.setItem('mock-collection-preview','yes')});
  await page.reload();await heading('Additional WooCommerce data');
  await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
  await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
