@@ -17,7 +17,7 @@ import {sourceConfiguration} from './configuration.js';
 import {previewMappedProduct,mappedProductAction,productLinkAction,productLinkError,previewCustomerMerge,customerMergeAction,customerProfileMatches,readCustomerProfile,customerFieldChecks,auditFieldsMatch,addressKey,normalizedProductTitle,verifyUniqueVariantSkus} from './mapped-updates.js';
 import {adminQuery,readDestination,readOrderCatalog,readMappedCollectionMembers,collectionMembershipAction,checkMappingTargets} from './admin.js';
 import {descriptionHtml,normalizedCatalogTitle,publicHttps} from './catalog.js';
-import {normalizeCustomer,normalizeCustomerForImport,unmappedCustomerAuditFields,normalizeOrder,normalizeCoupon,normalizedPhone,cents,reviewExport,refundExport,exportCsv,customerSourceTags,orderAddressName,unsupportedCustomerAddress} from './history-normalize.js';
+import {normalizeCustomer,normalizeCustomerForImport,unmappedCustomerAuditFields,normalizeOrder,orderContactLoss,normalizeCoupon,normalizedPhone,cents,reviewExport,refundExport,exportCsv,customerSourceTags,orderAddressName,unsupportedCustomerAddress} from './history-normalize.js';
 import {customerDistrictProjection,districtInput,customerDistrictAudit,emptyDistrictChecks,reviewDistrictChecks} from './customer-districts.js';
 import {confirmRenamedProduct,findRenamedProduct} from './renamed-product-link.js';
 import {createShopifyOrderMarkerGuard} from './shopify-order-markers.js';
@@ -485,12 +485,22 @@ async function historicalOrderAudit(r,tag,shop,read,query,plan){
   catalog_mapping_match:'',catalog_source_link_match:'',line_items_match:'',line_amounts_match:'',line_source_identity_match:'',
   shipping_lines_match:'',discount_codes_match:'',customer_link_match:'',customer_source_link_match:''
  };
- try{normalized=await normalizeHistorical(r,tag,shop.currencyCode,read,true)}catch(e){reason=e.message}
- const match=await reconcileHistoricalOrder(query,normalized?orderMatchInput(normalized,r.id):{tag},plan.markerOwner).catch(()=>({status:'review'}));
- const a=match.status==='matched'?await orderMoneyCheck(query,match.id):null;
+ try{normalized=normalizeOrder(r,tag,shop.currencyCode,{terminal:true,refundDetails:await historicalRefundDetails(r,read,true)})}
+ catch(e){reason=e.message}
+ const contact=normalized&&orderContactLoss(r,normalized.input);
+ // An incomplete contact projection cannot supply legacy identity hints.
+ const match=await reconcileHistoricalOrder(query,normalized&&!contact?orderMatchInput(normalized,r.id):{tag},plan.markerOwner).catch(()=>({status:'review'}));
+ const candidate=match.status==='matched'?await orderMoneyCheck(query,match.id):null;
+ const a=contact&&candidate&&!orderSourceMatch(candidate,tag)?null:candidate;
  const details=orderDetailChecks(normalized?.input,a);
- if(!reason)reason=!a?translate(match.status==='review'?'zx':'tv'):await auditOrderDifference(plan,normalized,a,tag,query,checks,details);
- return {actual:a,reason,identity:match.status,normalized,
+ if(contact){
+  if(contact.buyerEmail)details.buyer_email_match='review';
+  if(contact.buyerPhone)details.buyer_phone_match='review';
+  if(contact.billingAddress)details.billing_address_match='review';
+  if(contact.shippingAddress)details.shipping_address_match='review';
+ }
+ if(!reason)reason=!a?translate(match.status==='review'?'zx':'tv'):await auditOrderDifference(plan,normalized,a,tag,query,checks,details,contact);
+ return {actual:a,reason,identity:match.status,normalized,contact,
   fields:{...details,...checks,match:!reason?'matched':match.status==='review'?'ambiguous':'review'}};
 }
 async function archiveHistoricalOrderAudit(r,tag,shop,read,query,plan){
@@ -522,10 +532,10 @@ export function createHistoricalOrderReviewer(query){
    if(stop())throw Error(translate('y1t'));
    const tag='scwoo-'+(await fingerprint([origin,'orders',row.id])).slice(0,48);
    try{
-    const {actual,identity,normalized,fields}=await historicalOrderAudit(row,tag,shop,read,query,plan);
+    const {actual,identity,normalized,fields,contact}=await historicalOrderAudit(row,tag,shop,read,query,plan);
     const summary=fields.order_summary_match?orderSummaryFields(normalized,actual):{};
-    const match=!normalized?'review':!actual&&identity!=='review'?'missing':fields.match==='matched'&&!auditFieldsMatch(summary)?'review':fields.match;
-    verdicts.push({id:row.id,destinationId:actual&&orderSourceMatch(actual,tag)?actual.id:undefined,...fields,...summary,match,...(!normalized?{reason:'invalid_source'}:{})});
+    const match=!normalized||contact&&!actual?'review':!actual&&identity!=='review'?'missing':fields.match==='matched'&&!auditFieldsMatch(summary)?'review':fields.match;
+    verdicts.push({id:row.id,destinationId:actual&&orderSourceMatch(actual,tag)?actual.id:undefined,...fields,...summary,match,...(!normalized||contact?{reason:'invalid_source'}:{})});
    }catch{
     if(stop())throw Error(translate('y1t'));
     verdicts.push({id:row.id,match:'review',reason:'destination_unavailable'});
@@ -593,9 +603,9 @@ export async function preflightMissingHistoricalOrders({rows,origin,shop,read,qu
  }
  return verdicts;
 }
+const historicalRefundDetails=(r,read,terminal)=>terminal&&list(r.refunds).length?wooPages(read,'orders/'+r.id+'/refunds',{cap:250}):[];
 async function normalizeHistorical(r,tag,currency,read,terminal){
- const refundDetails=terminal&&list(r.refunds).length?await wooPages(read,'orders/'+r.id+'/refunds',{cap:250}):[];
- return normalizeOrder(r,tag,currency,{terminal,refundDetails,completeContact:true});
+ return normalizeOrder(r,tag,currency,{terminal,refundDetails:await historicalRefundDetails(r,read,terminal),completeContact:true});
 }
 async function orderMoneyCheck(query,id){
  const {order}=await query('query ImportedOrderMoney($id:ID!){order(id:$id){id updatedAt tags sourceIdentifier processedAt currencyCode presentmentCurrencyCode cancelledAt closed closedAt merchantEditable displayFinancialStatus displayFulfillmentStatus totalPriceSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} currentTotalPriceSet{shopMoney{amount currencyCode}} currentTotalTaxSet{shopMoney{amount currencyCode}} totalReceivedSet{shopMoney{amount currencyCode}} totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}} transactionsCount{count precision} transactions(first:250){id kind status gateway manualPaymentGateway processedAt parentTransaction{id} amountSet{shopMoney{amount currencyCode}}} refunds{processedAt totalRefundedSet{shopMoney{amount currencyCode}} transactions(first:2){nodes{id} pageInfo{hasNextPage}}} email phone note customAttributes{key value} shipmentHistory:metafield(namespace:"storeclone_history",key:"shipments"){jsonValue} customer{id} billingAddress{firstName lastName company address1 address2 city countryCodeV2 provinceCode province zip phone} shippingAddress{firstName lastName company address1 address2 city countryCodeV2 provinceCode province zip phone} lineItems(first:250){nodes{variant{id}} pageInfo{hasNextPage}}}}',{id});
@@ -620,7 +630,7 @@ function orderMatchInput(p,sourceId){
  const {input}=p;
  return {tag:input.sourceIdentifier||input.tags[0],sourceId,orderNumber:input.customAttributes?.find(a=>a.key==='WooCommerce order number')?.value,processedAt:input.processedAt,expectedTotal:p.expectedTotal,currency:input.currency,email:p.mail,phone:input.phone||input.shippingAddress?.phone};
 }
-async function auditOrderDifference(plan,p,actual,tag,query,checks,details){
+async function auditOrderDifference(plan,p,actual,tag,query,checks,details,contact){
  if(!orderSourceMatch(actual,tag))return translate('zx');
  let difference='';
  // Exports record independent checks. Imports stop at the first difference.
@@ -641,7 +651,8 @@ async function auditOrderDifference(plan,p,actual,tag,query,checks,details){
  const comparable=mapped?lines:p.lineItems.map(line=>({...line,properties:historicalLineProperties(line)}));
  const amountsMatch=await orderAmountsMatch(actual,p.input,comparable,query,p.couponCodes,checks,p.lineNetTotals).catch(()=>false);
  if(mapped&&check('line_items_match',amountsMatch))return difference;
- const customer=await historicalCustomerMatch(p,plan.origin,query,actual.customer?.id).catch(()=>null);
+ const guestContactUnverified=!p.sourceCustomerId&&contact&&(contact.buyerEmail||contact.buyerPhone||contact.shippingPhone);
+ const customer=guestContactUnverified?null:await historicalCustomerMatch(p,plan.origin,query,actual.customer?.id,contact).catch(()=>null);
  const linked=Object.hasOwn(actual,'customer')&&(actual.customer?.id??null)===customer?.id;
  check('customer_link_match',linked,translate('z11'));
  if(p.sourceCustomerId){
@@ -752,10 +763,10 @@ export async function customerAudit(row,hash,tag,query){
  }catch{}
  return {source_customer_hash:hash,match,source_link_match,...(fields||customerFieldChecks()),...unmapped,...districts};
 }
-async function historicalCustomerMatch(p,origin,query,knownGuest){
+async function historicalCustomerMatch(p,origin,query,knownGuest,contact){
  const tag=p.sourceCustomerId?await customerSourceTag(origin,p.sourceCustomerId):undefined;
- const phone=p.input.phone||(tag?p.input.shippingAddress?.phone:undefined);
- const customer=await findCustomer(query,p.mail,tag,phone,tag?undefined:knownGuest);
+ const phone=(!contact?.buyerPhone&&p.input.phone)||(tag&&!contact?.shippingPhone?p.input.shippingAddress?.phone:undefined);
+ const customer=await findCustomer(query,contact?.buyerEmail?undefined:p.mail,tag,phone,tag?undefined:knownGuest);
  if(p.sourceCustomerId&&!customer)throw Error(translate('z10'));
  return {id:customer?.id??null,tag,proof:customer?.proof};
 }

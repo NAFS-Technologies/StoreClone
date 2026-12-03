@@ -16,6 +16,15 @@ const missingOrderAddress=(source,address)=>source&&(
  missingContact(source.company,address)||
  postalFields.some(key=>missingContact(source[key],address,key==='state'||key==='postcode'?30:undefined))||
  address&&(missingContact(source.first_name,address)||missingContact(source.last_name,address)));
+export function orderContactLoss({billing,shipping},input){
+ const buyerEmail=missingContact(billing?.email,input.email),buyerPhone=missingContact(billing?.phone,input.phone);
+ const shippingPhone=missingContact(shipping?.phone,input.shippingAddress?.phone);
+ const billingAddress=missingOrderAddress(billing,input.billingAddress)||input.billingAddress&&buyerPhone;
+ const shippingAddress=missingOrderAddress(shipping,input.shippingAddress)||shippingPhone;
+ if(buyerEmail||buyerPhone||shippingPhone||billingAddress||shippingAddress){
+  return {buyerEmail,buyerPhone,shippingPhone,billingAddress,shippingAddress};
+ }
+}
 const email=x=>/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text(x))?text(x).toLowerCase():'';
 const date=x=>{if(typeof x!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)?$/.test(x))return undefined;const d=new Date(/Z$|[+-]\d\d:\d\d$/.test(x)?x:x+'Z'),calendar=new Date(x.slice(0,19)+'Z');return Number.isFinite(d.getTime())&&Number.isFinite(calendar.getTime())&&calendar.toISOString().slice(0,19)===x.slice(0,19)?d.toISOString():undefined};
 export function normalizedPhone(value,country){
@@ -145,14 +154,7 @@ export function normalizeOrder(o,tag,currency,{terminal=false,refundDetails=[],c
   const shipment=shipmentHistory(o);
   const input=omitEmpty({...(shipment.length?{metafields:[{namespace:'storeclone_history',key:'shipments',type:'json',value:JSON.stringify(shipment)}]}:{}),currency,presentmentCurrency:currency,processedAt,sourceIdentifier:tag,tags:[tag,'storeclone-woocommerce'],note:text(o.customer_note,5000)||undefined,email:mail||undefined,phone,billingAddress:orderAddress(o.billing),shippingAddress:orderAddress(o.shipping),financialStatus,fulfillmentStatus:o.status==='completed'?'FULFILLED':undefined,closedAt:o.status==='completed'?completedAt:undefined,taxesIncluded:false,customAttributes:attributes,shippingLines,transactions:paid&&sourceTotal>0?[{kind:'SALE',status:'SUCCESS',gateway:refundTotal?'Imported WooCommerce history':text(o.payment_method_title||o.payment_method)||'WooCommerce',processedAt:paidAt,amountSet:bag(sourceTotal,currency)},...refundTransactions]:undefined});
   if(nativeDiscount)input.discountCode={itemFixedDiscountCode:{code:couponCodes[0],amountSet:bag(sourceDiscount,currency)}};
-  if(completeContact){
-   const {billing,shipping}=o;
-   if(missingContact(billing?.email,input.email)||missingContact(billing?.phone,input.phone)||
-      missingContact(shipping?.phone,input.shippingAddress?.phone)||
-      missingOrderAddress(billing,input.billingAddress)||missingOrderAddress(shipping,input.shippingAddress)){
-    throw Error(translate('z1g'));
-   }
-  }
+  if(completeContact&&orderContactLoss(o,input))throw Error(translate('z1g'));
   return {input,lineItems,...(needsExactNet?{lineNetTotals:sourceLines.map(line=>line.net)}:{}),couponCodes,expectedDiscount:sourceDiscount,expectedTotal:sourceTotal,expectedTax:sourceTax,expectedReceived:paid?sourceTotal:0,financialStatus,expectedRefund:refundTotal,cancellation,sourceCustomerId:integer(o.customer_id)?o.customer_id:null,mail};
 }
 export function normalizeCoupon(c,currency,sourceCurrency,mapping){

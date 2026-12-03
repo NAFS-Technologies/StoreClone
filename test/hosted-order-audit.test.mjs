@@ -751,13 +751,14 @@ test('the hosted reviewer exports missing billing and variant checks without wri
     const value=reread&&dependency==='changed'?'Other shade':'Rose';
     return new Response(JSON.stringify([{id:59,sku:line.sku,virtual:false,attributes:[{name:'Shade',option:value}]}]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
   };
-  let productReads = 0, destination = actual;
+  let productReads = 0, destination = actual, exactOwner=true, customer;
+  const customerQueries=[];
   const query = (document, variables) => {
     assert.match(document, /^query /);
     switch (document.match(/^query (\w+)/)[1]) {
       case 'HistoryPermissions': return {shop,currentAppInstallation:{accessScopes:permissions}};
       case 'ProductHandles': productReads++; return {products:list([{id:productId,handle:'rose',metafield:marker}])};
-      case 'OrderDuplicateIdentity': return {orders:list(variables.q.includes(tag)?[{id,tags:[],sourceIdentifier:tag}]:[])};
+      case 'OrderDuplicateIdentity': return {orders:list(exactOwner&&variables.q.includes(tag)?[{id,tags:[],sourceIdentifier:tag}]:[])};
       case 'OrderDuplicateLegacy': return {orders:list(variables.q.includes('source_identifier:"12"')?[{id:'gid://shopify/Order/12',name:'#12'}]:[])};
       case 'ImportedOrderMoney':
         assert.match(document,/processedAt currencyCode presentmentCurrencyCode/);
@@ -766,7 +767,7 @@ test('the hosted reviewer exports missing billing and variant checks without wri
         id:variantId,sku:line.sku,selectedOptions:[{name:'Shade',value:'Rose'}],inventoryItem:{requiresShipping:true},
       }]:[])}};
       case 'OrderLineAudit': return {order:details};
-      case 'HistoryCustomer': return {customers:list([])};
+      case 'HistoryCustomer': customerQueries.push(variables.q); return {customers:list(customer?[customer]:[])};
       default: assert.fail('Unexpected audit operation '+document);
     }
   };
@@ -790,6 +791,45 @@ test('the hosted reviewer exports missing billing and variant checks without wri
   assert.equal(ambiguous.match,'ambiguous');
   assert.equal(malformed.review_reason,'invalid_source');
   assert.doesNotMatch(audit.files.map(file=>file.csv).join(''),/Private Buyer|buyer@example\.com|1712345678|Private buyer road/);
+
+  const billingPhone=rows[0].billing.phone;
+  rows[0].shipping={last_name:'Private Buyer',address_1:'Private Shipping Road',country:'BD',postcode:78701};
+  const compareContactLoss=async()=>{
+    const report=await prepareOrderAuditCsv(conn,{loadIdentity:null,fetcher,query,expectedDomain:shop.myshopifyDomain});
+    assert.doesNotMatch(report.files.map(file=>file.csv).join(''),/Private Buyer|buyer@example\.com|1712345678|Private Shipping Road|misleading tail/);
+    return readCsv(report.files)[0];
+  };
+  const postal=await compareContactLoss();
+  assert.deepEqual([postal.match,postal.shipping_address_match,postal.grand_total_match,
+    postal.payment_ledger_match,postal.line_amounts_match,postal.customer_link_match],['review','review','matched','matched','matched','matched']);
+  customerQueries.length=0;
+  rows[0].billing.phone=billingPhone.padEnd(255,' ')+'misleading tail';
+  const contact=await compareContactLoss();
+  assert.deepEqual([contact.match,contact.billing_address_match,contact.buyer_phone_match,
+    contact.buyer_email_match,contact.grand_total_match,contact.line_amounts_match,contact.customer_link_match],
+    ['review','review','review','matched','matched','matched','review']);
+  assert.deepEqual(customerQueries,[]);
+  destination={...actual,sourceIdentifier:null};
+  const unproved=await compareContactLoss();
+  assert.deepEqual([unproved.match,unproved.customer_link_match,unproved.buyer_email_match,
+    unproved.grand_total_match,unproved.line_amounts_match],['review','','','','']);
+  exactOwner=false;
+  const noOwner=await compareContactLoss();
+  assert.deepEqual([noOwner.match,noOwner.buyer_phone_match,noOwner.grand_total_match],['review','review','']);
+  exactOwner=true;
+  rows[0].customer_id=71;
+  const customerTag='scwoo-'+(await fingerprint([conn.url,'customers',71])).slice(0,48);
+  customer={id:'gid://shopify/Customer/71',tags:[customerTag],defaultEmailAddress:{emailAddress:input.email}};
+  destination={...actual,customer:{id:customer.id}};
+  customerQueries.length=0;
+  const registered=await compareContactLoss();
+  assert.deepEqual([registered.match,registered.buyer_phone_match,registered.customer_link_match,
+    registered.customer_source_link_match],['review','review','matched','matched']);
+  assert.deepEqual(customerQueries,[`email:"${input.email}" OR tag:"${customerTag}"`]);
+  rows[0].billing.phone=billingPhone;
+  delete rows[0].shipping;
+  delete rows[0].customer_id;
+  customer=undefined;
 
   const checkSummary = async patch => {
     destination = {...actual,...patch};
