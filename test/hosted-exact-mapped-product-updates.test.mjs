@@ -21,11 +21,11 @@ function fixture({productReply}={}) {
    inventoryItem:{id:gid('InventoryItem',id),tracked:true}}])}));
  const calls=[], writes=[], reads=[], inventoryWrites=[];
  const stock=new Map(ids.map(id=>[gid('InventoryItem',id),0]));
- let journal=null,currency='BDT',validCatalog=true;
+ let journal=null,currency='BDT',validCatalog=true,scopes=['write_products','write_inventory'];
  const query=async(document,vars)=>{
   const operation=/^(?:query|mutation) (\w+)/.exec(document)?.[1];
   calls.push(operation);
-  if(operation==='HistoryPermissions')return {shop,currentAppInstallation:{id:owner,accessScopes:[{handle:'write_products'}]}};
+  if(operation==='HistoryPermissions')return {shop,currentAppInstallation:{id:owner,accessScopes:scopes.map(handle=>({handle}))}};
   if(operation==='ProductHandles'){
    const result=page(products.map(({id,handle,metafield})=>({id,handle,metafield})));
    if(!validCatalog)result.pageInfo={};
@@ -80,6 +80,7 @@ function fixture({productReply}={}) {
   return productReply?.(rows,source)??response(rows);
  };
  return {source,products,calls,writes,reads,inventoryWrites,stock,set currency(value){currency=value;},set validCatalog(value){validCatalog=value;},
+  set scopes(value){scopes=value;},
   get pending(){return JSON.parse(journal?.value??'null')?.pending;},
   preview:(ids=[87,88],extra={})=>scanAdditional(conn,{entity:'product_updates',authorized:true,crossCheck:true,
    options:{exactProductIds:ids,updateFields:{title:true}},...extra},query,fetcher),
@@ -206,7 +207,9 @@ test('signed exact stock uses the existing tracked variant and the native locati
    assert.equal(run.products[0].variants.nodes[0].inventoryPolicy,policy);
    assert.equal(run.pending,null);
 
+   run.scopes=['write_products','read_inventory'];
    const fresh=await previewStock(run);
+   assert.equal(fresh.records[0].issue,undefined);
    assert.equal(fresh.records[0].payload.changeCount,0);
    assert.deepEqual((await run.apply(stockOnly(fresh))).map(result=>result.status),['skipped']);
    assert.equal(run.inventoryWrites.length,1);
@@ -243,4 +246,38 @@ test('contradictory negative Woo stock snapshots are held before Shopify writes'
   assert.equal(run.writes.length,0);
   assert.ok(!run.calls.includes('WriteAppField'));
  });
+});
+
+test('mapped stock preview holds a real zero correction without the installed inventory write scope',async()=>{
+ const run=fixture();
+ signedStock(run,0,'outofstock');
+ run.stock.set(inventoryItemId,2);
+ run.scopes=['write_products','read_inventory'];
+ const plan=await previewStock(run);
+ assert.match(plan.records[0].issue,/write_inventory/);
+ assert.deepEqual((await run.apply(plan)).map(result=>result.status),['review']);
+ assert.equal(run.inventoryWrites.length,0);
+ assert.ok(!run.calls.includes('WriteAppField'));
+});
+
+test('revoked inventory write scope prevents all writes before a claim while a selected title-only update still works',async()=>{
+ const run=fixture();
+ signedStock(run,0,'outofstock');
+ run.stock.set(inventoryItemId,2);
+ const plan=await run.preview([87],{options:{exactProductIds:[87],location:locationId,updateFields:{title:true}}});
+ assert.equal(plan.records[0].issue,undefined);
+ assert.equal(plan.records[0].payload.changeCount,2);
+ run.scopes=['write_products','read_inventory'];
+ await assert.rejects(run.apply(plan),/write_inventory/);
+ assert.equal(run.writes.length,0);
+ assert.equal(run.inventoryWrites.length,0);
+ assert.ok(!run.calls.includes('ReadAppField'));
+ assert.ok(!run.calls.includes('WriteAppField'));
+
+ const titleOnly={...plan,records:plan.records.map(row=>({...row,payload:selectMappedGroups(row.payload,group=>group==='title')}))};
+ assert.deepEqual((await run.apply(titleOnly)).map(result=>result.status),['created']);
+ assert.deepEqual(run.writes,[{id:gid('Product',87),title:'Changed 87'}]);
+ assert.equal(run.stock.get(inventoryItemId),2);
+ assert.equal(run.inventoryWrites.length,0);
+ assert.equal(run.pending,null);
 });

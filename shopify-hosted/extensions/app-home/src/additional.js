@@ -46,13 +46,17 @@ function checked(data,key,record){
  const result=data?.[key];if(!result||result.userErrors?.length||!result[record]?.id)throw Error(translate('z1'));
  return result[record];
 }
-export async function verifyAccess(query,entity){
+const missingScope=scopes=>Error(translate('tt')+scopes+translate('z3'));
+export async function verifyAccess(query,entity,withInventory=false){
  if(!Object.hasOwn(access,entity))throw Error(translate('z2'));
  const {currentAppInstallation,shop}=await query('query HistoryPermissions{currentAppInstallation{id accessScopes{handle}} shop{myshopifyDomain currencyCode plan{partnerDevelopment displayName}}}');
  const granted=new Set(currentAppInstallation.accessScopes.map(s=>s.handle));
  const missing=access[entity].filter(s=>!granted.has(s)&&!(s.startsWith('read_')&&granted.has('write_'+s.slice(5))));
- if(missing.length)throw Error(translate('tt')+missing.join(', ')+translate('z3'));
- return shop;
+ if(missing.length)throw missingScope(missing.join(', '));
+ return withInventory?[shop,granted.has('write_inventory')]:shop;
+}
+function writesMappedInventory(payload){
+ return payload?.quantities?.some(row=>row.quantity!==row.changeFromQuantity);
 }
 export async function checkHistoricalOrders(query = adminQuery) {
   await verifyAccess(query, 'orders_audit');
@@ -332,7 +336,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
   if(page!==1||demo||options.modifiedAfter||options.modifiedBefore||windowProof)throw Error(translate('z4h'));
   fetcher=freshFullWooFetch(fetcher);
  }
- const shop=await verifyAccess(query,entity);
+ const [shop,inventoryWrite]=await verifyAccess(query,entity,true);
  const params=cutoverWindow(options.modifiedAfter,options.modifiedBefore);
  if(customerWitnessTarget&&exactIds)params.include=exactIds.join(',');
  if(productLinkScope&&entity==='product_links'&&options.productIds)params.include=options.productIds.join(',');
@@ -422,7 +426,11 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
      record.skip=true;
     }else record.issue=translate(id?'zq':'zp');
    }
-   else if(entity==='product_updates')record.payload=await previewMappedProduct(r,conn.url,mappedProduct(mapping,conn.url,r.id),read,query,{location:options.location||'',fields:options.updateFields});
+   else if(entity==='product_updates'){
+    const payload=await previewMappedProduct(r,conn.url,mappedProduct(mapping,conn.url,r.id),read,query,{location:options.location||'',fields:options.updateFields});
+    if(!inventoryWrite&&writesMappedInventory(payload))throw missingScope('write_inventory');
+    record.payload=payload;
+   }
    else if(productLinkScope&&entity==='product_links'){
     record.sourceId=r.id;
     record.label=r.name;
@@ -1066,8 +1074,9 @@ export async function verifyAdditionalSource(plan,sourceConnection,fetcher,windo
 export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sourceConnection,confirmed=false,stop=()=>false,progress=()=>{},resumeKey,windowProof,orderGuard}={}){
  if(!confirmed||exportOnly(plan.entity))throw Error(translate('z1o'));
  if(customerWitnessTarget)checkCollectionTerm(plan.entity,plan.options);
- const shop=await verifyAccess(query,plan.entity);
+ const [shop,inventoryWrite]=await verifyAccess(query,plan.entity,true);
  if(shop.myshopifyDomain!==plan.shop.myshopifyDomain||shop.currencyCode!==plan.shop.currencyCode)throw Error(translate('z6h'));
+ if(plan.entity==='product_updates'&&!inventoryWrite&&plan.records.some(row=>!row.issue&&!row.skip&&writesMappedInventory(row.payload)))throw missingScope('write_inventory');
  const guard=plan.entity==='orders'?orderGuard??createShopifyOrderMarkerGuard({query,shop,stop}):undefined;
  const witness=customerWitnessTarget&&plan.settledCustomerWitness?await createCustomerWitness(plan,resumeKey):null;
  const destinationPlan=guard?{...plan,markerOwner:guard.lookup}:customerWitnessTarget&&witness?witness.plan:plan;

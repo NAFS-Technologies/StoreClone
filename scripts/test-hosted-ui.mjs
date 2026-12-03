@@ -460,7 +460,7 @@ try{
        else if((query.startsWith('mutation WriteAppField')&&variables.fields[0].key==='workspace_v1')){const f=variables.fields[0];if(f.compareDigest!==digest)throw Error('Checkpoint digest mismatch');saved=JSON.parse(f.value);window.__saved=saved;digest='r'+(++rev);data={metafieldsSet:{metafields:[{compareDigest:digest}],userErrors:[]}}}
        else if(query.startsWith('query HistoryPermissions'))data={shop,currentAppInstallation:{id:customerMigrationOwner,accessScopes:orderAction?
         historicalScopes.filter(scope=>historyAccessFixture()!=='missing-scope'||scope.handle!=='read_all_orders'):
-        ['write_customers','write_products','read_orders','read_all_orders','write_content',...(isCutover()||exactOrderPilotFixture?['write_orders']:[])].map(handle=>({handle}))}};
+        ['write_customers','write_products','read_orders','read_all_orders','write_content',...(exactMappedPreview?['write_inventory']:[]),...(isCutover()||exactOrderPilotFixture?['write_orders']:[])].map(handle=>({handle}))}};
        else if(orderAction&&query.startsWith('query HistoricalOrderAccess')){
         if(!query.replace(/[\s,]/g,'').includes('orders(first:1sortKey:CREATED_ATquery:$q){nodes{createdAt}}')||
            !/^created_at:<'[\dT:.Z-]+'$/.test(variables.q))throw Error('Unexpected access verification query');
