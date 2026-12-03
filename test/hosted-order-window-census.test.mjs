@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {setImmediate as turn} from 'node:timers/promises';
+import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
+import {prepareExactOrderWindowAuditCsv} from '../shopify-hosted/extensions/order-audit/src/order-window-census.js';
+
+const conn = connection('https://order-census.example.com/shop','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
+const beforeWindow = '2026-01-01T23:59:59', start = '2026-01-02T00:00:00';
+const inside = '2026-01-02T00:11:12.345', end = '2026-01-02T00:15:00';
+const range = {modifiedAfter:start+'Z',modifiedBefore:end+'Z'};
+const row = (id,time) => ({id,date_modified_gmt:time,billing:{email:'fixture-private@example.test'}});
+const records = (count, time = start) => Array.from({length:count},(_,i)=>row((i+1)*3,time));
+
+function fixture(initial, alter = () => {}) {
+  const reads = [];
+  const fetcher = (target, options) => {
+    const url = new URL(target);
+    assert.equal(url.origin,'https://order-census.example.com');
+    assert.equal(url.pathname,'/shop/wp-json/wc/v3/orders');
+    assert.equal(options.method,'GET');
+    assert.equal(options.credentials,'omit');
+    assert.equal(options.redirect,'error');
+    assert.equal(options.cache,'no-store');
+    assert.equal(new Headers(options.headers).get('Authorization'),'Basic '+btoa(conn.key+':'+conn.secret));
+    const params = Object.fromEntries(url.searchParams);
+    const page = Number(params.page), size = Number(params.per_page);
+    const head = params.order === 'desc';
+    assert.deepEqual(params,{page:String(page),per_page:head?'1':'100',orderby:'id',order:head?'desc':'asc',_fields:'id,date_modified_gmt'});
+    if (head) assert.equal(page,1);
+    const pass = head ? 0 : Math.floor((reads.length-1)/Math.ceil(initial.length/100))+1;
+    function reply(values = initial, headers = {}) {
+      const body = head ? values.slice(-1) : values.slice((page-1)*size,page*size);
+      return Response.json(body,{headers:{'X-WP-Total':String(values.length),'X-WP-TotalPages':String(Math.ceil(values.length/size)),...headers}});
+    }
+    const info = {head,pass,page,reply};
+    reads.push(info);
+    return alter(info) ?? reply();
+  };
+  return {fetcher,reads};
+}
+
+test('pins the sparse ascending ID cohort, verifies all revisions and excludes higher appended orders', async () => {
+  const initial = records(230,beforeWindow);
+  initial[0] = row(3,start);
+  initial[101] = row(306,inside);
+  initial[196] = row(591,end);
+  initial[228] = row(687,start+'Z');
+  const appended = [...initial,row(702,start),row(708,beforeWindow)];
+  const run = fixture(initial,({pass,reply})=>pass===2?reply(appended):undefined);
+  const progress = [];
+  const report = await prepareExactOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher,progress:value=>progress.push(value)});
+  assert.deepEqual(report,{count:3,sourceTotal:230,pages:3,sourceUpperId:690,files:[{
+    name:'storeclone-pinned-order-window.csv',rows:3,
+    csv:'source_order_id,modified_utc\r\n"3","2026-01-02T00:00:00.000Z"\r\n"306","2026-01-02T00:11:12.345Z"\r\n"687","2026-01-02T00:00:00.000Z"\r\n',
+  }]});
+  assert.deepEqual(run.reads.map(({pass,page})=>[pass,page]),[[0,1],[1,1],[1,2],[1,3],[2,1],[2,2],[2,3]]);
+  assert.deepEqual(progress,['source','verify'].flatMap(phase=>[100,200,230].map(done=>({phase,done,total:230}))));
+});
+
+test('rejects incomplete pages, invalid revisions and same-count cohort drift', async t => {
+  const initial = records(210,beforeWindow);
+  const edited = (index,value) => initial.map((entry,i)=>i===index?value:entry);
+  for (const [label,alter,error] of [
+    ['inexact pages',({head,reply})=>head?reply(initial,{'X-WP-TotalPages':'0210'}):undefined,/complete order page/],
+    ['missing count',({head})=>head?Response.json([initial.at(-1)]):undefined,/complete order page/],
+    ['partial HTTP response',({head})=>head?new Response(null,{status:206}):undefined,/206/],
+    ['duplicated ID across pages',({pass,page,reply})=>pass===1&&page===2?reply(edited(100,initial[99])):undefined,/changed/],
+    ['replacement preserving count and maximum',({pass,page,reply})=>pass===2&&page===1?reply(edited(0,row(4,beforeWindow))):undefined,/changed/],
+    ['noncandidate revision change',({pass,page,reply})=>pass===2&&page===1?reply(edited(0,row(3,'2026-01-01T23:55:00'))):undefined,/changed/],
+    ['revision at highest starting ID changed',({head,reply})=>head?reply(edited(209,row(630,start))):undefined,/changed/],
+    ['invalid calendar date',({pass,page,reply})=>pass===1&&page===1?reply(edited(0,row(3,'2026-02-31T00:00:00'))):undefined,/invalid order revision/],
+    ['extra ID below pinned ceiling',({pass,reply})=>pass===1?reply([row(2,start),...initial]):undefined,/changed/],
+  ]) await t.test(label,async()=>{
+    const run = fixture(initial,alter);
+    await assert.rejects(prepareExactOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),error);
+  });
+});
+
+test('refills around a slow page, bounds queued responses, and drains on stop', async () => {
+  const waiting = new Map();
+  let stopped = false, settled = false, peak = 0;
+  const progress = [];
+  const run = fixture(records(1_010),({head,page,reply})=>head?undefined:new Promise(resolve=>{
+    waiting.set(page,()=>{waiting.delete(page);resolve(reply());});
+    peak = Math.max(peak,waiting.size);
+  }));
+  const result = prepareExactOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher,stop:()=>stopped,progress:value=>progress.push(value)});
+  const rejected = assert.rejects(result,/census stopped/).then(()=>{settled=true;});
+  try {
+    await turn();
+    assert.deepEqual([...waiting.keys()],[1,2,3,4]);
+    for (let page=2;page<=7;page++) { waiting.get(page)(); await turn(); }
+    assert.equal(peak,4);
+    assert.deepEqual([...waiting.keys()],[1,8]);
+    assert.deepEqual(run.reads.slice(1).map(({page})=>page),[1,2,3,4,5,6,7,8]);
+    assert.deepEqual(progress,[]);
+    stopped = true;
+    waiting.get(1)();
+    await turn();
+    assert.equal(settled,false);
+  } finally {
+    stopped = true;
+    for (const resolve of waiting.values()) resolve();
+    await rejected;
+  }
+  assert.equal(run.reads.length,9);
+  assert.deepEqual(progress,[]);
+});
+
+test('halts page dispatch after a failed read and waits for remaining reads', async () => {
+  const waiting = new Map(), initial = records(710);
+  const run = fixture(initial,({head,page,reply})=>head?undefined:new Promise(resolve=>{
+    waiting.set(page,(response = reply())=>{waiting.delete(page);resolve(response);});
+  }));
+  let settled = false;
+  const result = prepareExactOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher});
+  const rejected = assert.rejects(result,/500/).then(()=>{settled=true;});
+  try {
+    await turn();
+    waiting.get(3)(new Response(null,{status:500}));
+    await turn();
+    waiting.get(2)();
+    await turn();
+    assert.equal(run.reads.length,5);
+    waiting.get(1)();
+    await turn();
+    assert.equal(settled,false);
+  } finally {
+    for (const resolve of waiting.values()) resolve();
+    await rejected;
+  }
+  assert.equal(run.reads.length,5);
+});
+
+test('exports large results in bounded CSV parts and reports an empty source', async () => {
+  const rows = Array.from({length:10_001},(_,i)=>row(Number.MAX_SAFE_INTEGER-10_000+i,start));
+  const large = fixture(rows);
+  const report = await prepareExactOrderWindowAuditCsv(conn,{...range,fetcher:large.fetcher});
+  assert.equal(report.count,10_001);
+  assert.deepEqual(report.files.map(({name,rows})=>[name,rows]),[
+    ['storeclone-pinned-order-window-1.csv',10_000],['storeclone-pinned-order-window-2.csv',1],
+  ]);
+  assert.ok(report.files.every(({csv})=>Buffer.byteLength(csv)<=512*1024));
+  assert.match(report.files[1].csv,/"9007199254740991"/);
+  const empty = fixture([]), progress = [];
+  assert.deepEqual(await prepareExactOrderWindowAuditCsv(conn,{...range,fetcher:empty.fetcher,progress:value=>progress.push(value)}),
+    {count:0,sourceTotal:0,pages:0,sourceUpperId:0,files:[]});
+  assert.deepEqual(progress,['source','verify'].map(phase=>({phase,done:0,total:0})));
+  await assert.rejects(prepareExactOrderWindowAuditCsv(conn,{...range,modifiedAfter:start+'+00:00',fetcher:empty.fetcher}),/closed UTC/);
+  assert.equal(empty.reads.length,1);
+});

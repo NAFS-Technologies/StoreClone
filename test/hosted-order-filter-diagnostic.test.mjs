@@ -163,7 +163,11 @@ test('partition failure reports safe GMT and local evidence while holding a pass
     assert.match(error.message,/GMT first rows older inside, window outside, newer inside/);
     assert.match(error.message,/GMT exact boundary controls 3 of 4 matched/);
     assert.match(error.message,/Local exact boundary controls 4 of 4 matched/);
-    assert.doesNotMatch(error.message+JSON.stringify(error.evidence),/2026-|fixture-private|billing|ck_|cs_|authorization/i);
+    assert.deepEqual(error.evidence.outsideRows,[{mode:'GMT',bin:'window',sourceId:older.id,modifiedUtc:lowerPrevious+'.000Z',
+      unfiltered:'matched',inBin:'missing'}]);
+    assert.match(error.message,/GMT window order 71 had UTC revision 2026-01-01T23:59:59\.000Z\. Unfiltered reread matched\. Partition reread missing/);
+    const disclosed = (error.message+JSON.stringify(error.evidence)).replaceAll(lowerPrevious+'.000Z','');
+    assert.doesNotMatch(disclosed,/2026-|fixture-private|billing|ck_|cs_|authorization/i);
     return true;
   });
   assert.deepEqual(run.pages.filter(r=>!r.ids&&r.gmt==='false').map(r=>[r.after,r.before]),[
@@ -173,16 +177,37 @@ test('partition failure reports safe GMT and local evidence while holding a pass
   assert.ok(!run.pages.some(r=>r.perPage===100));
 });
 
+test('a shared out-of-range head is reread once unfiltered and separately inside each native bin', async () => {
+  const anomaly = windowRows.at(-1);
+  const run = fixture(cohort,{alter:query=>{
+    const newerFilter = !query.before&&(query.gmt==='true'&&query.after===upperPrevious||
+      query.gmt==='false'&&query.after==='2026-01-02T06:14:59');
+    if (!newerFilter) return;
+    if (!query.ids) return query.reply([anomaly]);
+    if (query.ids[0]===anomaly.id) return query.reply([query.gmt==='false' ? {...anomaly,date_modified_gmt:upper} : anomaly],1);
+  }});
+  await assert.rejects(prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),error=>{
+    const point = {bin:'newer',sourceId:anomaly.id,modifiedUtc:upperPrevious+'.000Z',unfiltered:'matched'};
+    assert.equal(error.code,'FILTER_PARTITION_UNCORROBORATED');
+    assert.deepEqual(error.evidence.outsideRows,[{mode:'GMT',...point,inBin:'matched'},
+      {mode:'Local',...point,inBin:'revision_changed'}]);
+    return true;
+  });
+  assert.deepEqual(run.pages.filter(r=>r.ids?.length===1&&r.ids[0]===anomaly.id).map(r=>r.gmt),[undefined,'true','false']);
+});
+
 test('late partition disambiguation stays within the existing 60-read budget', async () => {
   const rows = [older,newer,...Array.from({length:1000},(_,i)=>row(101+i,lower))];
   const run = fixture(rows,{alter:(query,pages)=>!query.ids&&query.perPage===1&&query.gmt==='true'&&query.after===lowerPrevious&&
     query.before===upper&&pages.filter(r=>!r.ids&&r.perPage===1&&r.gmt==='true'&&r.after===lowerPrevious&&r.before===upper).length===2
-    ? query.reply(query.body,999) : null});
+    ? query.reply([older],999) : null});
   await assert.rejects(prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),error=>{
     assert.equal(error.code,'FILTER_PARTITION_UNCORROBORATED');
     assert.deepEqual(error.evidence.gmt.counts,{all:1002,older:1,window:999,newer:1});
     assert.deepEqual(error.evidence.local.counts,{all:1002,older:1,window:1000,newer:1});
     assert.equal(error.evidence.metadataRecheck,'matched');
+    assert.deepEqual(error.evidence.outsideRows,[{mode:'GMT',bin:'window',sourceId:older.id,modifiedUtc:lowerPrevious+'.000Z',
+      unfiltered:'unverified',inBin:'unverified'}]);
     return true;
   });
   assert.equal(run.metadata.length+run.pages.length,60);

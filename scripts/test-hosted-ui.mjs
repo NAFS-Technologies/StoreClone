@@ -677,6 +677,13 @@ try{
           params.has('modified_after')||params.has('modified_before'))throw Error('Unexpected historical order source request');
        const absent={id:74,number:'74',status:'pending',currency:'USD',date_created_gmt:'2020-02-03T12:00:00',date_modified_gmt:'2020-02-03T12:00:00',total:'5.00'};
        orderSourceReads.push({fields,include});
+       if(fields==='id,date_modified_gmt'&&sessionStorage.getItem('mock-order-window')==='yes'){
+         if(opts.cache!=='no-store'||include)throw Error('The exact order window must re-read the source census');
+         const size=Number(params.get('per_page'));
+         const sorted=params.get('order')==='desc'?[absent,present]:[present,absent];
+         const rows=sorted.slice(0,size).map(({id,date_modified_gmt})=>({id,date_modified_gmt}));
+         return Response.json(rows,{headers:{'X-WP-Total':String(sorted.length),'X-WP-TotalPages':String(Math.ceil(sorted.length/size))}});
+       }
        if(fields==='id'&&!include){
          const order=params.get('order'),size=params.get('per_page');
          if(order==='desc'&&size==='1')return Response.json([{id:74}],{headers:{'X-WP-Total':'2','X-WP-TotalPages':'2'}});
@@ -1536,6 +1543,18 @@ try{
   match:'review',review_reason:'',buyer_phone:'eligible',shipping_address:'tax_review',billing_address:'native_write_unavailable'}]);
  const contactEvidence=await page.evaluate(()=>({ids:window.__orderContactIds,woo:window.__orderSourceReads.slice(-2),writes:window.__writes}));
  assert.deepEqual(contactEvidence,{ids:[['gid://shopify/Order/73']],woo:[{fields:null,include:'73'},{fields:null,include:'73'}],writes:[]});
+ await page.evaluate(()=>sessionStorage.setItem('mock-order-window','yes'));
+ await field('Orders to audit','census-window');
+ await contactDownload.waitFor({state:'detached'});
+ await field('Modified from (UTC, inclusive)','2020-01-02T12:00:00Z');
+ await field('Modified before (UTC, exclusive)','2020-01-02T12:00:01Z');
+ await action('Audit exact order IDs');
+ await page.getByText('1 modified order verified · 2 starting orders rechecked',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('Highest starting WooCommerce order ID 74',{exact:true}).waitFor({state:'attached'});
+ const exactWindowDownload=page.locator('s-button[download]').filter({hasText:'Download order window CSV'});
+ assert.deepEqual(await csvRows(exactWindowDownload),[{source_order_id:'73',modified_utc:'2020-01-02T12:00:00.000Z'}]);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.evaluate(()=>sessionStorage.removeItem('mock-order-window'));
  await page.evaluate(()=>sessionStorage.removeItem('mock-order-contact-preview'));
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);

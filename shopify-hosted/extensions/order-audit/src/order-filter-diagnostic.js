@@ -84,6 +84,12 @@ function boundaryControls(time, filter = dateFilter) {
   };
 }
 
+function headRevision(observed, id, time) {
+  if (observed?.total === 0) return 'missing';
+  if (observed?.total !== 1 || observed.rows[0]?.[0] !== id) return 'unverified';
+  return observed.rows[0][1] === time ? 'matched' : 'revision_changed';
+}
+
 function partitionHold(evidence) {
   const summary = (label, mode) => {
     const counts = mode.counts && Object.entries(mode.counts).map(([bin,count])=>`${bin} ${count}`).join(', ');
@@ -92,9 +98,12 @@ function partitionHold(evidence) {
     return `${label} counts ${counts ?? 'unavailable'}. ${label} first rows ${heads ?? 'unavailable'}. ` +
       `${label} exact boundary controls ${matched === null ? 'unverified' : `${matched} of 4 matched`}.`;
   };
+  const outside = evidence.outsideRows.map(row=>
+    `${row.mode} ${row.bin} order ${row.sourceId} had UTC revision ${row.modifiedUtc}. ` +
+    `Unfiltered reread ${row.unfiltered.replace('_',' ')}. Partition reread ${row.inBin.replace('_',' ')}.`).join(' ');
   return Object.assign(Error('WooCommerce did not corroborate the order interval with its surrounding counts. ' +
     `${summary('GMT',evidence.gmt)} ${evidence.local ? summary('Local',evidence.local) : 'Local comparison unavailable.'} ` +
-    `WordPress UTC offset ${evidence.offsetMinutes} minutes. Source metadata recheck ${evidence.metadataRecheck}.`),
+    `WordPress UTC offset ${evidence.offsetMinutes} minutes. Source metadata recheck ${evidence.metadataRecheck}.` + (outside ? ' ' + outside : '')),
     {code:'FILTER_PARTITION_UNCORROBORATED',evidence});
 }
 
@@ -179,20 +188,39 @@ export async function prepareFilteredOrderWindowAuditCsv(conn, {
     return Object.fromEntries(results.map((result,index)=>[checks[index][0],result.status === 'fulfilled' ? 'matched' :
       result.reason?.code === 'FILTER_SOURCE_CHANGED' ? 'different' : 'unverified']));
   }
+  async function probeOutsideHeads(modes) {
+    const details = [], unfiltered = new Map();
+    const reread = (id, filter = {}) => reads < MAX_REQUESTS
+      ? optional(()=>readPage(read,{...filter,include:String(id)})) : null;
+    for (const [mode,observed,heads,criteria] of modes) {
+      for (const [bin,verdict] of Object.entries(heads ?? {})) {
+        if (verdict !== 'outside') continue;
+        const [id,time] = observed[bin].rows[0];
+        if (!unfiltered.has(id)) unfiltered.set(id,await reread(id));
+        const inBin = await reread(id,criteria[bin]);
+        details.push({mode,bin,sourceId:id,modifiedUtc:timestamp(time),unfiltered:headRevision(unfiltered.get(id),id,time),
+          inBin:headRevision(inBin,id,time)});
+      }
+    }
+    checkStop();
+    return details;
+  }
   async function readPartition(metadata) {
     const partition = await observePartition(gmtFilters), gmt = partitionEvidence(partition);
     const {all,older,window,newer} = gmt.counts;
     if (all && all === older + window + newer && !Object.values(gmt.heads).includes('outside')) return partition;
 
-    const alternate = await optional(()=>observePartition(filters(metadata.minutes)));
+    const localFilters = filters(metadata.minutes), alternate = await optional(()=>observePartition(localFilters));
     const points = [partition,alternate].filter(Boolean).flatMap(observed=>Object.values(observed).flatMap(({rows})=>rows));
     const control = controlPoint(points,metadata);
     const confirmed = control && await optional(async()=>{ await exactRows(read,[control]); return true; });
     const gmtControls = confirmed ? await probeBoundaries(control,dateFilter) : null;
     const localControls = confirmed ? await probeBoundaries(control,(a,b)=>dateFilter(a,b,metadata.minutes)) : null;
     const recheck = await optional(readMetadata);
+    const local = partitionEvidence(alternate);
+    const outsideRows = await probeOutsideHeads([['GMT',partition,gmt.heads,gmtFilters],['Local',alternate,local.heads,localFilters]]);
     throw partitionHold({offsetMinutes:metadata.minutes,metadataRecheck:recheck ? sameJson(metadata,recheck) ? 'matched' : 'changed' : 'unverified',
-      gmt:{...gmt,controls:gmtControls},local:alternate || localControls ? {...partitionEvidence(alternate),controls:localControls} : null});
+      gmt:{...gmt,controls:gmtControls},local:alternate || localControls ? {...local,controls:localControls} : null,outsideRows});
   }
 
   async function readCandidates(partition, phase) {
