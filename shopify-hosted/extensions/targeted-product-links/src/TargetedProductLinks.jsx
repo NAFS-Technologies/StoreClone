@@ -4,6 +4,7 @@ import {WooConnect} from '../../app-home/src/WooConnect.jsx';
 import {exportCsv} from '../../app-home/src/history-normalize.js';
 import {csvDownloadUrl} from '../../app-home/src/workspace.js';
 import {DuplicateStockCorrection} from './DuplicateStockCorrection.jsx';
+import {LinkedStockRepair} from './LinkedStockRepair.jsx';
 import {applyDuplicateStockBatch,parseDuplicateStockBatch,previewDuplicateStockBatch,previewRetainedProductBatch} from './duplicate-stock-batch.js';
 import {applyProductLinks,parseProductLinkIds,parseProductLinkPage,previewProductLinks,productLinkReviewText} from './targeted-product-links.js';
 
@@ -142,7 +143,8 @@ function TargetedProductLinks(){
  }
 
  const retainedLink=task==='retain';
- return <s-admin-action heading={task==='link'?'Link WooCommerce products by ID':stockBatch?'Correct duplicate stock in bulk':retainedBatch?'Verify retained products':retainedLink?
+ const linkedRepair=task==='linked-stock';
+ return <s-admin-action heading={task==='link'?'Link WooCommerce products by ID':linkedRepair?'Repair linked stock':stockBatch?'Correct duplicate stock in bulk':retainedBatch?'Verify retained products':retainedLink?
   'Link retained product after correction':'Correct duplicate stock tracking'}>
   <s-stack gap="base">
    {task==='link'&&<s-paragraph>Preview matches, then save the WooCommerce source identity on selected Shopify products.</s-paragraph>}
@@ -155,6 +157,7 @@ function TargetedProductLinks(){
      setTask(event.currentTarget.value);reset();
     }}>
      <s-option value="link">Link products</s-option>
+     <s-option value="linked-stock">Repair linked stock</s-option>
      <s-option value="correct">Correct duplicate stock tracking</s-option>
      <s-option value="stock-batch">Correct duplicate stock in bulk</s-option>
      <s-option value="retain-batch">Verify retained products</s-option>
@@ -283,6 +286,7 @@ function TargetedProductLinks(){
   </s-stack>
   {connection&&(task==='correct'||retainedLink)&&<DuplicateStockCorrection connection={connection}
    linkMode={retainedLink} running={running} stop={stop} onBusyChange={setCorrectionBusy}/>}
+  {connection&&linkedRepair&&<LinkedStockRepair connection={connection} running={running} stop={stop} onBusyChange={setCorrectionBusy}/>}
   {connection&&batch&&(selectedStockPairs?<s-button slot="primary-action" variant="primary" disabled={!!busy||!confirmed}
    onClick={applyStockBatch}>Enable tracking on selected duplicates</s-button>:
    <s-button slot="primary-action" variant="primary" loading={!!busy}

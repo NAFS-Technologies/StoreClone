@@ -100,6 +100,8 @@ try{
    window.__districtIncludes=districtIncludes;
    const targetedLinks={includes:[],mutations:[],readback:[]};
    window.__targetedLinks=targetedLinks;
+   const linkedStockReads=[];
+   window.__linkedStockReads=linkedStockReads;
    window.shopify={i18n:{translate(key){if(typeof messages[key]!=='string')throw Error('Missing translation: '+key);return messages[key]}},auth:{idToken:async()=>['header',btoa(JSON.stringify({sub:'fixture-shopify-staff'})),'signature'].join('.')},storage:{get:async k=>JSON.parse(localStorage.getItem(storagePrefix+k)),set:async(k,v)=>localStorage.setItem(storagePrefix+k,JSON.stringify(v)),delete:async k=>localStorage.removeItem(storagePrefix+k)},loading(){},toast:{show(){}},resourcePicker:async()=>undefined,close(){window.__closed=true}};
    window.shopify.extend=(target,init)=>{
      const requested=discountAction?'admin.discount-index.action.render':orderPage?'admin.order-index.action.render':
@@ -521,7 +523,8 @@ try{
        }
        else if(query.startsWith('mutation HistoryCustomerCreate')){const input=variables.input;writes.push({customer:true});customer={id:'gid://shopify/Customer/1',firstName:input.firstName,lastName:input.lastName,tags:input.tags,defaultEmailAddress:{emailAddress:input.email},addressesV2:{nodes:input.addresses,pageInfo:{hasNextPage:false}}};data={customerCreate:{customer:{id:customer.id},userErrors:[]}}}
        else if(query.startsWith('query StockLocations'))data={locations:{
-        nodes:catalogAction||exactMappedPreview?[{id:warehouse,name:'Audit warehouse',isActive:true},{id:'gid://shopify/Location/45',name:'Other warehouse',isActive:true}]:[],
+        nodes:catalogAction||exactMappedPreview?[{id:warehouse,name:'Audit warehouse',isActive:true},{id:'gid://shopify/Location/45',name:'Other warehouse',isActive:true}]:
+         targetedLinkAction?[{id:warehouse,name:'Audit warehouse',isActive:true}]:[],
         pageInfo:{hasNextPage:false}
        }};
        else if(query.startsWith('query ProductHandles'))data={products:{nodes:isCollectionFixture()?collectionProducts:isOrderAuditFixture()?[orderCatalogProduct]:
@@ -578,14 +581,23 @@ try{
          data={shop:{id:auditShop.id,myshopifyDomain:auditShop.myshopifyDomain},
           currentAppInstallation:{id:correctionInstall,accessScopes:[{handle:'write_inventory'},{handle:'write_products'}]}};
        }
+       else if(targetedLinkAction&&query.startsWith('query StoreCloneLinkedStockScope')){
+         if(variables.id!==warehouse)throw Error('Unexpected linked stock location');
+         linkedStockReads.push(variables.id);
+         data={shop:{id:auditShop.id,myshopifyDomain:auditShop.myshopifyDomain,currencyCode:auditShop.currencyCode},
+          currentAppInstallation:{id:correctionInstall,accessScopes:[{handle:'write_inventory'}]},
+          location:{id:warehouse,name:'Audit warehouse',isActive:true}};
+       }
        else if(targetedLinkAction&&query.startsWith('query StoreCloneDuplicateTrackingOwners')){
          if(variables.q!=='sku:"'+correctionSku+'"')throw Error('Unexpected duplicate SKU search');
          data={shop:{id:auditShop.id,myshopifyDomain:auditShop.myshopifyDomain},currentAppInstallation:{id:correctionInstall},
           productVariants:closedPage(correctionVariants.map(({id,sku,product})=>({id,sku,product:{id:product.id}})))};
        }
        else if(targetedLinkAction&&query.startsWith('query StoreCloneStockTrackingEvidence')){
-         if(JSON.stringify(variables.ids)!==JSON.stringify(correctionVariants.map(row=>row.id)))throw Error('Unexpected duplicate evidence target');
-         data={shop:{id:auditShop.id,myshopifyDomain:auditShop.myshopifyDomain},nodes:correctionVariants};
+         const exact=variables.ids.length===1&&variables.ids[0]===correctionVariants[1].id;
+         if(!exact&&JSON.stringify(variables.ids)!==JSON.stringify(correctionVariants.map(row=>row.id)))throw Error('Unexpected duplicate evidence target');
+         if(exact)linkedStockReads.push(variables.ids[0]);
+         data={shop:{id:auditShop.id,myshopifyDomain:auditShop.myshopifyDomain},nodes:exact?[correctionVariants[1]]:correctionVariants};
        }
        else if(targetedLinkAction&&query.startsWith('query StoreCloneRetainedLinkBarcodes')){
          if(JSON.stringify(variables.ids)!==JSON.stringify(correctionVariants.map(row=>row.id)))throw Error('Unexpected retained barcode check');
@@ -865,6 +877,7 @@ try{
          const {pathname,searchParams,origin}=new URL(url),include=searchParams.get('include');
          if((include==='90'||searchParams.get('sku')===correctionSku)&&origin==='https://source.example.com'&&
             pathname==='/wp-json/wc/v3/products'&&opts.method==='GET'&&opts.credentials==='omit'&&opts.redirect==='error'){
+           if(linkedStockReads.length&&opts.cache==='no-store')linkedStockReads.push(include?'woo:'+include:'sku:'+correctionSku);
            if(include==='90')return Response.json([correctionProduct],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
            if(searchParams.get('context')!=='edit'||searchParams.get('status')!=='any')throw Error('Incomplete source SKU lookup');
            return Response.json([{id:90,parent_id:0,sku:correctionSku}],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
@@ -1409,6 +1422,33 @@ try{
  await stockBatchPanel.getByText('0 ready · 1 already corrected · 0 held',{exact:true}).waitFor({state:'attached'});
  assert.equal(await bulkStockAction.count(),0);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{tracking:'gid://shopify/InventoryItem/91'}]);
+ await field('Task','linked-stock');
+ await heading('Repair linked stock');
+ const linkedStockPanel=page.locator('s-admin-action[heading="Repair linked stock"]');
+ const linkedLocation=linkedStockPanel.locator('s-select[label="Shopify inventory location"]');
+ const linkedPreview=linkedStockPanel.getByText('Preview linked stock',{exact:true});
+ const linkedApply=linkedStockPanel.getByText('Apply linked stock repair',{exact:true});
+ const linkedConfirm=linkedStockPanel.locator('s-checkbox[label="I confirm the selected variant and inventory location"]');
+ await linkedLocation.locator('s-option[value="gid://shopify/Location/44"]').waitFor({state:'attached'});
+ await page.waitForFunction(()=>document.querySelector('s-select[label="Shopify inventory location"]')?.value==='gid://shopify/Location/44');
+ assert.equal(await linkedLocation.locator('s-option[value^="gid://shopify/Location/"]').count(),1);
+ assert.equal(await linkedPreview.evaluate(el=>el.disabled),true);
+ assert.equal(await linkedApply.count(),0);
+ assert.equal(await linkedConfirm.count(),0);
+ await field('Shopify variant ID','91');
+ assert.equal(await linkedPreview.evaluate(el=>el.disabled),true);
+ await field('Shopify variant ID','');
+ await field('WooCommerce product ID','90');
+ assert.equal(await linkedPreview.evaluate(el=>el.disabled),true);
+ await field('Shopify variant ID','91');
+ assert.equal(await linkedPreview.evaluate(el=>el.disabled),false);
+ await action('Preview linked stock');
+ await linkedStockPanel.locator('s-banner[tone="warning"]').getByText('The exact WooCommerce ownership or Shopify stock could not be verified. Preview again.',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__linkedStockReads),['gid://shopify/Location/44','gid://shopify/ProductVariant/91','woo:90','sku:CORRECT-90']);
+ assert.equal(await linkedApply.count(),0);
+ assert.equal(await linkedConfirm.count(),0);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[{tracking:'gid://shopify/InventoryItem/91'}]);
+ assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.mutations.map(row=>row.name)),['StoreCloneEnableDuplicateTracking']);
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);
  await page.goto(base+'/catalog-audit');
