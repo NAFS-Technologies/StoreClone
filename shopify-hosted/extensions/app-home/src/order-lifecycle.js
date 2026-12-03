@@ -2,7 +2,7 @@ import {translate} from './i18n.js';
 import {sameJson} from './values.js';
 import {cents} from './history-normalize.js';
 import {fingerprint} from './run-ledger.js';
-import {orderMoneyMatches} from './order-amounts.js';
+import {orderMoneyMatches,orderTransactionsMatch} from './order-amounts.js';
 // Merchant releases omit experimental repairs. Development still exercises the shop guard below.
 export const developmentRepairs=typeof STORECLONE_PRODUCTION==='undefined';
 const fail=()=>Error(translate('z9a'));
@@ -26,7 +26,7 @@ export function linesMatch(p,items){
 export async function lifecycleAction(p,existing,query,matches,cancel,{manual=false,terminal=true}={}){
  const {shop,currentAppInstallation}=await query('query LifecyclePermissions{shop{plan{partnerDevelopment}} currentAppInstallation{accessScopes{handle}}}');
  if(shop?.plan?.partnerDevelopment!==true)return null;
- const id=existing.id,currency=p.input.currency,read=async()=>{const {order}=await query('query LifecycleOrder($id:ID!){order(id:$id){id sourceIdentifier cancelledAt processedAt currencyCode presentmentCurrencyCode displayFinancialStatus displayFulfillmentStatus totalPriceSet{shopMoney{amount currencyCode}} currentTotalPriceSet{shopMoney{amount currencyCode}} currentTotalTaxSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} totalOutstandingSet{shopMoney{amount currencyCode}} totalReceivedSet{shopMoney{amount currencyCode}} totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}} transactions{id kind status gateway manualPaymentGateway processedAt amountSet{shopMoney{amount currencyCode}}} lineItems(first:250){nodes{id sku quantity currentQuantity originalUnitPriceSet{shopMoney{amount currencyCode}} customAttributes{key value}} pageInfo{hasNextPage}}}}',{id});return order};
+ const id=existing.id,currency=p.input.currency,read=async()=>{const {order}=await query('query LifecycleOrder($id:ID!){order(id:$id){id sourceIdentifier cancelledAt processedAt currencyCode presentmentCurrencyCode displayFinancialStatus displayFulfillmentStatus totalPriceSet{shopMoney{amount currencyCode}} currentTotalPriceSet{shopMoney{amount currencyCode}} currentTotalTaxSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} totalOutstandingSet{shopMoney{amount currencyCode}} totalReceivedSet{shopMoney{amount currencyCode}} totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}} customAttributes{key value} transactionsCount{count precision} transactions{id kind status gateway manualPaymentGateway processedAt amountSet{shopMoney{amount currencyCode}}} lineItems(first:250){nodes{id sku quantity currentQuantity originalUnitPriceSet{shopMoney{amount currencyCode}} customAttributes{key value}} pageInfo{hasNextPage}}}}',{id});return order};
  const verified=o=>o?.id===id&&o.sourceIdentifier===p.input.sourceIdentifier&&!o.cancelledAt&&orderMoneyMatches(o.currentTotalPriceSet,p.expectedTotal,currency)&&linesMatch(p,o.lineItems);
  const before=await read();
  if(!verified(before))return null;
@@ -69,7 +69,11 @@ export async function lifecycleAction(p,existing,query,matches,cancel,{manual=fa
   return async()=>{const fresh=await read();
    if(!verified(fresh)||!sameJson(fresh.transactions,before.transactions)||!matches({...p,financialStatus:'PAID',expectedRefund:0,input:{...p.input,fulfillmentStatus:before.displayFulfillmentStatus}},fresh))throw fail();
    const {refundCreate:result}=await query('mutation ImportOfflineRefund($input:RefundInput!,$key:String!){refundCreate(input:$input) @idempotent(key:$key){refund{id processedAt} userErrors{field}}}',{key,input:{orderId:id,currency,notify:false,allowOverRefunding:false,processedAt:r.processedAt,note:'Imported offline WooCommerce refund',transactions:[{orderId:id,parentId:sale.id,gateway:'manual',kind:'REFUND',amount:r.amountSet.shopMoney.amount}]}});
-   if(!result?.refund?.id||result.userErrors?.length||Date.parse(result.refund.processedAt)!==Date.parse(r.processedAt)||!matches(p,await read()))throw fail();return {id};
+   if(!result?.refund?.id||result.userErrors?.length||Date.parse(result.refund.processedAt)!==Date.parse(r.processedAt))throw fail();
+   // Shopify can backdate the refund record while stamping its transaction with the current time.
+   const after=await read();
+   if(!matches(p,after)||!orderTransactionsMatch(p.input,after,true))throw fail();
+   return {id};
   };
  }
  return null;

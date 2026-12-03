@@ -38,17 +38,37 @@ test('unpaid cancellation rejects prior authorization and is never restocked by 
  }
 });
 test('offline refund refuses actual gateways and uses explicit backdated idempotent manual transaction',async()=>{
- const date='2020-02-01T00:00:00.000Z',refund={...p,input:{...p.input,fulfillmentStatus:undefined,transactions:[{kind:'REFUND',processedAt:date,amountSet:money('30.00')}]},expectedRefund:3000,financialStatus:'PARTIALLY_REFUNDED'};
- for(const manual of [false,true]){
-  let state={...actual,transactions:[{id:'sale',kind:'SALE',status:'SUCCESS',gateway:manual?'manual':'shopify_payments',manualPaymentGateway:manual,amountSet:money('100.00')}]},writes=0;
+ const date='2020-02-01T00:00:00.000Z';
+ const sale={kind:'SALE',status:'SUCCESS',gateway:'cod',processedAt:'2020-01-15T00:00:00.000Z',amountSet:money('100.00')};
+ const expectedRefund={kind:'REFUND',status:'SUCCESS',gateway:'cod',processedAt:date,amountSet:money('30.00')};
+ const customAttributes=[{key:'WooCommerce payment method',value:'Cash on delivery'}];
+ const refund={...p,input:{...p.input,fulfillmentStatus:undefined,transactions:[sale,expectedRefund],customAttributes},expectedRefund:3000,financialStatus:'PARTIALLY_REFUNDED'};
+ for(const [manual,transactionDate] of [[false,date],[true,date],[true,'2026-12-03T11:39:57Z']]){
+  const nativeSale={...sale,id:'sale',gateway:manual?'manual':'shopify_payments',manualPaymentGateway:manual};
+  let state={...actual,transactions:[nativeSale],transactionsCount:{precision:'EXACT',count:1},customAttributes},writes=0;
   const query=async(q,v)=>{
    if(q.startsWith('query LifecyclePermissions'))return {shop:{plan:{partnerDevelopment:true}},currentAppInstallation:{accessScopes:[]}};
    if(q.startsWith('query LifecycleOrder'))return {order:state};
-   if(q.startsWith('mutation ImportOfflineRefund')){writes++;assert.equal(v.input.notify,false);assert.equal(v.input.processedAt,date);assert.equal(v.input.transactions[0].gateway,'manual');assert.equal(v.input.transactions[0].parentId,'sale');assert.match(v.key,/^[a-f0-9]{64}$/);state={...state,displayFinancialStatus:'PARTIALLY_REFUNDED'};return {refundCreate:{refund:{id:'refund',processedAt:date},userErrors:[]}}}
+   if(q.startsWith('mutation ImportOfflineRefund')){
+    writes++;
+    assert.equal(v.input.notify,false);
+    assert.equal(v.input.processedAt,date);
+    assert.equal(v.input.transactions[0].gateway,'manual');
+    assert.equal(v.input.transactions[0].parentId,'sale');
+    assert.match(v.key,/^[a-f0-9]{64}$/);
+    const nativeRefund={...expectedRefund,id:'refund-transaction',gateway:'manual',manualPaymentGateway:true,processedAt:transactionDate};
+    state={...state,displayFinancialStatus:'PARTIALLY_REFUNDED',transactions:[nativeSale,nativeRefund],transactionsCount:{precision:'EXACT',count:2}};
+    return {refundCreate:{refund:{id:'refund',processedAt:date},userErrors:[]}};
+   }
    throw Error(q);
   };
   const action=await lifecycleAction(refund,state,query,matches,()=>{});
-  if(manual)await action();else assert.equal(action,null);
+  if(!manual)assert.equal(action,null);
+  else if(transactionDate===date)assert.deepEqual(await action(),{id:'order'});
+  else{
+   await assert.rejects(action);
+   assert.equal(await lifecycleAction(refund,state,query,matches,()=>{}),null);
+  }
   assert.equal(writes,manual?1:0);
  }
 });
