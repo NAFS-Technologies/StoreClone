@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
-import {closeRunLedger, openRunLedger} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
+import {closeRunLedger, customerSourceTag, openRunLedger} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
 import {closeCustomerMigration, executeCustomerMigration, previewCustomerMigration, readCustomerMigration} from '../shopify-hosted/extensions/additional-data-action/src/customer-migration.js';
 import {shopifyCustomerFixture} from './helpers/shopify-customer-fixture.mjs';
 
@@ -89,7 +89,8 @@ function fixture(count) {
 
 test('native preview does not acquire a lease or authorize cloned plans',async()=>{
   const shop=fixture(1), preview=await shop.preview();
-  assert.deepEqual(preview.counts,[{entity:'customers',total:1,previewed:1,eligible:1,skipped:0,review:0}]);
+  assert.deepEqual(preview.counts,[{entity:'customers',total:1,previewed:1,eligible:1,skipped:0,review:0,reviewReasons:{}}]);
+  assert.ok(!Object.hasOwn(preview,'reviewOverlap'));
   assert.equal(shop.fields.size,0);
   await assert.rejects(shop.run(structuredClone(preview)),/Confirm the current/);
   await assert.rejects(shop.run(preview,{confirmed:false}),/Confirm the current/);
@@ -102,6 +103,37 @@ test('native preview does not acquire a lease or authorize cloned plans',async()
   assert.equal(shop.get(RUN).lease,null);
   assert.ok(shop.checkpoints.some(keys=>keys.join()===`${RUN},${PROOF},${HISTORY}`));
   assert.doesNotMatch(JSON.stringify(shop.get(PROOF)),/example|gid:\/\/|Fixture|Customer/);
+});
+
+test('native preview groups safe reasons and compares the same source positions across both activities',async()=>{
+  const shop=fixture(5);
+  shop.rows[0].email='invalid source email';
+  shop.rows[1].billing={phone:'cannot be normalized'};
+  for(const row of shop.rows.slice(2,4)){
+    const tags=row.id===3?[await customerSourceTag(conn.url,row.id)]:[];
+    const profile=shopifyCustomerFixture(id(row.id),{email:row.email,firstName:row.first_name,lastName:row.last_name,tags});
+    shop.profiles.set(profile.id,profile);
+  }
+  let exactReads=0;
+  const query=(document,variables)=>{
+    assert.match(document,/^query /);
+    if(document.startsWith('query MergeCustomer') && variables.id===id(3) && ++exactReads===1){
+      throw Error('Private profile read details for synthetic-contact@example.test');
+    }
+    return shop.query(document,variables);
+  };
+  const preview=await shop.preview({paired:true,query});
+  assert.deepEqual(preview.counts.map(row=>[row.entity,row.total,row.previewed,row.eligible,row.skipped,row.review]),[
+    ['customer_merge',5,5,1,1,3],['customers',5,5,1,1,3],
+  ]);
+  assert.deepEqual(preview.counts.map(row=>Object.entries(row.reviewReasons)),[
+    [['unusable_contact',1],['source_or_native_address_review',1],['other_review',1]],
+    [['unusable_contact',1],['unsupported_source_data',1],['profile_or_native_address_review',1]],
+  ]);
+  assert.deepEqual(preview.reviewOverlap,{both:2,matchOnly:1,importOnly:1});
+  assert.doesNotMatch(JSON.stringify(preview),/@example\.test|gid:\/\/|Private profile|Fixture|cannot be normalized|position|token/);
+  assert.deepEqual(shop.checkpoints,[]);
+  assert.deepEqual(shop.writes,[]);
 });
 
 test('pins the preview roster through confirmation and reports thin checks without exporting customer IDs',async()=>{

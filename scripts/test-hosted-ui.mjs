@@ -673,6 +673,7 @@ try{
         }
         const total=Number(sessionStorage.getItem('mock-customer-migration-total')||2);
         rows=Array.from({length:total},(_,index)=>({id:index+1,email:'customer-resume-'+(index+1)+'@example.test',first_name:'Fixture',last_name:'Person',billing:{},shipping:{}}));
+        if(sessionStorage.getItem('mock-customer-review-preview')==='yes')rows[0].email='';
        }
        if(districtAction){
         rows.push({id:2,email:'other-district@example.test',first_name:'Test',last_name:'Person',shipping:{},
@@ -1872,6 +1873,14 @@ try{
   await action(button);
   if(interrupt)await retryCustomerCheck();
  };
+ await page.evaluate(()=>sessionStorage.setItem('mock-customer-review-preview','yes'));
+ await connectCustomerMigration();
+ await action('Review customer migration');
+ await page.getByText('Page 1 review overlap · 1 in both activities · 0 in matching only · 0 in import only',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await page.getByText('No usable email or phone · 1',{exact:true}).count(),2);
+ assert.equal(await page.locator('s-button').filter({hasText:'Start customer migration'}).evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>({writes:window.__writes,stored:sessionStorage.getItem('mock-customer-migration-fields')})),{writes:[],stored:null});
+ await page.evaluate(()=>sessionStorage.removeItem('mock-customer-review-preview'));
  await connectCustomerMigration();
  await field('Match existing Shopify customers first',false);
  await field('Preserve WooCommerce address districts',false);

@@ -3,6 +3,7 @@ import {executeAdditional, pageCheck, readCustomerResumeOwner, readHistoryLock, 
 import {readAppField} from '../../app-home/src/app-storage.js';
 import {PROOF_KEY, commitCustomerProof, newCustomerProof, startCustomerProof, validateCustomerProof,
   verifyCommittedCustomerProof, verifyCustomerCoverage, verifyPartialCustomerProof} from '../../app-home/src/customer-resume-proof.js';
+import {translate} from '../../app-home/src/i18n.js';
 import {compactReport, previousRunSummaries, readRunLedger} from '../../app-home/src/run-ledger.js';
 import {readState, unfinished} from '../../app-home/src/state.js';
 import {fingerprint, sameJson, utf8} from '../../app-home/src/values.js';
@@ -19,6 +20,50 @@ const checkStop = stop => { if (stop()) throw Error('Customer migration paused.'
 const stages = paired => paired ? ['customer_merge','customers'] : ['customers'];
 const optionsFor = (entity,config) => ({...(config.paired ? {pairedCustomers:true} : {}),
   ...(entity==='customers' && config.preserveCustomerDistricts ? {preserveCustomerDistricts:true} : {})});
+
+export const customerReviewLabels = {
+  unsupported_address_country:'Unsupported address country',
+  unusable_contact:'No usable email or phone',
+  unsupported_source_data:'Unsupported source contact or address',
+  identity_conflict_or_unavailable:'Identity conflict or protected fields unavailable',
+  phone_identity_conflict:'Phone matches a different identity',
+  email_unverified:'Exact email could not be verified',
+  incomplete_address_lookup:'Shopify address lookup incomplete',
+  source_or_native_address_review:'Source fields or native address need review',
+  profile_or_native_address_review:'Shopify profile or native address needs review',
+  district_metadata_native_review:'District metadata verified. Native address needs review',
+  other_review:'Other customer review',
+};
+const reviewIssueKeys = {
+  z56:'unsupported_address_country', z57:'unusable_contact', zz:'identity_conflict_or_unavailable',
+  zq:'phone_identity_conflict', z6x:'email_unverified', z6w:'incomplete_address_lookup', bd2:'district_metadata_native_review',
+};
+
+function summarizePreview(plans) {
+  const knownIssues=new Map(Object.entries(reviewIssueKeys).map(([key,reason])=>[translate(key),reason]));
+  const fieldIssue=translate('z73'), reviewPositions=[];
+  const counts=plans.map(({entity,total,records})=>{
+    const groups=new Map(), positions=new Set();
+    reviewPositions.push(positions);
+    let eligible=0, skipped=0;
+    for(const row of records){
+      if(row.issue){
+        let reason=knownIssues.get(row.issue)??'other_review';
+        if(row.issue===fieldIssue)reason=entity==='customer_merge'?'source_or_native_address_review':
+          row.payload?'profile_or_native_address_review':'unsupported_source_data';
+        groups.set(reason,(groups.get(reason)??0)+1);
+        positions.add(row.position);
+      }else if(row.skip)skipped++;
+      else if(row.payload)eligible++;
+    }
+    const reviewReasons=Object.fromEntries(Object.keys(customerReviewLabels).filter(reason=>groups.has(reason)).map(reason=>[reason,groups.get(reason)]));
+    return {entity,total,previewed:records.length,eligible,skipped,review:positions.size,reviewReasons};
+  });
+  if(reviewPositions.length===1)return {counts};
+  const [matching,importing]=reviewPositions;
+  const both=[...matching].filter(position=>importing.has(position)).length;
+  return {counts,reviewOverlap:{both,matchOnly:matching.size-both,importOnly:importing.size-both}};
+}
 
 function savedConfig(value,allowClosed=false) {
   if (value?.mode!==MODE || !ongoing.has(value.report.state) && !(allowClosed && value.report.state==='review')) return null;
@@ -91,11 +136,7 @@ export async function previewCustomerMigration(conn, {
     assertPlan(plan,target);
     if (plan.total!==first.total || plan.sourceFingerprint!==first.sourceFingerprint) throw held();
   }
-  const counts=plans.map(plan=>({entity:plan.entity,total:plan.total,previewed:plan.records.length,
-    eligible:plan.records.filter(row=>row.payload&&!row.issue&&!row.skip).length,
-    skipped:plan.records.filter(row=>row.skip&&!row.issue).length,
-    review:plan.records.filter(row=>row.issue).length}));
-  const preview={origin:conn.url,target,counts,resume:resume===true,...config};
+  const preview={origin:conn.url,target,...summarizePreview(plans),resume:resume===true,...config};
   previews.set(preview,{...structuredClone(preview),ownerId:snapshot.ownerId,runId:resume?snapshot.value.id:null,
     first:first.sourceFingerprint,customerCohort:cohort.pin});
   return preview;

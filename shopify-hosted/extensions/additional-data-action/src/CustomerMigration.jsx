@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'preact/hooks';
 import {WooConnect} from '../../app-home/src/WooConnect.jsx';
-import {closeCustomerMigration,executeCustomerMigration,previewCustomerMigration,readCustomerMigration} from './customer-migration.js';
+import {closeCustomerMigration,customerReviewLabels,executeCustomerMigration,previewCustomerMigration,readCustomerMigration} from './customer-migration.js';
 
 const phaseLabel=entity=>entity==='customer_merge'?'Match existing customers':'Import customers';
 
@@ -154,8 +154,12 @@ export function CustomerMigration({identity,disabled,wooSession,setWooSession,on
      <s-text>New WooCommerce registrations stay outside this run. Changes to an included customer can pause it for review.</s-text>
      {preview.counts.map(row=><s-stack key={row.entity} gap="small">
       <s-text type="strong">{phaseLabel(row.entity)} · {row.total} source customers</s-text>
-      {!saved&&<s-text>Page 1 preview · {row.eligible} eligible · {row.skipped} skipped · {row.review} for review</s-text>}
+      {!saved&&<>
+       <s-text>Page 1 preview · {row.eligible} eligible · {row.skipped} skipped · {row.review} for review</s-text>
+       {Object.entries(row.reviewReasons).map(([reason,count])=><s-text key={reason}>{customerReviewLabels[reason]} · {count}</s-text>)}
+      </>}
      </s-stack>)}
+     {!saved&&preview.reviewOverlap&&preview.counts.some(row=>row.review>0)&&<s-text>Page 1 review overlap · {preview.reviewOverlap.both} in both activities · {preview.reviewOverlap.matchOnly} in matching only · {preview.reviewOverlap.importOnly} in import only</s-text>}
      <s-checkbox label="I confirm this source and Shopify destination" checked={confirmed} onChange={e=>setConfirmed(e.currentTarget.checked)}/>
      <s-button variant="primary" disabled={!confirmed||disabled} onClick={apply}>{saved?'Resume customer migration':'Start customer migration'}</s-button>
      <s-button onClick={()=>{setPreview(null);setConfirmed(false);}}>Back</s-button>
