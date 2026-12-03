@@ -160,8 +160,8 @@ function normalizeOptions(options,key){
 }
 
 function publication(source,target){
- // An Admin publication timestamp and ACTIVE state do not prove anonymous storefront access.
  if(typeof source.published_at!=='string'||!Number.isFinite(Date.parse(source.published_at)))return UNKNOWN;
+ if(typeof target.publishedOnlineStore==='boolean')return target.publishedOnlineStore?'matched':'different';
  if(target.status==='DRAFT'||target.status==='ARCHIVED')return 'different';
  return target.status==='ACTIVE'&&typeof target.onlineStoreUrl==='string'&&target.onlineStoreUrl?'matched':UNKNOWN;
 }

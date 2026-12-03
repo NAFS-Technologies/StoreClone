@@ -24,10 +24,11 @@ const variant = (id, productId, sku = null, barcode = null) => ({
   sku, barcode, barcodes: barcodes(barcode === null ? [] : [barcode]), inventoryItem: {id: gid('InventoryItem', id), tracked: true}, media: media(),
 });
 
-function fixture({products = [product(9, 1), product(10, 1)], variants = [variant(1, 9, 'Shared ', '0123'), variant(2, 10, 'shared', '0123')], alter = data => data, galleries = new Map(), barcodeRecords = new Map()} = {}) {
+function fixture({products = [product(9, 1), product(10, 1)], variants = [variant(1, 9, 'Shared ', '0123'), variant(2, 10, 'shared', '0123')], published = [products[0]?.id], alter = data => data, galleries = new Map(), barcodeRecords = new Map()} = {}) {
   const calls = [];
   const pages = (records, {first, filter}) => {
-    const remaining = filter ? records.filter(row => BigInt(row.id.split('/').at(-1)) > BigInt(filter.slice(4))) : records;
+    const after = filter?.match(/(?:^| )id:>([0-9]+)/)?.[1];
+    const remaining = after ? records.filter(row => BigInt(row.id.split('/').at(-1)) > BigInt(after)) : records;
     return {nodes: remaining.slice(0, first), pageInfo: {hasNextPage: remaining.length > first}};
   };
   const query = async (operation, variables) => {
@@ -38,9 +39,19 @@ function fixture({products = [product(9, 1), product(10, 1)], variants = [varian
     let data;
     switch (name) {
       case 'StoreCloneCatalogCounts':
-        data = {productsCount: exact(products.length), productVariantsCount: exact(variants.length)};
+        data = {
+          productsCount: exact(products.length),
+          productVariantsCount: exact(variants.length),
+          onlinePublished: exact(products.filter(row => published.includes(row.id)).length),
+          onlineUnpublished: exact(products.filter(row => !published.includes(row.id)).length),
+        };
         break;
       case 'StoreCloneCatalogProducts': data = {products: pages(products, variables)}; break;
+      case 'StoreCloneCatalogPublication': {
+        const online = variables.filter.startsWith('published_status:published');
+        data = {products: pages(products.filter(row => published.includes(row.id) === online), variables)};
+        break;
+      }
       case 'StoreCloneCatalogVariants': data = {productVariants: pages(variants, variables)}; break;
       case 'StoreCloneCatalogBarcodes': data = {productVariant: barcodeRecords.get(variables.id)}; break;
       case 'StoreCloneCatalogMedia': data = {node: galleries.get(variables.id)}; break;
@@ -69,7 +80,18 @@ test('reads exact ordered ID keysets and indexes every SKU and barcode across pa
   assert.deepEqual(result.identifiers.skus.get('same').map(owner => owner.productId), products.map(parent => parent.id));
   assert.deepEqual(result.identifiers.barcodes.get('0017'), result.identifiers.skus.get('same'));
   assert.equal(result.inventory.size, 0);
-  assert.deepEqual(calls.filter(call => call.variables?.filter).map(call => call.variables.filter), [`id:>${ids[24]}`, 'id:>139']);
+  assert.deepEqual(calls.filter(call => call.variables?.filter?.startsWith('id:>')).map(call => call.variables.filter), [`id:>${ids[24]}`, 'id:>139']);
+});
+
+test('compares both Online Store partitions against the exact product revisions', async () => {
+  const {query} = fixture();
+  const result = await readShopifyCatalog(shop.myshopifyDomain, {query});
+  assert.deepEqual(result.products.map(row => [row.id, row.publishedOnlineStore]), [[gid('Product', 9), true], [gid('Product', 10), false]]);
+
+  const overlap = fixture({alter: (data, name, _calls, variables) =>
+    name === 'StoreCloneCatalogPublication' && variables.filter === 'published_status:unpublished'
+      ? {...data, products: {nodes: [product(9, 1)], pageInfo: {hasNextPage: false}}} : data});
+  await assert.rejects(readShopifyCatalog(shop.myshopifyDomain, {query: overlap.query}), /publication or revision changed/);
 });
 
 test('indexes every native barcode, including secondary values, once per variant', async () => {
@@ -125,7 +147,7 @@ test('checks stable shop scope, exact counts, and the variant parent association
   for (const [label, alter, message] of [
     ['scope switched mid-read', (data, name) => name === 'StoreCloneCatalogVariants' ? {...data, shop: {...shop, id: gid('Shop', 2)}} : data, /destination changed/],
     ['estimated count', (data, name) => name === 'StoreCloneCatalogCounts' ? {...data, productsCount: {count: 2, precision: 'AT_LEAST'}} : data, /exact product count/],
-    ['count changed', (data, name, calls) => name === 'StoreCloneCatalogCounts' && calls.length > 1 ? {...data, productsCount: exact(3)} : data, /catalog count changed/],
+    ['count changed', (data, name, calls) => name === 'StoreCloneCatalogCounts' && calls.length > 1 ? {...data, productVariantsCount: exact(3)} : data, /catalog count changed/],
     ['unknown parent', (data, name) => name === 'StoreCloneCatalogVariants' ? {...data, productVariants: {...data.productVariants, nodes: [variant(1, 99), variant(2, 10)]}} : data, /parent product/],
     ['changed parent', (data, name) => name === 'StoreCloneCatalogVariants' ? {...data, productVariants: {...data.productVariants, nodes: [{...variant(1, 9), product: {id: gid('Product', 9), updatedAt: 'changed'}}, variant(2, 10)]}} : data, /parent product/],
   ]) {

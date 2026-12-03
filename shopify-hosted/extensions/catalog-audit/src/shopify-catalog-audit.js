@@ -4,6 +4,12 @@ const COUNTS = `query StoreCloneCatalogCounts {
   shop{id name myshopifyDomain currencyCode}
   productsCount(limit:null){count precision}
   productVariantsCount(limit:null){count precision}
+  onlinePublished:productsCount(limit:null,query:"published_status:published"){count precision}
+  onlineUnpublished:productsCount(limit:null,query:"published_status:unpublished"){count precision}
+}`;
+const PUBLICATION = `query StoreCloneCatalogPublication($first:Int!,$filter:String!) {
+  shop{id name myshopifyDomain currencyCode}
+  products(first:$first,sortKey:ID,query:$filter){nodes{id updatedAt} pageInfo{hasNextPage}}
 }`;
 const PRODUCTS = `query StoreCloneCatalogProducts($first:Int!,$filter:String) {
   shop{id name myshopifyDomain currencyCode}
@@ -70,18 +76,21 @@ function exactCount(value, label) {
 }
 
 function censusCounts(data) {
-  return {
-    products: exactCount(data.productsCount, 'product'),
-    variants: exactCount(data.productVariantsCount, 'variant'),
-  };
+  const products = exactCount(data.productsCount, 'product');
+  const variants = exactCount(data.productVariantsCount, 'variant');
+  const published = exactCount(data.onlinePublished, 'Online Store published product');
+  const unpublished = exactCount(data.onlineUnpublished, 'Online Store unpublished product');
+  if (published + unpublished !== products) throw Error('Shopify product publication counts do not cover the product census.');
+  return {products, variants, published, unpublished};
 }
 
-async function readKeyset(request, operation, field, type, expected, first, onProgress) {
+async function readKeyset(request, operation, field, type, expected, first, onProgress, scope = '') {
   const records = [];
   let last = '0';
   let more;
   do {
-    const {[field]: page} = await request(operation, {first, filter: last === '0' ? null : `id:>${last}`});
+    const filter = last === '0' ? scope : `${scope ? scope + ' ' : ''}id:>${last}`;
+    const {[field]: page} = await request(operation, {first, filter: filter || null});
     more = page?.pageInfo?.hasNextPage;
     if (!Array.isArray(page?.nodes) || page.nodes.length > first || typeof more !== 'boolean' || (more && !page.nodes.length)) {
       throw Error(`Shopify returned an incomplete ${field} page.`);
@@ -97,7 +106,7 @@ async function readKeyset(request, operation, field, type, expected, first, onPr
     if (records.length > expected || more !== (records.length < expected)) {
       throw Error(`Shopify ${field} did not match the exact catalog count.`);
     }
-    onProgress({phase: 'shopify-catalog', kind: field === 'products' ? 'products' : 'variants', done: records.length, total: expected});
+    onProgress?.({phase: 'shopify-catalog', kind: field === 'products' ? 'products' : 'variants', done: records.length, total: expected});
   } while (more);
   return records;
 }
@@ -245,8 +254,18 @@ export async function readShopifyCatalog(expectedDomain, {query = adminQuery, lo
   for (const product of products) {
     product.media = await completeMedia(request, product, 8);
   }
+  for (const state of ['published', 'unpublished']) {
+    const records = await readKeyset(request, PUBLICATION, 'products', 'Product', counts[state], 250, undefined, 'published_status:' + state);
+    for (const record of records) {
+      const product = byProduct.get(record.id);
+      if (!product || 'publishedOnlineStore' in product || typeof product.updatedAt !== 'string' || product.updatedAt !== record.updatedAt) {
+        throw Error('Shopify product publication or revision changed during the audit.');
+      }
+      product.publishedOnlineStore = state === 'published';
+    }
+  }
   const inventory = await readInventory(request, items, location);
   const final = censusCounts(await request(COUNTS));
-  if (final.products !== counts.products || final.variants !== counts.variants) throw Error('The Shopify catalog count changed during the audit.');
-  return {shop, products, counts, identifiers: {skus, barcodes}, location, inventory};
+  if (Object.keys(counts).some(key => counts[key] !== final[key])) throw Error('The Shopify catalog count changed during the audit.');
+  return {shop, products, counts: {products: counts.products, variants: counts.variants}, identifiers: {skus, barcodes}, location, inventory};
 }

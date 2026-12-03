@@ -155,6 +155,17 @@ test('storefront export compares supplied same-currency prices and isolates an i
  assert.equal(variantRow.compare_at_match,'matched');
 });
 
+test('storefront publication uses the native partition and leaves anonymous access unverified',()=>{
+ const raw=product(1,'one');
+ const target=native(1,'one',[origin,'1'],{publishedOnlineStore:true,onlineStoreUrl:null});
+ const read=()=>compareStorefrontCatalogAudit(source([raw],'BDT'),destination([target])).rows[0];
+ assert.equal(read().online_store_publication_match,'matched');
+ assert.equal(read().public_destination_access_match,'unverified');
+ target.publishedOnlineStore=false;
+ target.onlineStoreUrl='https://gear-shop.example.com/products/one';
+ assert.equal(read().online_store_publication_match,'different');
+});
+
 test('storefront audit never picks between conflicting same-product option and SKU targets',()=>{
  const raw=product(1,'one',{variants:[row(100,{sku:'A'}),row(101,{sku:'B',option1:'Blue'})]});
  const target=native(1,'one',[origin,'1'],{variants:[

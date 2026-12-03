@@ -50,7 +50,7 @@ function nativeVariant(id, shade, sku, barcode = '01234') {
 
 function nativeProduct(id, variants, {handle = 'rose', identity = marker(1)} = {}) {
   return {
-    id: gid('Product', id), updatedAt: stamp, handle, metafield: identity, status: 'ACTIVE', publishedAt: stamp,
+    id: gid('Product', id), updatedAt: stamp, handle, metafield: identity, status: 'ACTIVE', publishedAt: stamp, publishedOnlineStore: true,
     title: 'Rose', descriptionHtml: '<p>Rose</p>', vendor: 'Acme', productType: 'Face', tags: ['rose', 'pink'],
     seo: {title: 'Rose', description: 'Rose formula'}, media: connection([image()]), metafields: connection([]),
     options: [{name: 'Color', position: 1, optionValues: variants.map(row => ({name: row.selectedOptions[0].value}))}],
@@ -74,6 +74,18 @@ function destination(products, currencyCode = 'BDT') {
 }
 const source = (products, currency = 'BDT', fx = 1) => ({origin, currency, fx, products});
 const findVariant = (rows, sourceId) => rows.find(row => row.record === 'variant' && row.source_variant_id === sourceId);
+
+test('compares verified Online Store assignment independently of product status and URLs', () => {
+  const expected = sourceProduct([variant(11, 'Pink', 'ROSE-1')]);
+  const native = {...nativeProduct(101, [nativeVariant(111, 'Pink', 'ROSE-1')]), publishedOnlineStore: false, status: 'DRAFT'};
+  const read = () => compareCatalogAudit(source([expected]), destination([native]))[0];
+  assert.equal(read().publication_match, 'different');
+  assert.equal(read().shopify_online_store_published, false);
+  expected.raw.status = 'private';
+  assert.equal(read().publication_match, 'matched');
+  delete native.publishedOnlineStore;
+  assert.equal(read().publication_match, 'unverified');
+});
 
 test('reads effective stock and option changes with identical source timestamps', () => {
   const expected = sourceProduct([variant(11, 'Pink', 'ROSE-1')]);

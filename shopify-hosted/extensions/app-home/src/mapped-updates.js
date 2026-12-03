@@ -3,7 +3,7 @@ import {translate} from './i18n.js';
 import {publicHttps,descriptionHtml,normalizedCatalogTitle} from './catalog.js';
 import {sourceSeo,metadata} from './fidelity.js';
 import {wooInventoryPolicy,wooPages,wooProductKey} from './woo.js';
-import {linkSourceIdentity} from './admin.js';
+import {linkSourceIdentity,readOrderCatalog} from './admin.js';
 import {customerSourceTags,customerSourceConflict,unsupportedCustomerAddress} from './history-normalize.js';
 import {addressKey,customerAddressIndex,customerDistrictsMatch} from './customer-districts.js';
 export {addressKey};
@@ -234,6 +234,10 @@ export async function productLinkAction(payload,query,preview){
   if(required||p.updatedAt!==updatedAt)throw productLinkError('shopify_product_changed');
   return false;
  };
+ if(!preview){
+  const {productMappings}=await readOrderCatalog(query);
+  if(productMappings.has(value)&&productMappings.get(value)?.id!==id)throw productLinkError('source_identity_duplicate');
+ }
  if(await check(false))return null;
  return async()=>{
   if(!await linkSourceIdentity(query,id,value))throw Error(translate('z62'));

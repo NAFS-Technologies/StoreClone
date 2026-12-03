@@ -348,7 +348,14 @@ try{
        }
        else if(catalogAction&&query.startsWith('query StoreCloneCatalogCounts')){
          const count=includesAuditCollections()?exactCount(2):exactOne;
-         data={shop:auditShop,productsCount:storefrontRequested?exactOne:count,productVariantsCount:storefrontRequested?exactCount(2):count};
+         const productCount=storefrontRequested?exactOne:count;
+         data={shop:auditShop,productsCount:productCount,productVariantsCount:storefrontRequested?exactCount(2):count,
+          onlinePublished:productCount,onlineUnpublished:exactCount(0)};
+       }
+       else if(catalogAction&&query.startsWith('query StoreCloneCatalogPublication')){
+         if(!['published_status:published','published_status:unpublished'].includes(variables.filter))throw Error('Unexpected product publication filter');
+         const products=storefrontRequested?[storefrontProduct]:includesAuditCollections()?[catalogProduct,spareShopifyProduct]:[catalogProduct];
+         data={shop:auditShop,products:closedPage(variables.filter==='published_status:published'?products:[])};
        }
        else if(catalogAction&&query.startsWith('query StoreCloneCatalogProducts')){
          const product=sessionStorage.getItem('mock-legacy-catalog')==='yes'?{...catalogProduct,metafield:null}:catalogProduct;
@@ -1639,6 +1646,7 @@ try{
  await page.getByText('2 matched · 0 need review',{exact:true}).waitFor({state:'attached'});
  const baseline=await csvRows(catalogDownload);
  assert.deepEqual(baseline.map(row=>[row.record,row.ownership,row.match]),[['product','matched','matched'],['variant','matched','matched']]);
+ assert.deepEqual([baseline[0].shopify_online_store_published,baseline[0].publication_match],['true','matched']);
  assert.equal(baseline[1].available_quantity_match,'matched');
  assert.equal(await page.evaluate(()=>window.__catalogReads.some(read=>/^StoreClone(?:Collection|Redirect)/.test(read.name))),false);
  await page.evaluate(()=>{

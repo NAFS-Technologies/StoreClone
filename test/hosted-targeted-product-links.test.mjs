@@ -107,6 +107,7 @@ function fixture({more=0}={}){
    assert.equal(field.ownerId,appId);
    assert.equal(field.compareDigest,lock?.compareDigest??null);
    lock={value:field.value,compareDigest:String(++revision)};
+   if(JSON.parse(field.value).pending)state.onClaim?.();
    return {metafieldsSet:{metafields:[lock],userErrors:[]}};
   }
   if(document.startsWith('mutation StoreCloneLinkSource')){
@@ -173,6 +174,17 @@ test('unexpected Woo products reject preview before any mutation',async()=>{
  state.unsolicited=true;
  await assert.rejects(preview([11,22]));
  assert.deepEqual(mutations,[]);
+});
+
+test('product linking holds a competing Woo owner observed after the history claim',async()=>{
+ const f=fixture();
+ const plan=await f.preview([11]);
+ assert.equal(plan.rows[0].status,'ready');
+ f.state.onClaim=()=>{f.second.metafield={value:marker(11)};};
+ assert.deepEqual(selectedStatuses(await f.apply(plan)),[[11,'review']]);
+ assert.equal(f.first.metafield,null);
+ assert.equal(f.second.metafield.value,marker(11));
+ assert.deepEqual(f.links,[]);
 });
 
 test('stale Woo parents, variations, Shopify destination, scope, or catalog mapping reject apply',async()=>{

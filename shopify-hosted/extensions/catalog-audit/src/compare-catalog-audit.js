@@ -148,9 +148,8 @@ function sameOptions(expected, actual) {
 }
 
 function publication(status, product) {
-  const published = !!product.onlineStoreUrl || !!product.publishedAt;
-  if (status === 'publish') return published ? 'matched' : UNKNOWN;
-  if (['draft', 'pending', 'private'].includes(status)) return published ? 'different' : UNKNOWN;
+  if (status === 'publish') return field(true, product.publishedOnlineStore);
+  if (['draft', 'pending', 'private'].includes(status)) return field(false, product.publishedOnlineStore);
   return UNSUPPORTED;
 }
 
@@ -242,6 +241,7 @@ const productRow = (source, target, ownership) => ({
   source_product_id: source?.id ?? '', shopify_product_id: target?.id ?? '',
   source_status: source?.raw?.status ?? '', shopify_status: target?.status ?? '',
   shopify_published_at: target?.publishedAt ?? '',
+  shopify_online_store_published: target?.publishedOnlineStore ?? '',
   source_variation_evidence: source?.variationEvidence ?? '', source_variation_issue: source?.variationIssue ?? '',
   source_variant_count: incompleteVariants(source) ? '' : source?.variants?.length ?? '',
   shopify_variant_count: target?.variants?.length ?? '',
