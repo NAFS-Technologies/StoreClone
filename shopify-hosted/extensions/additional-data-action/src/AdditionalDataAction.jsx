@@ -6,6 +6,7 @@ import {translate} from '../../app-home/src/i18n.js';
 import {readState,unfinished} from '../../app-home/src/state.js';
 import {NativeAdditionalContext} from '../../app-home/src/native-additional-context.js';
 import {CustomerMigration} from './CustomerMigration.jsx';
+import {HistoricalOrderPilot} from './HistoricalOrderPilot.jsx';
 import {readCustomerMigration} from './customer-migration.js';
 
 export default async()=>render(<AdditionalDataAction/>,document.body);
@@ -13,7 +14,7 @@ export default async()=>render(<AdditionalDataAction/>,document.body);
 function AdditionalDataAction(){
  const [context,setContext]=useState(null),[error,setError]=useState(''),[attempt,retry]=useState(0);
  const [wooSession,setWooSession]=useState(null);
- const [customers,setCustomers]=useState(false);
+ const [view,setView]=useState('single-page');
 
  useEffect(()=>{
   let active=true;
@@ -29,8 +30,9 @@ function AdditionalDataAction(){
  },[attempt]);
 
  if(context){
-  if(customers)return <CustomerMigration {...context} wooSession={wooSession} setWooSession={setWooSession} onBack={()=>setCustomers(false)}/>;
-  const nativeControls={open:()=>setCustomers(true),checkWrite:async()=>{
+  if(view==='customers')return <CustomerMigration {...context} wooSession={wooSession} setWooSession={setWooSession} onBack={()=>setView('single-page')}/>;
+  if(view==='order-pilot')return <HistoricalOrderPilot {...context} wooSession={wooSession} setWooSession={setWooSession} onBack={()=>setView('single-page')}/>;
+  const nativeControls={open:()=>setView('customers'),openOrderPilot:()=>setView('order-pilot'),checkWrite:async()=>{
     if(await readCustomerMigration())throw Error('Resume the saved customer migration before importing another source page.');
   }};
   return <NativeAdditionalContext.Provider value={nativeControls}>

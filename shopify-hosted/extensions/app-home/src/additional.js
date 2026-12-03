@@ -843,6 +843,13 @@ async function action(plan,row,query,fetcher,preview){
   if(p.expectedRefund)throw review(translate('z5l'));
   if((p.expectedDiscount||p.couponCodes?.length)&&!p.input.discountCode)throw review(translate('z1e'));
   const {id:customer,state:customerState}=await historicalCustomer(p,plan.origin,query);
+  if(customerWitnessTarget&&plan.options?.exactOrderPilot){
+   const proof=await fingerprint([customer,customerState??null]);
+   if(preview){
+    row.orderCustomerProof=proof;
+    row.orderGuestContact=!customer&&!!(p.input.email||p.input.phone||p.input.billingAddress?.phone||p.input.shippingAddress?.phone);
+   }else if(row.orderCustomerProof!==proof)throw review(CUSTOMER_REVIEW);
+  }
   const lines=await historicalLines(plan,p.lineItems,query);
   if(standaloneAdditional&&(preview||row.orderVariantIds)){
    const ids=lines.map(line=>line.variantId??null);
@@ -861,6 +868,8 @@ async function action(plan,row,query,fetcher,preview){
     if(orderCustomerState(await readCustomerProfile(customer,query))!==customerState)throw Error(CUSTOMER_REVIEW);
    }
    const actual=await orderMoneyCheck(query,result.id);
+   if(customerWitnessTarget&&plan.options?.exactOrderPilot&&
+      (actual.sourceIdentifier!==tag||!actual.tags?.includes(tag)||!orderSourceMatch(actual,tag)))throw Error(translate('zx'));
    if(!orderMatches({...p,cancellation:false},actual)||order.closedAt&&Date.parse(order.closedAt)!==Date.parse(actual.closedAt))throw Error(translate('z1g'));
    if(!orderTransactionsMatch(order,actual))throw Error(translate('z1h'));
    if(!auditFieldsMatch(orderDetailChecks(order,actual)))throw Error(translate('z1g'));

@@ -1,0 +1,202 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {applyHistoricalOrders, parseHistoricalOrderIds, previewHistoricalOrders} from '../shopify-hosted/extensions/additional-data-action/src/historical-order-pilot.js';
+import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
+import {shopifyOrderIndexFixture} from './helpers/shopify-order-index-fixture.mjs';
+
+const conn=connection('https://pilot.example.com/shop','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
+const shop={id:'gid://shopify/Shop/1',myshopifyDomain:'pilot-qa.myshopify.com',currencyCode:'BDT'};
+const appId='gid://shopify/AppInstallation/1';
+const productId='gid://shopify/Product/8';
+const email='recipient-private@example.com';
+const time='2020-01-02T12:00:00';
+const page=nodes=>({nodes,pageInfo:{hasNextPage:false}});
+const bag=amount=>({shopMoney:{amount,currencyCode:'BDT'}});
+const sourceOrder=id=>({id,number:String(id),customer_id:0,currency:'BDT',status:'completed',date_created_gmt:'2020-01-01T12:00:00',
+ date_modified_gmt:time,date_paid_gmt:'2020-01-01T12:01:00',date_completed_gmt:'2020-01-01T12:02:00',
+ total:'10.00',total_tax:'0.00',discount_total:'0.00',shipping_total:'0.00',billing:{},shipping:{},
+ line_items:[{id:50+id,name:'Fixture item',sku:'PILOT',quantity:1,total:'10.00',subtotal:'10.00',total_tax:'0.00',product_id:8,variation_id:0}],
+ shipping_lines:[],fee_lines:[],refunds:[]});
+
+function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},atFinalScope=()=>{},badReadback=false,missingMarker=false}={}) {
+ const orders=[41,42,43].map(sourceOrder), destination=[], fields=new Map(), calls=[], reads=[], creates=[];
+ const product={id:8,name:'Fixture item',slug:'fixture',sku:'PILOT',type:'simple',virtual:false};
+ let installationId=appId, destinationShop=shop, variantId='gid://shopify/ProductVariant/8', customer=null;
+ const query=async(document,vars)=>{
+  const op=/^(query|mutation) (\w+)/.exec(document)?.[2];
+  calls.push(op);
+  if(op==='HistoryPermissions'&&JSON.parse(fields.get('history_pending_v1')?.value??'null')?.pending) atFinalScope();
+  const install={id:installationId,accessScopes:['write_customers','write_orders','read_all_orders'].map(handle=>({handle}))};
+  if(op==='ReadAppField')return {currentAppInstallation:{...install,metafield:fields.get(vars.key)??null}};
+  if(op==='HistoryPermissions')return {shop:destinationShop,currentAppInstallation:install};
+  const index=shopifyOrderIndexFixture(document,vars,destinationShop,destination);
+  if(index)return index;
+  if(op==='ProductHandles')return {products:page([{id:productId,handle:product.slug,metafield:{value:JSON.stringify([conn.url,'woo:8'])}}])};
+  if(op==='OrderDuplicateIdentity')return {orders:page(destination.filter(row=>vars.q.includes(row.sourceIdentifier)))};
+  if(op==='OrderDuplicateLegacy')return {orders:page([])};
+  if(op==='HistoryCustomer')return {customers:page(customer?[customer]:[])};
+  if(op==='HistoryVariants')return {product:{id:productId,hasOnlyDefaultVariant:true,metafield:{value:JSON.stringify([conn.url,'woo:8'])},
+   variants:page([{id:variantId,sku:product.sku,inventoryItem:{requiresShipping:true}}])}};
+  if(op==='WriteAppField'){
+   const [field]=vars.fields;
+   assert.equal(field.key,'history_pending_v1');
+   assert.equal(field.ownerId,installationId);
+   assert.equal(field.compareDigest,fields.get(field.key)?.compareDigest??null);
+   assert.doesNotMatch(field.value,/recipient-private|ck_|cs_|WooCommerce order number/);
+   const compareDigest='rev-'+calls.length;
+   fields.set(field.key,{value:field.value,compareDigest});
+   if(JSON.parse(field.value).pending)afterClaim();
+   return {metafieldsSet:{metafields:[{compareDigest}],userErrors:[]}};
+  }
+  if(op==='HistoryOrderCreate'){
+   creates.push(vars);
+   const order=vars.order,id='gid://shopify/Order/'+(100+creates.length);
+   const lines=order.lineItems.map(line=>({variant:{id:line.variantId},requiresShipping:line.requiresShipping,quantity:line.quantity,
+    currentQuantity:line.quantity,sku:line.sku,originalTotalSet:bag('10.00'),discountAllocations:[],taxLines:[],
+    customAttributes:line.properties.map(({name,value})=>({key:name,value}))}));
+   destination.push({id,updatedAt:'2021-01-01T12:01:00Z',tags:order.tags,sourceIdentifier:missingMarker?null:order.sourceIdentifier,
+    processedAt:order.processedAt,closedAt:order.closedAt,cancelledAt:null,currencyCode:'BDT',presentmentCurrencyCode:'BDT',
+    displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED',totalPriceSet:bag(badReadback?'11.00':'10.00'),
+    totalReceivedSet:bag('10.00'),netPaymentSet:bag('10.00'),totalRefundedSet:bag('0.00'),currentTotalPriceSet:bag('10.00'),totalTaxSet:bag('0.00'),
+    currentTotalTaxSet:bag('0.00'),transactions:order.transactions,transactionsCount:{count:1,precision:'EXACT'},
+    customAttributes:order.customAttributes,customer:null,email:order.email,phone:order.phone,
+    lineItems:page(lines),shippingLines:page([]),discountCodes:[]});
+   return {orderCreate:{order:{id,sourceIdentifier:order.sourceIdentifier,customer:null},userErrors:[]}};
+  }
+  if(op==='ImportedOrderMoney'||op==='OrderLineAudit')return {order:destination.find(row=>row.id===vars.id)};
+  assert.fail('Unexpected operation '+op);
+ };
+ const fetcher=async(url,init)=>{
+  const target=new URL(url),params=target.searchParams;
+  reads.push([target.pathname,params.get('include')]);
+  assert.equal(target.origin,'https://pilot.example.com');
+  assert.equal(init.method,'GET');
+  assert.equal(init.redirect,'error');
+  assert.equal(init.credentials,'omit');
+  assert.equal(init.cache,'no-store');
+  assert.equal(new Headers(init.headers).get('authorization'),'Basic '+btoa(conn.key+':'+conn.secret));
+  if(target.pathname==='/shop/wp-json/wc/v3/products')return Response.json([product],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+  assert.equal(target.pathname,'/shop/wp-json/wc/v3/orders');
+  assert.equal(params.get('page'),'1');
+  assert.equal(params.get('orderby'),'id');
+  assert.equal(params.get('order'),'asc');
+  assert.equal(params.get('per_page'),'100');
+  const ids=params.get('include').split(',').map(Number), rows=orders.filter(row=>ids.includes(row.id));
+  return sourceReply?.(rows,orders)??Response.json(rows,{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':'1'}});
+ };
+ const options={query,fetcher};
+ return {orders,product,calls,reads,creates,fields,destination,
+  preview:ids=>previewHistoricalOrders(conn,ids,options),
+  apply:(preview,ids,settings={})=>{confirm();return applyHistoricalOrders(preview,conn,{...options,confirmed:true,orderIds:ids,...settings});},
+  set install(id){installationId=id;},set shop(value){destinationShop=value;},set variant(id){variantId=id;},set customer(value){customer=value;}};
+}
+
+test('strictly parses and bounds an exact historical order selection',()=>{
+ assert.deepEqual(parseHistoricalOrderIds('42,41\n43'),[41,42,43]);
+ for(const invalid of ['', '01', '0', '2.5', '#41', '41 41', '1 2 3 4 5 6', '9007199254740992']){
+  assert.throws(()=>parseHistoricalOrderIds(invalid),/1 to 5 distinct/);
+ }
+});
+
+test('exact preview writes nothing, confirmation creates only a selected order and native replay agrees',async()=>{
+ const run=fixture();
+ run.orders[2].fee_lines=[{id:8,total:'1.00'}];
+ const preview=await run.preview([43,42,41]);
+ assert.deepEqual(preview.rows.map(row=>[row.sourceId,row.status]),[[41,'ready'],[42,'ready'],[43,'held']]);
+ assert.deepEqual(preview.counts,{ready:2,alreadyPresent:0,held:1});
+ assert.equal(run.fields.size,0);
+ assert.equal(run.creates.length,0);
+ assert.doesNotMatch(JSON.stringify(preview),/Installation|ck_|cs_|payload|Fixture item/);
+ await assert.rejects(run.apply(structuredClone(preview),[42]),/current exact order preview/);
+ await assert.rejects(run.apply(preview,[42,42]),/distinct/);
+ await assert.rejects(run.apply(preview,[43]),/ready orders/);
+ const result=await run.apply(preview,[42]);
+ assert.deepEqual(result.results,[{sourceId:42,status:'created',id:'gid://shopify/Order/101'}]);
+ assert.deepEqual(result.counts,{created:1,alreadyPresent:0,held:0,notAttempted:0});
+ assert.equal(run.creates[0].order.customAttributes.find(a=>a.key==='WooCommerce order number').value,'42');
+ assert.deepEqual(run.creates[0].options,{inventoryBehaviour:'BYPASS',sendReceipt:false,sendFulfillmentReceipt:false});
+ assert.deepEqual([...run.fields.keys()],['history_pending_v1']);
+ assert.equal(JSON.parse(run.fields.get('history_pending_v1').value).pending,null);
+ assert.ok(run.calls.includes('ImportedOrderMoney')&&run.calls.includes('OrderLineAudit'));
+ assert.ok(run.reads.filter(([path])=>path.endsWith('/orders')).every(([,ids])=>ids==='41,42,43'));
+ await assert.rejects(run.apply(preview,[41]),/current exact order preview/);
+ assert.deepEqual((await run.preview([42])).rows,[{sourceId:42,status:'already_present'}]);
+ assert.equal(run.creates.length,1);
+});
+
+test('rejects partial, ignored, replaced, unordered or malformed exact WooCommerce responses',async t=>{
+ const reply=(rows,total='2',status=200)=>Response.json(rows,{status,headers:{'X-WP-Total':total,'X-WP-TotalPages':'1'}});
+ for(const [label,sourceReply] of [
+  ['partial rows',rows=>reply(rows.slice(0,1),'1')],
+  ['include ignored',(_rows,all)=>reply(all,'3')],
+  ['same-size replacement',rows=>reply([rows[0],sourceOrder(43)])],
+  ['out of order',rows=>reply([...rows].reverse())],
+  ['invalid revision',rows=>reply([rows[0],{...rows[1],date_modified_gmt:'2020-02-31T12:00:00'}])],
+  ['partial HTTP',rows=>reply(rows,'2',206)],
+ ])await t.test(label,async()=>{
+  const run=fixture({sourceReply});
+  await assert.rejects(run.preview([41,42]),/could not be verified/);
+  assert.equal(run.fields.size,0);
+ });
+});
+
+test('preflight holds changed source content, dependency, variant, shop or installation before the first claim',async t=>{
+ for(const [label,alter] of [
+  ['source body without changing the revision',run=>{run.orders[0].customer_note='changed while review was open';}],
+  ['exact source dependency',run=>{run.product.name='changed product';}],
+  ['Shopify variant',run=>{run.variant='gid://shopify/ProductVariant/9';}],
+  ['Shopify store',run=>{run.shop={...shop,myshopifyDomain:'other.myshopify.com'};}],
+  ['Shopify installation',run=>{run.install='gid://shopify/AppInstallation/2';}],
+ ])await t.test(label,async()=>{
+  const run=fixture(), approved=await run.preview([41]);
+  alter(run);
+  await assert.rejects(run.apply(approved,[41]),/could not be verified/);
+  assert.equal(run.fields.size,0);
+  assert.equal(run.creates.length,0);
+ });
+});
+
+test('late customer association drift holds under the native claim and the preview discloses the guest contact possibility',async()=>{
+ let run;
+ run=fixture({afterClaim:()=>{run.customer={id:'gid://shopify/Customer/2',tags:[],defaultEmailAddress:{emailAddress:email}};}});
+ run.orders[0].billing={email};
+ const approved=await run.preview([41]);
+ assert.match(approved.guestContactCaveat,/may create a customer profile/);
+ assert.doesNotMatch(JSON.stringify(approved),/recipient-private|Customer\/2/);
+ assert.deepEqual((await run.apply(approved,[41])).results.map(row=>[row.sourceId,row.status]),[[41,'held']]);
+ assert.equal(run.creates.length,0);
+ assert.equal(JSON.parse(run.fields.get('history_pending_v1').value).pending,null);
+});
+
+test('late installation or shop drift stops the order create after the history claim',async t=>{
+ for(const field of ['shop','install'])await t.test(field,async()=>{
+  let run;
+  run=fixture({atFinalScope:()=>{
+   if(field==='shop')run.shop={...shop,myshopifyDomain:'other.myshopify.com'};
+   else run.install='gid://shopify/AppInstallation/2';
+  }});
+  const approved=await run.preview([41]);
+  await assert.rejects(run.apply(approved,[41]),/could not be verified/);
+  assert.equal(run.creates.length,0);
+ });
+});
+
+test('private GraphQL errors during approval or confirmation stay out of the user response',async()=>{
+ const run=fixture(), approved=await run.preview([41]);
+ const query=()=>{throw Error('Shopify error containing '+email+' and an untrusted address');};
+ const safe=error=>/could not be verified/.test(error.message)&&!error.message.includes(email);
+ await assert.rejects(previewHistoricalOrders(conn,[41],{query}),safe);
+ await assert.rejects(run.apply(approved,[41],{query}),safe);
+ assert.equal(run.fields.size,0);
+});
+
+test('uncertain native order readback keeps the ordinary pending claim and stops later selected orders',async t=>{
+ for(const check of ['badReadback','missingMarker'])await t.test(check,async()=>{
+  const run=fixture({[check]:true});
+  const confirmed=await run.apply(await run.preview([41,42]),[41,42]);
+  assert.deepEqual(confirmed.results.map(row=>[row.sourceId,row.status]),[[41,'held'],[42,'not_attempted']]);
+  assert.equal(run.creates.length,1);
+  assert.equal(JSON.parse(run.fields.get('history_pending_v1').value).pending.entity,'orders');
+  assert.ok(confirmed.results.every(row=>!row.id));
+ });
+});

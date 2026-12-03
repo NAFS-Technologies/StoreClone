@@ -193,7 +193,8 @@ try{
     tags:['scwoo-'+'0'.repeat(48)],codes:closedPage([{code:'synthetic-unlinked-coupon'}])}});
    const isLinkFixture=()=>additionalAction;
    const isCollectionFixture=()=>isLinkFixture()&&sessionStorage.getItem('mock-collection-preview')==='yes';
-   const isOrderAuditFixture=()=>orderPage||isLinkFixture()&&sessionStorage.getItem('mock-order-audit')==='yes';
+   const exactOrderPilotFixture=additionalAction&&sessionStorage.getItem('mock-exact-order-pilot')==='yes';
+   const isOrderAuditFixture=()=>orderPage||exactOrderPilotFixture||isLinkFixture()&&sessionStorage.getItem('mock-order-audit')==='yes';
    const customerAuditProfile={id:'gid://shopify/Customer/101',updatedAt:'2026-12-01T00:00:00Z',firstName:'Test',lastName:'Changed',tags:[customerAuditTag],defaultEmailAddress:{emailAddress:'fixture@example.com'},
     addressesV2:closedPage([{id:'gid://shopify/MailingAddress/101',address1:'District Fixture Road',city:'Dhaka',countryCodeV2:'BD',zip:'1207'}]),wooDistricts:null};
    const districtProfiles=[
@@ -408,7 +409,7 @@ try{
        else if((query.startsWith('query ReadAppField')&&variables.key==='woo_connection_v1'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:JSON.parse(localStorage.getItem('mock-woo-connection'))}};
        else if((query.startsWith('mutation WriteAppField')&&variables.fields[0].key==='woo_connection_v1')){const {value,compareDigest}=variables.fields[0];if(compareDigest!==(JSON.parse(localStorage.getItem('mock-woo-connection'))?.compareDigest??null))throw Error('Woo digest mismatch');const metafield={value,compareDigest:value};localStorage.setItem('mock-woo-connection',JSON.stringify(metafield));data={metafieldsSet:{metafields:[metafield],userErrors:[]}}}
        else if((query.startsWith('mutation WriteAppField')&&variables.fields[0].key==='workspace_v1')){const f=variables.fields[0];if(f.compareDigest!==digest)throw Error('Checkpoint digest mismatch');saved=JSON.parse(f.value);window.__saved=saved;digest='r'+(++rev);data={metafieldsSet:{metafields:[{compareDigest:digest}],userErrors:[]}}}
-       else if(query.startsWith('query HistoryPermissions'))data={shop,currentAppInstallation:{id:customerMigrationOwner,accessScopes:orderAction?historicalScopes:['write_customers','write_products','read_orders','read_all_orders','write_content',...(isCutover()?['write_orders']:[])].map(handle=>({handle}))}};
+       else if(query.startsWith('query HistoryPermissions'))data={shop,currentAppInstallation:{id:customerMigrationOwner,accessScopes:orderAction?historicalScopes:['write_customers','write_products','read_orders','read_all_orders','write_content',...(isCutover()||exactOrderPilotFixture?['write_orders']:[])].map(handle=>({handle}))}};
        else if(query.startsWith('query WooReconcilePages'))data={pages:closedPage(catalogAction?[auditPage]:wordpressPage?[wordpressPage]:[])};
        else if(query.startsWith('query WooReconcileArticles'))data={articles:closedPage([])};
        else if(query.startsWith('query WooMediaLookup')){
@@ -427,9 +428,10 @@ try{
        }
        else if(query.startsWith('query WooReconcileContent'))data={node:wordpressPage?.id===variables.id?wordpressPage:null};
        else if(query.startsWith('query OrderDuplicateIdentity')&&isOrderAuditFixture()){
-         if(!variables.q.includes(auditTag))throw Error('Unexpected WooCommerce order identity');
-         data={orders:{nodes:[auditIdentity],pageInfo:{hasNextPage:false}}};
+         if(!exactOrderPilotFixture&&!variables.q.includes(auditTag))throw Error('Unexpected WooCommerce order identity');
+         data={orders:closedPage(exactOrderPilotFixture?[]:[auditIdentity])};
        }
+       else if(exactOrderPilotFixture&&query.startsWith('query OrderDuplicateLegacy'))data={orders:closedPage([])};
        else if(query.startsWith('query ImportedOrderMoney')&&isOrderAuditFixture())data={order:{...auditIdentity,updatedAt:orderUpdated,processedAt:'2020-01-01T12:00:00Z',closedAt:'2020-01-02T12:00:00Z',currencyCode:'USD',presentmentCurrencyCode:'USD',displayFinancialStatus:'PENDING',displayFulfillmentStatus:'FULFILLED',totalPriceSet:money('10.00'),totalTaxSet:money('0.00'),currentTotalPriceSet:money('10.00'),currentTotalTaxSet:money('0.00'),totalReceivedSet:money('0.00'),totalRefundedSet:money('0.00'),netPaymentSet:money('0.00'),transactionsCount:{count:0,precision:'EXACT'},transactions:[],customer:null,billingAddress:null,lineItems:{nodes:[{variant:null}],pageInfo:{hasNextPage:false}}}};
        else if(query.startsWith('query OrderLineAudit')&&isOrderAuditFixture())data={order:{id:auditIdentity.id,updatedAt:orderUpdated,discountCodes:[],shippingLines:{nodes:[],pageInfo:{hasNextPage:false}},lineItems:{nodes:[{title:linkSource.name,quantity:1,currentQuantity:1,sku:linkSource.sku,requiresShipping:true,variant:null,customAttributes:[{key:'WooCommerce product ID',value:'87'},{key:'WooCommerce variation ID',value:''},{key:'Original subtotal',value:'10.00'}],originalTotalSet:money('10.00'),discountAllocations:[],taxLines:[]}],pageInfo:{hasNextPage:false}}}};
        else if(orderPage&&query.startsWith('query ImportedOrderLineEvidence')){
@@ -716,6 +718,18 @@ try{
        return new Response(JSON.stringify(rows.slice((page-1)*per,page*per)),{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':String(Math.ceil(rows.length/per))}});
      }
      if(url.includes('/wp-json/wc/v3/orders')&&isOrderAuditFixture()){
+       if(exactOrderPilotFixture){
+         const params=new URL(url).searchParams,include=params.get('include');
+         if(opts.method!=='GET'||opts.cache!=='no-store'||params.get('page')!=='1'||params.get('per_page')!=='100'||
+            params.get('orderby')!=='id'||params.get('order')!=='asc'||include!=='74,75')throw Error('Order pilot did not request only the exact IDs');
+         orderSourceReads.push({include});
+         const guest={id:74,number:'74',status:'pending',currency:'USD',date_created_gmt:'2020-02-03T12:00:00',
+          date_modified_gmt:'2020-02-03T12:00:00',customer_id:0,billing:{},shipping:{},total:'5.00',total_tax:'0.00',
+          shipping_total:'0.00',discount_total:'0.00',line_items:[{id:130,product_id:0,variation_id:0,name:'Fixture guest item',quantity:1,total:'5.00',subtotal:'5.00',total_tax:'0.00'}],
+          shipping_lines:[],refunds:[],coupon_lines:[],fee_lines:[]};
+         const feeOrder={...guest,id:75,number:'75',total:'6.00',fee_lines:[{id:251,name:'Private fixture fee',total:'1.00'}]};
+         return Response.json([guest,feeOrder],{headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
+       }
        const present={
         id:73,number:'73',status:'completed',currency:'USD',date_created_gmt:'2020-01-01T12:00:00',
         date_modified_gmt:'2020-01-02T12:00:00',date_paid_gmt:'2020-01-01T12:05:00',date_completed_gmt:'2020-01-02T12:00:00',
@@ -1921,7 +1935,32 @@ try{
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await page.evaluate(()=>{
   for(const key of ['mock-customer-migration','mock-customer-migration-fields','mock-customer-migration-profiles','mock-customer-migration-total','mock-customer-cohort-failures'])sessionStorage.removeItem(key);
+  sessionStorage.setItem('mock-exact-order-pilot','yes');
  });
+ await page.goto(base+'/additional-data-action');await heading('Additional WooCommerce data');
+ await action('Historical order pilot');await heading('Historical order pilot');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await field('WooCommerce order IDs','74, 74');
+ await action('Preview selected orders');
+ assert.equal(await page.locator('s-text-field[label="WooCommerce order IDs"]').getAttribute('error'),'Enter one to five different WooCommerce order IDs.');
+ assert.deepEqual(await page.evaluate(()=>window.__orderSourceReads),[]);
+ await field('WooCommerce order IDs','75, 74');
+ await action('Preview selected orders');
+ const pilotPanel=page.locator('s-admin-action[heading="Historical order pilot"]');
+ await pilotPanel.locator('s-section[heading="Review exact orders"],s-banner[tone="critical"]').waitFor({state:'attached'});
+ assert.match(await pilotPanel.innerText(),/1 ready · 0 already in Shopify · 1 for review/);
+ await page.getByText('WooCommerce order 75 · Needs review',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await page.locator('s-checkbox[label="Import WooCommerce order 74"]').evaluate(el=>el.checked),true);
+ assert.equal(await page.locator('s-button').filter({hasText:'Import one order'}).evaluate(el=>el.disabled),true);
+ await field('I confirm these orders and destination and have paused order automations',true);
+ await field('Import WooCommerce order 74',false);
+ assert.equal(await page.locator('s-button').filter({hasText:'Import one order'}).count(),0);
+ await field('Import WooCommerce order 74',true);
+ assert.equal(await page.locator('s-button').filter({hasText:'Import one order'}).evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>({orders:window.__orderSourceReads,writes:window.__writes})),{orders:[{include:'74,75'}],writes:[]});
+ await page.evaluate(()=>sessionStorage.removeItem('mock-exact-order-pilot'));
  await page.goto(base+'/cutover');await heading('Final cutover');
  await page.getByText('Audit all order dates. Back up the source, freeze edits and checkout, and pause automations.',{exact:true}).waitFor({state:'attached'});
  await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
