@@ -387,7 +387,7 @@ export function mappedGroups(p){
   p.patches.some(v=>typeof v.inventoryItem?.requiresShipping==='boolean')?['requiresShipping']:[],
   p.patches.some(v=>v.inventoryPolicy)?['inventoryPolicy']:[]);
 }
-export function selectMappedGroups(p,accept){
+export function selectMappedGroups(p,accept,acceptStockItem){
  const selected=(fields,test=accept)=>Object.fromEntries(Object.entries(fields??{}).filter(([k])=>test(k)));
  const q={...p,scalar:selected(p.scalar),before:selected(p.before)};
  q.patches=p.patches.flatMap(({id,inventoryItem,inventoryPolicy,...prices})=>{
@@ -398,6 +398,7 @@ export function selectMappedGroups(p,accept){
   return Object.keys(variant).length>1?[variant]:[];
  });
  for(const k of ['quantities','additions','images'])q[k]=accept(k==='quantities'?'stock':k)?p[k]||[]:[];
+ if(acceptStockItem)q.quantities=q.quantities.filter(q=>acceptStockItem(q.inventoryItemId));
  const signedItems=new Set(q.quantities.filter(q=>q.quantity<0).map(q=>q.inventoryItemId));
  q.variantBefore=p.variantBefore.map(v=>selected(v,k=>
   k==='inventoryPolicy'?accept(k)||signedItems.has(v.inventoryItemId):

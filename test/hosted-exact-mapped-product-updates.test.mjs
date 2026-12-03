@@ -205,6 +205,23 @@ test('requires complete ownership pages and avoids a second census for unchanged
 
 const previewStock=run=>run.preview([87],{options:{exactProductIds:[87],location:locationId,updateFields:{inventoryPolicy:false}}});
 const stockOnly=plan=>({...plan,records:plan.records.map(row=>({...row,payload:selectMappedGroups(row.payload,group=>group==='stock')}))});
+test('exact mapped selection retains the target quantity and policy while excluding a sibling quantity',()=>{
+ const target={inventoryItemId,locationId,quantity:6,changeFromQuantity:9};
+ const sibling={inventoryItemId:gid('InventoryItem',88),locationId,quantity:4,changeFromQuantity:5};
+ const policy={id:gid('ProductVariant',87),inventoryPolicy:'CONTINUE'};
+ const payload={
+  scalar:{title:'New title'},before:{title:'Old title'},patches:[policy],quantities:[target,sibling],
+  variantBefore:[{id:policy.id,inventoryItemId,inventoryPolicy:'DENY'},{id:gid('ProductVariant',88),inventoryItemId:sibling.inventoryItemId}],
+ };
+ const selected=selectMappedGroups(payload,()=>true,id=>id!==sibling.inventoryItemId);
+ assert.deepEqual(selected.quantities,[target]);
+ assert.deepEqual(selected.patches,[policy]);
+ assert.deepEqual(selected.scalar,payload.scalar);
+ assert.deepEqual(selected.variantBefore,payload.variantBefore);
+ assert.equal(selected.changeCount,3);
+ assert.deepEqual(payload.quantities,[target,sibling]);
+});
+
 const signedStock=(run,quantity,stockStatus,backorders='no')=>{
  Object.assign(run.source[0],{manage_stock:true,stock_quantity:quantity,stock_status:stockStatus,backorders});
 };
