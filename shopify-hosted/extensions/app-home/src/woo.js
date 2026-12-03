@@ -25,7 +25,8 @@ export function connection(source,key,secret){
 export function wooRead(conn,fetcher=fetch){
   const basic='Basic '+btoa(conn.key+':'+conn.secret);
   return async(path,params={})=>{
-    if(!/^(?:products(?:\/(?:categories|brands|reviews|\d+\/variations))?|settings\/(?:general\/woocommerce_(?:currency|calc_taxes)|products\/woocommerce_(?:weight|dimension)_unit|tax\/woocommerce_prices_include_tax)|orders(?:\/\d+\/refunds)?|customers|coupons|taxes(?:\/classes)?|shipping\/zones(?:\/\d+\/(?:locations|methods))?)$/.test(path))throw Error(translate('z78'));
+    if(!/^(?:products(?:\/(?:categories|brands|reviews|\d+\/variations))?|settings\/(?:general\/woocommerce_(?:currency|calc_taxes)|products\/woocommerce_(?:weight|dimension)_unit|tax\/woocommerce_prices_include_tax)|orders(?:\/\d+\/refunds)?|customers|coupons|taxes(?:\/classes)?|shipping\/zones(?:\/\d+\/(?:locations|methods))?)$/.test(path)&&
+       !((typeof STORECLONE_ORDER_AUDIT==='undefined'||STORECLONE_ORDER_AUDIT)&&path==='system_status'))throw Error(translate('z78'));
     const url=new URL(conn.url+'/wp-json/wc/v3/'+path);
     for(const [k,v] of Object.entries(params))url.searchParams.set(k,String(v));
     for(let attempt=0;attempt<4;attempt++){

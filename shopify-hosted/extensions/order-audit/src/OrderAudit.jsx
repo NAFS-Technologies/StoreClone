@@ -3,6 +3,7 @@ import {useEffect, useMemo, useRef, useState} from 'preact/hooks';
 import {WooConnect} from '../../app-home/src/WooConnect.jsx';
 import {csvDownloadUrl} from '../../app-home/src/workspace.js';
 import {prepareImportedOrderAuditCsv, prepareImportedOrderLineCsv, prepareOrderAuditCsv, prepareOrderContactAuditCsv} from './order-audit.js';
+import {prepareOrderWindowAuditCsv} from './order-window-audit.js';
 import {parseShopifyOrderReferenceIds, prepareShopifyOrderLineReferenceCsv, prepareShopifyOrderReferenceCsv} from './shopify-order-references.js';
 
 export default async () => render(<OrderAudit />, document.body);
@@ -13,6 +14,8 @@ function OrderAudit() {
   const [connection, setConnection] = useState(null);
   const [scope, setScope] = useState('all');
   const [referenceIds, setReferenceIds] = useState('');
+  const [modifiedAfter, setModifiedAfter] = useState('');
+  const [modifiedBefore, setModifiedBefore] = useState('');
   const [inputError, setInputError] = useState('');
   const [report, setReport] = useState(null);
   const [part, setPart] = useState(0);
@@ -24,6 +27,7 @@ function OrderAudit() {
   const linePreview = scope === 'lines';
   const references = scope === 'references';
   const shopifyLines = scope === 'shopify-lines';
+  const orderWindow = scope === 'window';
   const nativeReferences = references || shopifyLines;
   const canAudit = nativeReferences || !!connection;
   const contacts = report?.contacts;
@@ -57,11 +61,12 @@ function OrderAudit() {
     running.current = true;
     stop.current = false;
     setBusy(true);
-    setStatus(nativeReferences ? 'Checking Shopify order access' : 'Checking historical order access');
+    setStatus(nativeReferences ? 'Checking Shopify order access' : orderWindow ? 'Verifying the WooCommerce order datastore' : 'Checking historical order access');
     try {
-      const prepare = references ? prepareShopifyOrderReferenceCsv : contactPreview ? prepareOrderContactAuditCsv :
+      const prepare = orderWindow ? prepareOrderWindowAuditCsv : references ? prepareShopifyOrderReferenceCsv : contactPreview ? prepareOrderContactAuditCsv :
         linePreview ? prepareImportedOrderLineCsv : scope === 'imported' ? prepareImportedOrderAuditCsv : prepareOrderAuditCsv;
       const options = {
+        ...(orderWindow ? {modifiedAfter, modifiedBefore} : {}),
         stop: () => stop.current,
         progress: ({phase, done, total}) => {
           if (!active.current || stop.current) return;
@@ -69,6 +74,7 @@ function OrderAudit() {
             destination: 'Shopify order identities read',
             source: 'WooCommerce orders read',
             audit: 'Order comparisons completed',
+            details: 'Exact WooCommerce order IDs verified',
             scan: 'Shopify orders checked',
             verify: nativeReferences ? 'Shopify orders rechecked' : 'WooCommerce orders rechecked',
           }[phase];
@@ -94,11 +100,13 @@ function OrderAudit() {
     <s-stack gap="base">
       <s-paragraph>{references ? 'Check Shopify order lines for selected product or variant references and matching SKUs.' :
         shopifyLines ? 'Export Shopify order line IDs, SKUs, quantities, and native product and variant references.' :
+        orderWindow ? 'Preview WooCommerce order IDs modified in a UTC window of up to seven days. This read-only check requires a supported HPOS datastore.' :
         contactPreview ? 'Preview phone and shipping recovery for previously imported orders. This is a read-only check.' :
         linePreview ? 'Compare imported line items, variant links, quantities and amounts. The CSV contains record IDs and field verdicts.' :
         'Compare historical WooCommerce orders with this Shopify store. Keep this dialog open until the field audit is ready.'}</s-paragraph>
       <s-select label="Orders to audit" value={scope} disabled={busy} onChange={event => { setScope(event.currentTarget.value); clearReport(); }}>
         <s-option value="all">All historical WooCommerce orders</s-option>
+        <s-option value="window">WooCommerce order change window</s-option>
         <s-option value="imported">Previously imported StoreClone orders</s-option>
         <s-option value="lines">Imported order line items</s-option>
         <s-option value="contacts">Order contact recovery preview</s-option>
@@ -112,9 +120,15 @@ function OrderAudit() {
           onInput={event => { setReferenceIds(event.currentTarget.value); clearReport(); }} /> :
         shopifyLines ? null : connection ? <s-text>Source {connection.url}</s-text> :
           <WooConnect disabled={busy} source={source} setSource={setSource} session={session} setSession={setSession} onConnect={setConnection} />}
+      {orderWindow && connection && <>
+        <s-text-field label="Modified from (UTC, inclusive)" value={modifiedAfter} placeholder="YYYY-MM-DDTHH:mm:ssZ" disabled={busy}
+          onInput={event => { setModifiedAfter(event.currentTarget.value); clearReport(); }} />
+        <s-text-field label="Modified before (UTC, exclusive)" value={modifiedBefore} placeholder="YYYY-MM-DDTHH:mm:ssZ" disabled={busy}
+          onInput={event => { setModifiedBefore(event.currentTarget.value); clearReport(); }} />
+      </>}
       {busy && <s-text>{status}</s-text>}
       {report && <>
-        {references ? <>
+        {orderWindow ? <s-text>{report.count} modified orders verified · {report.pages} pages per pass · {report.sourceTotal} source orders · WooCommerce {report.sourceVersion} HPOS</s-text> : references ? <>
           <s-text>{report.orderCount} Shopify orders checked · {report.lineCount} order lines checked · {report.matchingOrderCount} orders with matching references</s-text>
           <s-text>{report.unlinkedSkuLineCount} unlinked lines with matching SKUs · {report.otherVariantSkuLineCount} lines with matching SKUs on other variants</s-text>
         </> : shopifyLines ?
@@ -143,12 +157,12 @@ function OrderAudit() {
           {report.files.length > 1 && <s-select label={nativeReferences ? 'Order reference CSV file' : linePreview ? 'Order line CSV file' : 'Order audit CSV file'} value={String(part)} onChange={event => setPart(Number(event.currentTarget.value))}>
             {report.files.map((row, index) => <s-option key={row.name} value={String(index)}>File {index + 1} · {row.rows} {nativeReferences || linePreview ? 'order lines' : 'orders'}</s-option>)}
           </s-select>}
-          <s-button href={href} download={file.name}>{shopifyLines ? 'Download Shopify order line references CSV' : references ? 'Download order reference CSV' : linePreview ? 'Download order line CSV' : 'Download order audit CSV'}</s-button>
+          <s-button href={href} download={file.name}>{orderWindow ? 'Download order window CSV' : shopifyLines ? 'Download Shopify order line references CSV' : references ? 'Download order reference CSV' : linePreview ? 'Download order line CSV' : 'Download order audit CSV'}</s-button>
         </>}
       </>}
     </s-stack>
-    {canAudit && <s-button slot="primary-action" variant="primary" disabled={busy || references && !referenceIds.trim()} loading={busy} onClick={audit}>
-      {shopifyLines ? 'Audit Shopify order lines' : references ? 'Audit Shopify order references' : contactPreview ? 'Preview order contact recovery' :
+    {canAudit && <s-button slot="primary-action" variant="primary" disabled={busy || references && !referenceIds.trim() || orderWindow && (!modifiedAfter.trim() || !modifiedBefore.trim())} loading={busy} onClick={audit}>
+      {orderWindow ? 'Preview order change window' : shopifyLines ? 'Audit Shopify order lines' : references ? 'Audit Shopify order references' : contactPreview ? 'Preview order contact recovery' :
         linePreview ? 'Audit imported order lines' : scope === 'imported' ? 'Audit previously imported orders' : 'Audit all historical orders'}
     </s-button>}
     <s-button slot="secondary-actions" onClick={() => { stop.current = true; globalThis.shopify.close(); }}>Close</s-button>
