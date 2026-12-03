@@ -507,7 +507,12 @@ try{
        else if(customerAction&&query.startsWith('query WooBulkCustomerLatest'))data={customers:{nodes:[{id:customerAuditProfile.id}]}};
        else if(customerAction&&query.startsWith('query WooBulkCustomerCount')){if(variables.q!=='id:<=101')throw Error('Unbounded customer count');data={customersCount:{count:1,precision:'EXACT'}};}
        else if(customerAction&&query.startsWith('query WooBulkCustomerIdentities')){if(variables.q!=='id:<=101')throw Error('Unbounded customer index');data={customers:{nodes:[customerAuditProfile],pageInfo:{hasNextPage:false}}};}
-       else if(customerAction&&query.startsWith('query WooCustomerAuditProfiles')){if(JSON.stringify(variables.ids)!==JSON.stringify([customerAuditProfile.id]))throw Error('Unexpected customer audit lookup');data={nodes:[customerAuditProfile]};}
+       else if(customerAction&&query.startsWith('query WooCustomerAuditProfiles')){
+        if(JSON.stringify(variables.ids)!==JSON.stringify([customerAuditProfile.id]))throw Error('Unexpected customer audit lookup');
+        const profile=sessionStorage.getItem('mock-customer-page-address-detail')==='yes'
+         ? {...customerAuditProfile,defaultAddress:{id:customerAuditProfile.addressesV2.nodes[0].id}} : customerAuditProfile;
+        data={nodes:[profile]};
+       }
        else if(query.startsWith('mutation HistoryCustomerCreate')){const input=variables.input;writes.push({customer:true});customer={id:'gid://shopify/Customer/1',firstName:input.firstName,lastName:input.lastName,tags:input.tags,defaultEmailAddress:{emailAddress:input.email},addressesV2:{nodes:input.addresses,pageInfo:{hasNextPage:false}}};data={customerCreate:{customer:{id:customer.id},userErrors:[]}}}
        else if(query.startsWith('query StockLocations'))data={locations:{
         nodes:catalogAction?[{id:warehouse,name:'Audit warehouse',isActive:true},{id:'gid://shopify/Location/45',name:'Other warehouse',isActive:true}]:[],
@@ -664,6 +669,10 @@ try{
        const params=new URL(url).searchParams,per=Number(params.get('per_page')),page=Number(params.get('page'));
        const billing=customerAction||districtAction?{address_1:'District Fixture Road',city:'Dhaka',country:'BD',state:'BD-13',postcode:'1207'}:{};
        let rows=[{id:1,email:'fixture@example.com',first_name:'Test',last_name:'Person',billing,shipping:{}}];
+       if(customerAction&&sessionStorage.getItem('mock-customer-page-address-detail')==='yes'){
+        if(page!==1||per!==100||params.get('order')!=='asc'||params.has('_fields'))throw Error('Detailed customer audit scanned outside the exact source page');
+        (window.__customerDetailSource??=[]).push(page);
+       }
        if(customerMigrationFixture){
         const descending=params.get('order')==='desc',thin=params.get('_fields');
         if(opts.cache!=='no-store'||params.get('orderby')!=='id'||(descending?(per!==1||thin!=='id'):
@@ -1098,8 +1107,25 @@ try{
  assert.equal(customerAudit.shipping_district_metadata_match,'');
  assert.doesNotMatch(customerAuditCsv,/fixture@example\.com|Changed|Customer\/101/);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
- await field('Audit scope','missing');
+ await page.evaluate(()=>sessionStorage.setItem('mock-customer-page-address-detail','yes'));
+ await field('Audit scope','page-details');
  await customerDownload.waitFor({state:'detached'});
+ await action('Audit source page addresses');
+ await page.getByText('Page 1 of 1 · 1 of 1 WooCommerce customers · 1 in Shopify',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('Source identity conflicts are checked within this page.',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('Matched district-free address and missing metadata · 1',{exact:true}).waitFor({state:'attached'});
+ const pageDetailDownload=page.locator('s-button[download="storeclone-customer-audit-page-1-1.csv"]');
+ const [pageDetailRow]=await csvRows(pageDetailDownload);
+ assert.equal(pageDetailRow.source_customer_hash,bulkAuditRow.source_customer_hash);
+ assert.equal(pageDetailRow.billing_district_address_match,'matched');
+ assert.equal(pageDetailRow.district_metadata_backfill,'binding_verified');
+ assert.equal(pageDetailRow.billing_default_address,'matched');
+ assert.equal(pageDetailRow.billing_address_line_1_match,'matched');
+ assert.equal(pageDetailRow.billing_address_province_match,'review');
+ assert.deepEqual(await page.evaluate(()=>({pages:window.__customerDetailSource,writes:window.__writes})),{pages:[1,1],writes:[]});
+ await page.evaluate(()=>sessionStorage.removeItem('mock-customer-page-address-detail'));
+ await field('Audit scope','missing');
+ await pageDetailDownload.waitFor({state:'detached'});
  const missingDownload=page.locator('s-button[download="storeclone-customers-1.csv"]').filter({hasText:'Download customer CSV'});
  await action('Prepare missing customer CSV');
  await page.getByText('0 ready · 1 existing',{exact:true}).waitFor({state:'attached'});
@@ -1952,6 +1978,7 @@ try{
  await pilotPanel.locator('s-section[heading="Review exact orders"],s-banner[tone="critical"]').waitFor({state:'attached'});
  assert.match(await pilotPanel.innerText(),/1 ready · 0 already in Shopify · 1 for review/);
  await page.getByText('WooCommerce order 75 · Needs review',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('Source payment pending · Source order unfulfilled',{exact:true}).waitFor({state:'attached'});
  assert.equal(await page.locator('s-checkbox[label="Import WooCommerce order 74"]').evaluate(el=>el.checked),true);
  assert.equal(await page.locator('s-button').filter({hasText:'Import one order'}).evaluate(el=>el.disabled),true);
  await field('I confirm these orders and destination and have paused order automations',true);

@@ -122,6 +122,7 @@ export function HistoricalOrderPilot({identity, disabled, wooSession, setWooSess
             {row.status === 'ready' ? <s-checkbox label={`Import WooCommerce order ${row.sourceId}`} checked={selected.has(row.sourceId)}
               disabled={!!busy || disabled} onChange={event => select(row.sourceId, event.currentTarget.checked)}/> :
               <s-text>WooCommerce order {row.sourceId} · {statusLabels[row.status]}</s-text>}
+            {row.sourceStatus && <s-text>Source payment {row.sourceStatus.paid?'paid':'pending'} · Source order {row.sourceStatus.fulfilled?'fulfilled':'unfulfilled'}</s-text>}
             {row.reason && <s-text>{row.reason}</s-text>}
           </s-stack>)}
           {selected.size > 0 && <>

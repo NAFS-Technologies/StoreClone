@@ -473,6 +473,102 @@ test('targeted audit validates the full source page and checks only the five sam
  }}),/Destination changed/);
 });
 
+test('detailed page audit verifies unique projected address components and the native default without granting backfill eligibility',async()=>{
+ const billing={first_name:'Private Recipient',last_name:'Fixture',address_1:'Private Billing',city:'Dhaka',state:'BD-13',country:'BD',postcode:'1207'};
+ const rows=Array.from({length:8},(_,index)=>customer(101+index,`detailed-${index}@example.test`));
+ for(const [i,row] of rows.slice(0,3).entries())row.billing={...billing,phone:`0175555500${i}`};
+ rows[4].email=rows[3].email;
+ rows[6].billing=rows[7].billing=billing;
+ const profiles=await Promise.all([...rows.slice(0,4),...rows.slice(6)].map(async (row,i)=>{
+  const marker=await tag(row.id),{input,addresses}=normalizeCustomer(row,marker);
+  const nodes=addresses.map(({provinceCode,countryCode,...address})=>({
+   ...address,countryCodeV2:countryCode,id:`gid://shopify/MailingAddress/${1000+i}`
+  }));
+  if(i===1)nodes.push({...nodes[0],address1:'Private Other',id:'gid://shopify/MailingAddress/2001'});
+  if(i===2)nodes.push({...nodes[0],id:'gid://shopify/MailingAddress/2002'});
+  const tags=row.id===107?[]:row.id===108?[marker,marker]:[marker];
+  return {...destination(row.id,row.email,input.phone,tags),updatedAt:'2020-01-01T12:00:00Z',wooDistricts:null,
+   defaultAddress:{id:nodes[i===1?1:0]?.id},addressesV2:{nodes,pageInfo:{hasNextPage:false}}};
+ }));
+ const queries=shopQuery(profiles),reads=[],nativeBatches=[],progress=[];
+ const report=await prepareCustomerAuditCsv(conn,{
+  page:2,includeBackfillData:true,
+  query:(document,variables)=>{
+   assert.match(document,/^query /);
+   if(!document.startsWith('query WooCustomerAuditProfiles'))return queries(document,variables);
+   nativeBatches.push(variables.ids);
+   return {nodes:variables.ids.map(id=>profiles.find(profile=>profile.id===id))};
+  },
+  fetcher:async(url,options)=>{
+   const {searchParams}=new URL(url);
+   assert.deepEqual(Object.fromEntries(searchParams),{page:'2',per_page:'100',orderby:'id',order:'asc'});
+   assert.equal(options.method,'GET');
+   assert.equal(options.cache,'no-store');
+   reads.push(url);
+   return wooResponse(rows,108);
+  },
+  sourceProgress:(done,total)=>progress.push([done,total]),
+ });
+ assert.equal(reads.length,2);
+ assert.deepEqual(nativeBatches,[[...profiles.slice(0,3),profiles[4]].map(row=>row.id)]);
+ assert.deepEqual(progress,[[8,8]]);
+ assert.deepEqual(report.scope,{page:2,pages:2,sourcePopulation:108,sourceDuplicateEvidence:'page_only'});
+ assert.deepEqual(report.counts,{source:8,destination:6,matched:0,missing:1,review:7});
+ assert.deepEqual(report.districtBackfill,{eligible:0,address_missing:0,address_review:1,metadata_present:0,metadata_unverified:0,binding_verified:2});
+ assert.equal(report.files[0].name,'storeclone-customer-audit-page-2-1.csv');
+ const [header,...lines]=report.files[0].csv.trimEnd().split('\r\n');
+ const columns=header.split(',');
+ assert.equal(columns.length,37);
+ const fields=lines.map(line=>Object.fromEntries(line.replaceAll('"','').split(',').map((value,index)=>[columns[index],value])));
+ for(const [i,record] of fields.entries())assert.equal(record.source_customer_hash,await fingerprint([conn.url,'customers',rows[i].id]));
+ for(const record of fields.slice(0,2)){
+  assert.equal(record.source_link_match,'matched');
+  assert.equal(record.billing_district_address_match,'matched');
+  assert.equal(record.billing_district_metadata_match,'missing');
+  assert.equal(record.district_metadata_backfill,'binding_verified');
+  assert.equal(record.billing_address_match,'review');
+  assert.equal(record.billing_address_province_match,'review');
+  for(const key of ['first_name','last_name','line_1','city','country','postcode','phone'])assert.equal(record[`billing_address_${key}_match`],'matched');
+ }
+ assert.deepEqual(fields.map(row=>row.billing_default_address),['matched','different','review','','','','','']);
+ assert.equal(fields[2].billing_address_postcode_match,'');
+ assert.equal(fields[2].billing_district_address_match,'review');
+ assert.deepEqual(fields.slice(3).map(row=>[row.match,row.source_link_match]),[['review',''],['review',''],['missing',''],['review','missing'],['review','']]);
+ assert.deepEqual(fields.slice(6).map(row=>[row.billing_district_address_match,row.district_metadata_backfill]),[['',''],['','']]);
+ assert.doesNotMatch(JSON.stringify(report),/example\.test|Private |gid:\/\/|"1207"|BD-13|017555/);
+});
+
+test('detailed page audit rejects source body and population drift and stale destination profile evidence',async()=>{
+ const rows=Array.from({length:100},(_,i)=>customer(i+1,`drift-${i}@example.test`));
+ const profile={...destination(1,rows[0].email,null,[await tag(1)]),updatedAt:'2020-01-01T12:00:00Z',
+  addressesV2:{nodes:[],pageInfo:{hasNextPage:false}},defaultAddress:null,wooDistricts:null};
+ const queries=shopQuery([profile]);
+ for(const drift of ['body','population','profile revision','profile tag','shop']){
+  let sourceReads=0,permissionReads=0;
+  await assert.rejects(prepareCustomerAuditCsv(conn,{
+   page:1,
+   query:(document,variables)=>{
+    assert.match(document,/^query /);
+    if(document.startsWith('query WooCustomerAuditProfiles')){
+     assert.deepEqual(variables.ids,[profile.id]);
+     return {nodes:[{...profile,...(drift==='profile revision'?{updatedAt:'2020-01-02T12:00:00Z'}:{}),...(drift==='profile tag'?{tags:[]}:{})}]};
+    }
+    if(document.startsWith('query HistoryPermissions')&&++permissionReads===2&&drift==='shop'){
+     return {shop:{myshopifyDomain:'other.myshopify.com'},currentAppInstallation:{accessScopes:[{handle:'write_customers'}]}};
+    }
+    return queries(document,variables);
+   },
+   fetcher:async()=>{
+    const second=++sourceReads===2;
+    return wooResponse(second&&drift==='body'?[{...rows[0],first_name:'Changed on reread'},...rows.slice(1)]:rows,
+     second&&drift==='population'?106:105);
+   },
+  }),/changed|pagination exceeds scan limit/i,drift);
+  assert.equal(sourceReads,drift.startsWith('profile ')?1:2,drift);
+ }
+ await assert.rejects(prepareCustomerAuditCsv(conn,{page:0,query:()=>assert.fail('invalid page read Shopify')}),/select a source page/i);
+});
+
 test('targeted audit verifies Bangladesh district metadata separately from native address fields',async()=>{
  const billing={address_1:'Private District Billing',city:'Dhaka',postcode:'1207',country:'BD',state:'BD-13'};
  const shipping={...billing,address_1:'Private District Shipping',state:'BD-04'};

@@ -26,7 +26,8 @@ function CustomerAudit(){
  const active=useRef(true);
  const stop=useRef(false);
  const running=useRef(false);
- const pageMode=scope==='page',missingMode=scope==='missing',postcodeMode=scope==='postcodes',pageNumber=Number(page);
+ const pageMode=scope==='page',detailMode=scope==='page-details',missingMode=scope==='missing',postcodeMode=scope==='postcodes',pageNumber=Number(page);
+ const pageScoped=pageMode||detailMode;
  const validPage=Number.isSafeInteger(pageNumber)&&pageNumber>=1&&pageNumber<=10000;
  const districtBackfill=report?.districtBackfill;
  const file=report?.files?.[part];
@@ -45,7 +46,7 @@ function CustomerAudit(){
  }
 
  async function audit(){
-  if(!connection||running.current||pageMode&&!validPage)return;
+  if(!connection||running.current||pageScoped&&!validPage)return;
   running.current=true;
   stop.current=false;
   setBusy(true);
@@ -62,11 +63,11 @@ function CustomerAudit(){
     if(active.current&&!stop.current)setPreview(next);
    }else{
     const prepare=missingMode?prepareMissingCustomerCsv:postcodeMode?prepareBangladeshPostcodeCoverage:prepareCustomerAuditCsv;
-    const next=await prepare(connection,options);
+    const next=await prepare(connection,detailMode?{...options,page:pageNumber}:options);
     if(active.current&&!stop.current)setReport(next);
    }
   }catch(cause){
-   if(active.current&&!stop.current)setError(cause?.message||'The customer audit could not finish.');
+   if(active.current&&!stop.current)setError(cause instanceof Error?cause.message:'The customer audit could not finish.');
   }finally{
    running.current=false;
    if(active.current)setBusy(false);
@@ -100,12 +101,13 @@ function CustomerAudit(){
     <s-select label="Audit scope" value={scope} disabled={busy} onChange={event=>{setScope(event.currentTarget.value);resetReport()}}>
      <s-option value="all">All customers</s-option>
      <s-option value="page">Source page</s-option>
+     <s-option value="page-details">Source page with address details</s-option>
      <s-option value="missing">Missing customers</s-option>
      <s-option value="postcodes">Bangladesh postcode coverage</s-option>
     </s-select>
-    {pageMode&&<>
+    {pageScoped&&<>
      <s-number-field label="Source page" value={page} min={1} max={10000} disabled={busy} onInput={event=>{setPage(event.currentTarget.value);resetReport()}}/>
-     <s-checkbox label="Sample five records" checked={demo} disabled={busy} onChange={event=>{setDemo(event.currentTarget.checked);resetReport()}}/>
+     {pageMode&&<s-checkbox label="Sample five records" checked={demo} disabled={busy} onChange={event=>{setDemo(event.currentTarget.checked);resetReport()}}/>}
     </>}
     {busy&&<s-text>{progress}</s-text>}
     {preview&&<>
@@ -127,7 +129,10 @@ function CustomerAudit(){
       <s-text>Address records with shared postcodes · Dhaka {report.overlap.dhakaAddresses} · Other known districts {report.overlap.outsideAddresses}</s-text>
      </>}
      {report.counts&&<>
-      <s-text>{report.counts.source} source · {report.counts.destination} in Shopify</s-text>
+      {report.scope?<>
+       <s-text>Page {report.scope.page} of {report.scope.pages} · {report.counts.source} of {report.scope.sourcePopulation} WooCommerce customers · {report.counts.destination} in Shopify</s-text>
+       <s-text>Source identity conflicts are checked within this page.</s-text>
+      </>:<s-text>{report.counts.source} source · {report.counts.destination} in Shopify</s-text>}
       {missingMode?<>
        <s-text>{report.counts.eligible} ready · {report.counts.existing} existing</s-text>
        <s-text>{report.counts.conflicts} identity conflicts · {report.counts.multipleAddresses} with multiple addresses · {report.counts.invalid} unsupported</s-text>
@@ -140,8 +145,9 @@ function CustomerAudit(){
       </>:<s-text>{report.counts.matched} matched · {report.counts.missing} missing · {report.counts.review} review</s-text>}
      </>}
      {districtBackfill&&Object.values(districtBackfill).some(Boolean)&&<s-stack gap="small">
-      <s-text type="strong">District metadata preview</s-text>
-      <s-text>Customers eligible for district metadata · {districtBackfill.eligible}</s-text>
+      <s-text type="strong">{report.scope?'District address checks':'District metadata preview'}</s-text>
+      {report.scope?<s-text>Matched district-free address and missing metadata · {districtBackfill.binding_verified}</s-text>:
+       <s-text>Customers eligible for district metadata · {districtBackfill.eligible}</s-text>}
       {!!districtBackfill.address_missing&&<s-text>{districtBackfill.address_missing} lack an exact address match</s-text>}
       {!!districtBackfill.address_review&&<s-text>{districtBackfill.address_review} have ambiguous address matches</s-text>}
       {!!districtBackfill.metadata_present&&<s-text>{districtBackfill.metadata_present} have existing metadata to review</s-text>}
@@ -158,8 +164,8 @@ function CustomerAudit(){
   </s-stack>
   {connection&&(preview?<s-button slot="primary-action" variant="primary"
     disabled={excluded.size>=preview.records.length||!!report} onClick={prepareSelection}>Prepare selected CSV</s-button>:
-    <s-button slot="primary-action" variant="primary" disabled={busy||pageMode&&!validPage}
-      loading={busy} onClick={audit}>{pageMode?'Scan source page':missingMode?'Prepare missing customer CSV':postcodeMode?'Check postcode coverage':'Audit all customers'}</s-button>)}
+    <s-button slot="primary-action" variant="primary" disabled={busy||pageScoped&&!validPage}
+      loading={busy} onClick={audit}>{pageMode?'Scan source page':detailMode?'Audit source page addresses':missingMode?'Prepare missing customer CSV':postcodeMode?'Check postcode coverage':'Audit all customers'}</s-button>)}
   <s-button slot="secondary-actions" onClick={()=>{stop.current=true;globalThis.shopify.close()}}>Close</s-button>
  </s-admin-action>;
 }

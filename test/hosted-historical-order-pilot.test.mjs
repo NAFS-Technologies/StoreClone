@@ -103,6 +103,8 @@ test('exact preview writes nothing, confirmation creates only a selected order a
  run.orders[2].fee_lines=[{id:8,total:'1.00'}];
  const preview=await run.preview([43,42,41]);
  assert.deepEqual(preview.rows.map(row=>[row.sourceId,row.status]),[[41,'ready'],[42,'ready'],[43,'held']]);
+ assert.deepEqual(preview.rows[0].sourceStatus,{paid:true,fulfilled:true});
+ assert.equal(preview.rows[2].sourceStatus,undefined);
  assert.deepEqual(preview.counts,{ready:2,alreadyPresent:0,held:1});
  assert.equal(run.fields.size,0);
  assert.equal(run.creates.length,0);

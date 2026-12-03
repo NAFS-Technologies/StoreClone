@@ -118,7 +118,11 @@ export async function previewHistoricalOrders(conn, orderIds, {query=adminQuery,
       guestContact ||= row.orderGuestContact===true;
     }
     counts[status==='already_present'?'alreadyPresent':status]++;
-    return {sourceId,status,...(status==='held'?{reason:held}:{})};
+    const sourceStatus=status==='ready'?{
+      paid:row.payload.input.financialStatus==='PAID',
+      fulfilled:row.payload.input.fulfillmentStatus==='FULFILLED',
+    }:undefined;
+    return {sourceId,status,...(status==='held'?{reason:held}:{}),...(sourceStatus?{sourceStatus}:{})};
   });
   const preview={shop:shopOf(plan.shop),origin:source.url,rows,counts,...(guestContact?{guestContactCaveat:caveat}:{})};
   approvals.set(preview,{plan,ids,ready,ownerId});

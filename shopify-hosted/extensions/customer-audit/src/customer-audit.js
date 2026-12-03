@@ -1,5 +1,5 @@
 import {adminQuery} from '../../app-home/src/admin.js';
-import {customerAudit,pageCheck,sourcePage,verifyAccess} from '../../app-home/src/additional.js';
+import {customerAudit,pageCheck,sourcePage,sourcePageFingerprint,verifyAccess} from '../../app-home/src/additional.js';
 import {checkStop,customerCohort,customerIndex,emailKey,IDENTITIES,incomplete,MAX_BYTES,phoneKey,tagKey} from '../../app-home/src/customer-bulk.js';
 import {customerSourceTags,normalizeCustomer,unmappedCustomerAuditFields} from '../../app-home/src/history-normalize.js';
 import {addressKey,customerAddressIndex,customerDistrictAudit,emptyDistrictChecks,reviewDistrictChecks} from '../../app-home/src/customer-districts.js';
@@ -30,7 +30,7 @@ export function districtAddressEvidence(profile,entry,role,index){
   return {status:'review'};
 }
 
-function customerAddressAudit(row,profile){
+function customerAddressAudit(row,profile,detailedPage){
   const fields={},index=customerAddressIndex(profile),defaultId=profile.defaultAddress?.id;
   for(const [i,role] of ROLES.entries()){
     const address=row.payload.roles[i];
@@ -38,7 +38,8 @@ function customerAddressAudit(row,profile){
     const defaultKey=`${role}_default_address`;
     fields[defaultKey]='review';
     if(!index||row.unmapped[`${role}_address_match`])continue;
-    const projected=row.checks[`${role}_district_metadata_match`]==='matched';
+    const projected=row.checks[`${role}_district_metadata_match`]==='matched'||
+      detailedPage&&row.backfill[`${role}_district_address_match`]==='matched';
     const id=projected?districtAddressEvidence(profile,row,role,index).id:index.get(addressKey(address));
     if(!uniqueMailingAddress(profile,id))continue;
     if(profile.defaultAddress===null)fields[defaultKey]='missing';
@@ -72,8 +73,12 @@ function districtBackfillEvidence(entry,profile,checks){
   return fields;
 }
 
-export async function readCustomerAuditPage(conn,{page=1,demo=false,query=adminQuery,fetcher=fetch,progress=()=>{},stop=()=>false}={}){
+function checkPageNumber(page){
   if(!Number.isSafeInteger(page)||page<1||page>10000)throw Error(translate('zg'));
+}
+
+export async function readCustomerAuditPage(conn,{page=1,demo=false,query=adminQuery,fetcher=fetch,progress=()=>{},stop=()=>false}={}){
+  checkPageNumber(page);
   checkStop(stop);
   const shop=await verifyAccess(query,'customers_audit');
   const response=await sourcePage(conn,'customers',page,fetcher);
@@ -98,7 +103,7 @@ export async function readCustomerAuditProfiles(query,ids){
   return nodes;
 }
 
-async function readProfiles(rows,revisions,query,stop,progress,includeBackfillData){
+async function readProfiles(rows,revisions,query,stop,progress,includeBackfillData,detailedPage){
   const pending=rows.filter(row=>row.target&&row.payload);
   for(let offset=0;offset<pending.length;offset+=25){
     checkStop(stop);
@@ -107,17 +112,25 @@ async function readProfiles(rows,revisions,query,stop,progress,includeBackfillDa
     for(const [i,row] of batch.entries()){
       const c=nodes[i];
       const revision=revisions.get(row.target.id);
-      if(!revision||revision!==c?.updatedAt||!Array.isArray(c.tags))continue;
-      const tags=customerSourceTags(c.tags).map(tagKey);
-      if(tags.some(tag=>tag!==row.stableTag))continue;
-      if(tags.length)row.proof='matched';
-      else if(row.email&&emailKey(c.defaultEmailAddress?.emailAddress)===row.email)row.proof='missing';
+      if(!revision||revision!==c?.updatedAt||!Array.isArray(c.tags)){
+        if(detailedPage)throw incomplete();
+        continue;
+      }
+      const sourceTags=customerSourceTags(c.tags);
+      if(detailedPage&&(sourceTags.length!==row.target.tags.length||sourceTags.some(tag=>!row.target.tags.includes(tag))))throw incomplete();
+      const tags=sourceTags.map(tagKey);
+      if(tags.length&&tags.every(tag=>tag===row.stableTag))row.proof='matched';
+      else if(!tags.length&&row.email&&emailKey(c.defaultEmailAddress?.emailAddress)===row.email)row.proof='missing';
+      else if(detailedPage)throw incomplete();
       if(row.proof){
         row.checks={...customerFieldChecks(row.payload,c,...row.payload.roles),...row.unmapped};
         Object.assign(row.checks,await customerDistrictAudit(row.payload,c,row.checks,row.proof==='matched',row.unmapped));
         row.backfill=districtBackfillEvidence(row,c,row.checks);
         if(includeBackfillData&&row.backfill.district_metadata_backfill==='eligible')row.profile=c;
-        if(!includeBackfillData&&row.proof==='matched'&&row.payload.addresses.length)row.addressAudit=customerAddressAudit(row,c);
+        if(detailedPage&&row.backfill.district_metadata_backfill==='eligible'){
+          row.backfill.district_metadata_backfill=row.proof==='matched'?'binding_verified':'';
+        }
+        if(!includeBackfillData&&row.proof==='matched'&&row.payload.addresses.length)row.addressAudit=customerAddressAudit(row,c,detailedPage);
         if(c.addressesV2?.pageInfo?.hasNextPage!==false)row.checks.addresses_match='review';
       }
     }
@@ -142,12 +155,26 @@ export function customerAuditOwner(row,keys){
   return matches.size===1&&match&&match.tags.every(tag=>tagKey(tag)===row.stableTag)&&(keys.has(row.email)||keys.has(row.stableTag))?match:null;
 }
 
-export async function readCustomerAuditCohort(conn,{query=adminQuery,fetcher=fetch,progress=()=>{},sourceProgress=()=>{},stop=()=>false,includeBackfillData=false}={}){
+async function readDetailedSourcePage(conn,page,fetcher){
+  const response=await sourcePage(conn,'customers',page,(url,options)=>fetcher(url,{...options,cache:'no-store'}));
+  const {total,pages}=pageCheck(response,page);
+  return {page,pages,sourcePopulation:total,rows:response.body,fingerprint:await sourcePageFingerprint('customers',response.body)};
+}
+
+export function readCustomerAuditCohort(conn,options={}){
+  return readAudit(conn,options);
+}
+
+async function readAudit(conn,{query=adminQuery,fetcher=fetch,progress=()=>{},sourceProgress=()=>{},stop=()=>false,includeBackfillData=false},page){
+  if(page!==undefined)checkPageNumber(page);
   checkStop(stop);
   const shop=await verifyAccess(query,'customers_audit');
   await customerIndex(query,stop);
+  checkStop(stop);
+  const first=page===undefined?null:await readDetailedSourcePage(conn,page,fetcher);
+  const source=first?[{rows:first.rows,total:first.rows.length}]:customerCohort(conn,fetcher,stop);
   const candidates=[],frequency=new Map();
-  for await(const {rows,total} of customerCohort(conn,fetcher,stop)){
+  for await(const {rows,total} of source){
     for(const row of rows){
       const entry=await sourceCustomerAuditIdentity(conn.url,row);
       for(const id of entry.ids)frequency.set(id,(frequency.get(id)||0)+1);
@@ -162,25 +189,37 @@ export async function readCustomerAuditCohort(conn,{query=adminQuery,fetcher=fet
     for(const row of response.customers?.nodes||[])revisions.set(row.id,row.updatedAt);
     return response;
   },stop);
-  for(const row of candidates)row.target=row.ids.some(id=>frequency.get(id)>1)?null:customerAuditOwner(row,keys);
-  await readProfiles(candidates,revisions,query,stop,progress,includeBackfillData);
+  for(const row of candidates){
+    const target=row.ids.some(id=>frequency.get(id)>1)?null:customerAuditOwner(row,keys);
+    row.target=first&&target?.tags.length>1?null:target;
+  }
+  await readProfiles(candidates,revisions,query,stop,progress,includeBackfillData,!!first);
+  let scope;
+  if(first){
+    checkStop(stop);
+    const current=await readDetailedSourcePage(conn,page,fetcher);
+    if(current.sourcePopulation!==first.sourcePopulation||current.pages!==first.pages||current.fingerprint!==first.fingerprint)throw Error(translate('z4k'));
+    scope={page,pages:first.pages,sourcePopulation:first.sourcePopulation,sourceDuplicateEvidence:'page_only'};
+  }
   const latestShop=await verifyAccess(query,'customers_audit');
   if(latestShop.myshopifyDomain!==shop.myshopifyDomain)throw Error(translate('z6h'));
   checkStop(stop);
-  return {shop,count,candidates};
+  return {shop,count,candidates,...(scope?{scope}:{})};
 }
 
-export async function prepareCustomerAuditCsv(conn,{maxBytes=MAX_BYTES,stop=()=>false,...options}={}){
+export async function prepareCustomerAuditCsv(conn,{maxBytes=MAX_BYTES,stop=()=>false,page,...options}={}){
   const headerBytes=utf8(HEADER).length;
   if(!Number.isSafeInteger(maxBytes)||maxBytes<=headerBytes||maxBytes>MAX_BYTES)throw incomplete();
-  const {shop,count,candidates}=await readCustomerAuditCohort(conn,{...options,stop,includeBackfillData:false});
+  const {shop,count,candidates,scope}=await readAudit(conn,{...options,stop,includeBackfillData:false},page);
   const counts={source:candidates.length,destination:count,matched:0,missing:0,review:0};
   const districtBackfill={eligible:0,address_missing:0,address_review:0,metadata_present:0,metadata_unverified:0};
+  if(scope)districtBackfill.binding_verified=0;
   const files=[];
   let lines=[],bytes=headerBytes;
   const flush=()=>{
     if(!lines.length)return;
-    files.push({name:`storeclone-customer-audit-${files.length+1}.csv`,rows:lines.length,bytes,csv:HEADER+lines.join('')});
+    const prefix=scope?`storeclone-customer-audit-page-${scope.page}`:'storeclone-customer-audit';
+    files.push({name:`${prefix}-${files.length+1}.csv`,rows:lines.length,bytes,csv:HEADER+lines.join('')});
     lines=[];bytes=headerBytes;
   };
   for(const row of candidates){
@@ -200,5 +239,5 @@ export async function prepareCustomerAuditCsv(conn,{maxBytes=MAX_BYTES,stop=()=>
   }
   checkStop(stop);
   flush();
-  return {shop,counts,districtBackfill,files};
+  return {shop,counts,districtBackfill,files,...(scope?{scope}:{})};
 }
