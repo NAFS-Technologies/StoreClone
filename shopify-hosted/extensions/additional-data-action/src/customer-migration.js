@@ -7,15 +7,16 @@ import {compactReport, previousRunSummaries, readRunLedger} from '../../app-home
 import {readState, unfinished} from '../../app-home/src/state.js';
 import {fingerprint, sameJson, utf8} from '../../app-home/src/values.js';
 import {connection} from '../../app-home/src/woo.js';
+import {pinCustomerCohort, recheckCustomerCohort} from './customer-cohort.js';
 
 const MODE = 'native-customer-v1', RUN = 'full_run_v2', HISTORY = 'history_pending_v1';
 const PAGE = 100, LEASE = 30 * 60_000, HEARTBEAT = LEASE/3, MAX_PROOF = 128 * 1024;
 const ongoing = new Set(['running','paused','interrupted']);
 const previews = new WeakMap();
 const held = () => Error('The saved customer migration evidence did not match current records.');
+const missingPin = () => Error('Close the saved customer run before starting a migration with a pinned source cohort.');
 const checkStop = stop => { if (stop()) throw Error('Customer migration paused.'); };
 const stages = paired => paired ? ['customer_merge','customers'] : ['customers'];
-const fresh = fetcher => (url, options) => fetcher(url,{...options,cache:'no-store'});
 const optionsFor = (entity,config) => ({...(config.paired ? {pairedCustomers:true} : {}),
   ...(entity==='customers' && config.preserveCustomerDistricts ? {preserveCustomerDistricts:true} : {})});
 
@@ -44,8 +45,9 @@ export async function readCustomerMigration(query=adminQuery) {
       current={entity,page,done:mask.length,total,phase:'execute'};
     }
   }
-  const needsClose=value.report.state==='review';
-  if (needsClose && !hasCursor) return null;
+  const closed=value.report.state==='review';
+  if (closed && !hasCursor) return null;
+  const needsClose=closed || !value.customerCohort;
   return {runId:value.id,origin:value.report.origin,destination:value.report.destination,
     ...config,report:value.report,...(current?{current}:{}),...(needsClose?{needsClose:true}:{})};
 }
@@ -70,27 +72,32 @@ function assertPlan(plan,target) {
 }
 
 export async function previewCustomerMigration(conn, {
-  paired=false,preserveCustomerDistricts=false,resume=false,query=adminQuery,fetcher=fetch,stop=()=>false,
+  paired=false,preserveCustomerDistricts=false,resume=false,query=adminQuery,fetcher=fetch,stop=()=>false,cohortProgress=()=>{},
 }={}) {
   conn=connection(conn?.url,conn?.key,conn?.secret);
   const snapshot=await readRunLedger(query), saved=savedConfig(snapshot.value);
   if (resume && (!saved || snapshot.value.report.origin!==conn.url)) throw held();
+  if (resume && !snapshot.value.customerCohort) throw missingPin();
   if (!resume && ongoing.has(snapshot.value?.report.state)) throw Error('Finish or close the current migration before starting another.');
   const config=resume ? saved : {paired:paired===true,preserveCustomerDistricts:preserveCustomerDistricts===true};
+  const sourceOptions={fetcher,stop,progress:cohortProgress};
+  const cohort=resume ? await recheckCustomerCohort(conn,snapshot.value.customerCohort,sourceOptions) : await pinCustomerCohort(conn,sourceOptions);
+  const transport={query,fetcher:cohort.fetcher,stop};
+  fitProof(cohort.pin.total,config.paired);
   const plans=[];
-  for (const entity of stages(config.paired)) plans.push(await scan(conn,entity,1,config,{query,fetcher:fresh(fetcher),stop},{crossCheck:true}));
+  for (const entity of stages(config.paired)) plans.push(await scan(conn,entity,1,config,transport,{crossCheck:true,expectedTotal:cohort.pin.total}));
   const first=plans[0], target={domain:first.shop.myshopifyDomain,currency:first.shop.currencyCode};
   for (const plan of plans) {
     assertPlan(plan,target);
     if (plan.total!==first.total || plan.sourceFingerprint!==first.sourceFingerprint) throw held();
   }
-  fitProof(first.total,config.paired);
   const counts=plans.map(plan=>({entity:plan.entity,total:plan.total,previewed:plan.records.length,
     eligible:plan.records.filter(row=>row.payload&&!row.issue&&!row.skip).length,
     skipped:plan.records.filter(row=>row.skip&&!row.issue).length,
     review:plan.records.filter(row=>row.issue).length}));
   const preview={origin:conn.url,target,counts,resume:resume===true,...config};
-  previews.set(preview,{...structuredClone(preview),ownerId:snapshot.ownerId,runId:resume?snapshot.value.id:null,first:first.sourceFingerprint});
+  previews.set(preview,{...structuredClone(preview),ownerId:snapshot.ownerId,runId:resume?snapshot.value.id:null,
+    first:first.sourceFingerprint,customerCohort:cohort.pin});
   return preview;
 }
 
@@ -153,12 +160,13 @@ async function openNative(query, preview, stop) {
   const proofField=await readAppField(query,PROOF_KEY,'z4r');
   const history=await readHistoryLock(query);
   if (proofField.id!==snapshot.ownerId || history.ownerId!==snapshot.ownerId || history.pending) throw held();
-  const signature=await fingerprint([MODE,preview.origin,preview.target,preview.paired,preview.preserveCustomerDistricts,
+  const signature=await fingerprint([MODE,preview.origin,preview.target,preview.paired,preview.preserveCustomerDistricts,preview.customerCohort,
     preview.counts.map(row=>[row.entity,row.total])]);
   let record, data;
   const lease={id:crypto.randomUUID(),updated:now};
   if (preview.resume) {
-    if (!savedConfig(prior) || prior.id!==preview.runId || prior.fingerprint!==signature || !proofField.metafield) throw held();
+    if (!savedConfig(prior) || prior.id!==preview.runId || prior.fingerprint!==signature || !proofField.metafield ||
+        !sameJson(prior.customerCohort,preview.customerCohort)) throw held();
     try { data=JSON.parse(proofField.metafield.value); }
     catch { throw held(); }
     validateCustomerProof(data,prior.id);
@@ -172,7 +180,7 @@ async function openNative(query, preview, stop) {
     }
     const id=crypto.randomUUID();
     data=newCustomerProof(id);
-    record={version:2,mode:MODE,id,fingerprint:signature,lease,settings:{selected:stages(preview.paired),
+    record={version:2,mode:MODE,id,fingerprint:signature,customerCohort:preview.customerCohort,lease,settings:{selected:stages(preview.paired),
       preserveCustomerDistricts:preview.preserveCustomerDistricts},
       report:{origin:preview.origin,destination:preview.target.domain,startedAt:new Date(now).toISOString(),demo:false,state:'running',
         modules:preview.counts.map(({entity,total})=>({entity,total,state:'pending',nextPage:1,exceptions:[]}))},
@@ -254,13 +262,14 @@ async function previousId(conn,summary,transport) {
 }
 
 export async function executeCustomerMigration(preview,conn,{
-  confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false,progress=()=>{},
+  confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false,progress=()=>{},cohortProgress=()=>{},
 }={}) {
   const approved=previews.get(preview);
   if (confirmed!==true || !approved || conn?.url!==approved.origin) throw Error('Confirm the current customer migration preview first.');
   conn=connection(conn?.url,conn?.key,conn?.secret);
   previews.delete(preview);
-  const transport={query,fetcher:fresh(fetcher),stop};
+  const cohort=await recheckCustomerCohort(conn,approved.customerCohort,{fetcher,stop,progress:cohortProgress});
+  const transport={query,fetcher:cohort.fetcher,stop};
   const first=await scan(conn,approved.counts[0].entity,1,approved,transport,{expectedTotal:approved.counts[0].total});
   assertPlan(first,approved.target);
   if (first.sourceFingerprint!==approved.first) throw held();

@@ -40,6 +40,10 @@ export function CustomerMigration({identity,disabled,wooSession,setWooSession,on
   connection.current=value;setSource(value.url);setConnected(true);setError('');
  }
 
+ function cohortProgress({done,total}){
+  if(active.current&&!stop.current)setStatus(`Checking WooCommerce customer IDs · ${done} of ${total}`);
+ }
+
  async function work(mode,run){
   if(disabled&&mode!=='close'||running.current)return;
   running.current=true;stop.current=false;setBusy(mode);setError('');
@@ -62,7 +66,7 @@ export function CustomerMigration({identity,disabled,wooSession,setWooSession,on
   if(!connection.current)return;
   await work('preview',async()=>{
    setPreview(null);setConfirmed(false);setStatus('Checking the source and Shopify destination');
-   const next=await previewCustomerMigration(connection.current,{resume:!!saved,paired,preserveCustomerDistricts:districts,stop:()=>stop.current});
+   const next=await previewCustomerMigration(connection.current,{resume:!!saved,paired,preserveCustomerDistricts:districts,stop:()=>stop.current,cohortProgress});
    if(next.target.domain!==identity.myshopifyDomain)throw Error('The Shopify destination changed. Reopen the customer migration.');
    if(active.current&&!stop.current)setPreview(next);
   });
@@ -73,8 +77,8 @@ export function CustomerMigration({identity,disabled,wooSession,setWooSession,on
   await work('run',async()=>{
    const plan=preview;setPreview(null);setConfirmed(false);setStatus('Verifying the saved customer evidence');
    try{
-    const result=await executeCustomerMigration(plan,connection.current,{confirmed:true,stop:()=>stop.current,
-     progress:value=>{if(active.current){setReport(value.report);setCurrent(value.current??null);}}});
+    const result=await executeCustomerMigration(plan,connection.current,{confirmed:true,stop:()=>stop.current,cohortProgress,
+     progress:value=>{if(active.current){if(!stop.current)setStatus('');setReport(value.report);setCurrent(value.current??null);}}});
     if(active.current)setReport(result);
    }finally{
     if(active.current){
@@ -115,7 +119,7 @@ export function CustomerMigration({identity,disabled,wooSession,setWooSession,on
    {connected&&!preview&&busy!=='run'&&<s-button variant="primary" disabled={!!busy||disabled} onClick={review}>Review customer migration</s-button>}
    {preview&&<s-section heading="Review customer migration">
     <s-stack gap="small">
-     <s-text>Changes to the WooCommerce customer records or customer count can interrupt this run.</s-text>
+     <s-text>New WooCommerce registrations stay outside this run. Changes to an included customer can pause it for review.</s-text>
      {preview.counts.map(row=><s-stack key={row.entity} gap="small">
       <s-text type="strong">{phaseLabel(row.entity)} · {row.total} source customers</s-text>
       {!saved&&<s-text>Page 1 preview · {row.eligible} eligible · {row.skipped} skipped · {row.review} for review</s-text>}
@@ -126,7 +130,7 @@ export function CustomerMigration({identity,disabled,wooSession,setWooSession,on
     </s-stack>
    </s-section>}
    {status&&<s-text>{status}</s-text>}
-   {busy==='run'&&<s-button disabled={stop.current} onClick={()=>{stop.current=true;setStatus('Finishing the current customer before pausing');}}>Pause migration</s-button>}
+   {busy==='run'&&<s-button disabled={stop.current} onClick={()=>{stop.current=true;setStatus('Pausing customer migration');}}>Pause migration</s-button>}
   </s-stack>
   <s-button slot="secondary-actions" disabled={!!busy} onClick={onBack}>Single-page migration</s-button>
   <s-button slot="secondary-actions" disabled={busy==='run'||busy==='close'} onClick={()=>{stop.current=true;globalThis.shopify.close();}}>Close</s-button>

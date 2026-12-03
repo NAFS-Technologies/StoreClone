@@ -11,8 +11,9 @@ const RUN='full_run_v2', PROOF='customer_resume_v1', HISTORY='history_pending_v1
 const id=value=>`gid://shopify/Customer/${value}`;
 
 function fixture(count) {
-  const rows=Array.from({length:count},(_,index)=>({id:index+1,email:`c${index+1}@example.test`,first_name:'Fixture',last_name:'Customer',billing:{},shipping:{}}));
-  const fields=new Map(), profiles=new Map(), writes=[], checkpoints=[];
+  const customer=number=>({id:number,email:`c${number}@example.test`,first_name:'Fixture',last_name:'Customer',billing:{},shipping:{}});
+  const rows=Array.from({length:count},(_,index)=>customer(index+1));
+  const fields=new Map(), profiles=new Map(), writes=[], checkpoints=[], requests=[];
   let revision=0, nextCustomer=1000, reject=null, afterClaim=null;
   const ownerId='gid://shopify/AppInstallation/1';
   const query=async (document,variables)=>{
@@ -57,13 +58,26 @@ function fixture(count) {
   };
   const fetcher=async (target,options)=>{
     const url=new URL(target), page=Number(url.searchParams.get('page')), size=Number(url.searchParams.get('per_page'));
+    const order=url.searchParams.get('order'), fields=url.searchParams.get('_fields');
+    assert.equal(url.origin,new URL(conn.url).origin);
     assert.equal(url.pathname,'/wp-json/wc/v3/customers');
     assert.equal(options.cache,'no-store');
     assert.equal(options.method,'GET');
-    return Response.json(rows.slice((page-1)*size,page*size),{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':String(Math.ceil(rows.length/size))}});
+    assert.equal(options.credentials,'omit');
+    assert.equal(options.redirect,'error');
+    assert.equal(new Headers(options.headers).get('authorization'),'Basic '+btoa(`${conn.key}:${conn.secret}`));
+    assert.equal(url.searchParams.get('orderby'),'id');
+    assert.ok(fields===null || fields==='id');
+    if (order==='desc') assert.deepEqual([size,page,fields],[1,1,'id']);
+    else assert.deepEqual([order,size],['asc',100]);
+    requests.push({order,page,fields});
+    const sorted=rows.toSorted((a,b)=>order==='desc'?b.id-a.id:a.id-b.id);
+    const body=sorted.slice((page-1)*size,page*size).map(row=>fields==='id'?{id:row.id}:row);
+    return Response.json(body,{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':String(Math.ceil(rows.length/size))}});
   };
   const transport={query,fetcher}, get=field=>JSON.parse(fields.get(field).value);
-  return {rows,fields,profiles,writes,checkpoints,query,get, rejectWhen:predicate=>{reject=predicate;},onClaim:callback=>{afterClaim=callback;},
+  return {rows,fields,profiles,writes,checkpoints,requests,query,get,append:number=>rows.push(customer(number)),
+    rejectWhen:predicate=>{reject=predicate;},onClaim:callback=>{afterClaim=callback;},
     preview:options=>previewCustomerMigration(conn,{...transport,...options}),
     run:(preview,options)=>executeCustomerMigration(preview,conn,{...transport,confirmed:true,...options})};
 }
@@ -74,6 +88,8 @@ test('native preview does not acquire a lease or authorize cloned plans',async()
   assert.equal(shop.fields.size,0);
   await assert.rejects(shop.run(structuredClone(preview)),/Confirm the current/);
   await assert.rejects(shop.run(preview,{confirmed:false}),/Confirm the current/);
+  await assert.rejects(executeCustomerMigration(preview,{...conn,url:'https://different.example.com'},
+    {confirmed:true,query:shop.query,fetcher:()=>assert.fail('Sent authorization to another source')}),/Confirm the current/);
   const complete=await shop.run(preview);
   assert.equal(complete.state,'complete');
   assert.deepEqual(shop.get(PROOF).stages.map(stage=>stage.length),[0,1]);
@@ -81,6 +97,84 @@ test('native preview does not acquire a lease or authorize cloned plans',async()
   assert.equal(shop.get(RUN).lease,null);
   assert.ok(shop.checkpoints.some(keys=>keys.join()===`${RUN},${PROOF},${HISTORY}`));
   assert.doesNotMatch(JSON.stringify(shop.get(PROOF)),/example|gid:\/\/|Fixture|Customer/);
+});
+
+test('pins the preview roster through confirmation and reports thin checks without exporting customer IDs',async()=>{
+  const shop=fixture(101), previewProgress=[], confirmationProgress=[];
+  const preview=await shop.preview({cohortProgress:value=>previewProgress.push(value)});
+  const progress=[{done:100,total:101},{done:101,total:101}];
+  assert.deepEqual(previewProgress,progress);
+  shop.append(102);
+  const report=await shop.run(preview,{cohortProgress:value=>confirmationProgress.push(value)});
+  assert.deepEqual(confirmationProgress,progress);
+  assert.equal(report.state,'complete');
+  assert.equal(report.modules[0].total,101);
+  assert.equal(shop.writes.length,101);
+  assert.ok(![...shop.profiles.values()].some(p=>p.defaultEmailAddress.emailAddress==='c102@example.test'));
+  const pin=shop.get(RUN).customerCohort;
+  assert.deepEqual(Object.keys(pin),['version','total','head','root']);
+  assert.deepEqual([pin.version,pin.total],[1,101]);
+  for (const digest of [pin.head,pin.root]) assert.match(digest,/^[a-f0-9]{64}$/);
+  assert.doesNotMatch(JSON.stringify(pin),/example|gid:\/\/|Fixture|Customer/);
+});
+
+test('a signup between processed pages stays outside the pinned run',async()=>{
+  const shop=fixture(101);
+  let appended=false;
+  const report=await shop.run(await shop.preview(),{progress:({report})=>{
+    if (appended || report.modules[0].nextPage!==2) return;
+    shop.append(102);
+    appended=true;
+  }});
+  assert.equal(appended,true);
+  assert.equal(report.state,'complete');
+  assert.equal(report.modules[0].processed,101);
+  assert.equal(shop.writes.length,101);
+  assert.ok(![...shop.profiles.values()].some(p=>p.defaultEmailAddress.emailAddress==='c102@example.test'));
+});
+
+test('holds a later page changed during dispatch before making any additional customer writes',async()=>{
+  const shop=fixture(201);
+  let replaced=false;
+  await assert.rejects(shop.run(await shop.preview(),{progress:({report})=>{
+    if (replaced || report.modules[0].nextPage!==2) return;
+    shop.rows.splice(150,1);
+    shop.append(202);
+    replaced=true;
+  }}),/evidence did not match/);
+  assert.equal(replaced,true);
+  assert.equal(shop.writes.length,100);
+  assert.equal(shop.get(RUN).report.modules[0].nextPage,2);
+  assert.equal(shop.get(HISTORY).cursor,null);
+});
+
+test('confirmation rejects a deletion or same-count replacement outside the preview sample before acquiring a lease',async t=>{
+  for (const replace of [false,true]) await t.test(replace?'same-count replacement':'later page deletion',async()=>{
+    const shop=fixture(201), preview=await shop.preview();
+    shop.rows.splice(150,1);
+    if (replace) shop.append(202);
+    await assert.rejects(shop.run(preview),/original customer cohort/);
+    assert.equal(shop.fields.size,0);
+    assert.deepEqual(shop.writes,[]);
+  });
+});
+
+test('a drifted later unprocessed page holds both resume preview and confirmation',async t=>{
+  for (const previewFirst of [false,true]) await t.test(previewFirst?'at resumed confirmation':'at resumed preview',async()=>{
+    const shop=fixture(201);
+    let stop=false;
+    const paused=await shop.run(await shop.preview(),{stop:()=>stop,progress:({report})=>{
+      if (report.modules[0].nextPage===2) stop=true;
+    }});
+    assert.equal(paused.state,'paused');
+    const preview=previewFirst ? await shop.preview({resume:true}) : null;
+    const saved=shop.fields.get(RUN);
+    shop.rows.splice(150,1);
+    shop.append(202);
+    await assert.rejects(previewFirst ? shop.run(preview) : shop.preview({resume:true}),/original customer cohort/);
+    assert.equal(shop.fields.get(RUN),saved);
+    assert.equal(shop.writes.length,100);
+  });
 });
 
 test('exact committed-page replay rejects an earlier replaced owner and permits recovery with the original one',async()=>{
@@ -115,18 +209,25 @@ test('holds a changed earlier WooCommerce page with equivalent row counts before
 test('paired phases resume through a partial create page with its original no-owner deferral',async()=>{
   const shop=fixture(2), existing={...shopifyCustomerFixture(id(4),{email:shop.rows[1].email,firstName:'Fixture',lastName:'Customer'}),updatedAt:'2026-12-01T00:00:00Z'};
   shop.profiles.set(existing.id,existing);
-  let stop=false;
-  const first=await shop.run(await shop.preview({paired:true}),{stop:()=>stop,progress:({current})=>{
+  let stop=false,appended=false;
+  const first=await shop.run(await shop.preview({paired:true}),{stop:()=>stop,progress:({report,current})=>{
+    if (!appended && report.modules[0].nextPage===2) { shop.append(3); appended=true; }
     if (current?.entity==='customers'&&current.done===1) stop=true;
   }});
   assert.equal(first.state,'paused');
+  assert.equal(appended,true);
   assert.deepEqual(shop.writes.map(([kind])=>kind),['tag','create']);
   assert.equal(shop.get(HISTORY).cursor.customerProof.kinds,'3');
   assert.deepEqual((await readCustomerMigration(shop.query)).current,{entity:'customers',page:1,done:1,total:2,phase:'execute'});
-  const resumed=await shop.run(await shop.preview({resume:true}));
+  const pinned=shop.get(RUN).customerCohort;
+  shop.append(4);
+  const preview=await shop.preview({resume:true});
+  shop.append(5);
+  const resumed=await shop.run(preview);
   assert.equal(resumed.state,'complete');
   assert.deepEqual(resumed.modules.map(({entity,processed})=>[entity,processed]),[['customer_merge',2],['customers',2]]);
   assert.deepEqual(shop.writes.map(([kind])=>kind),['tag','create']);
+  assert.deepEqual(shop.get(RUN).customerCohort,pinned);
 });
 
 test('the same lookup used for writes holds a paired owner that changed after page verification',async t=>{
@@ -205,6 +306,26 @@ test('closing a paused native job clears only its verified cursor and preserves 
   assert.equal(shop.writes.length,1);
   assert.equal((await shop.run(await shop.preview())).state,'complete');
   assert.equal(shop.writes.length,2);
+});
+
+test('a pre-pin native job can be safely closed without guessing its original population',async()=>{
+  const shop=fixture(2);
+  let stop=false;
+  await shop.run(await shop.preview(),{stop:()=>stop,progress:({current})=>{if (current?.done===1) stop=true;}});
+  const run=shop.get(RUN), stored=shop.fields.get(RUN);
+  delete run.customerCohort;
+  shop.fields.set(RUN,{...stored,value:JSON.stringify(run)});
+  shop.append(3);
+  const saved=await readCustomerMigration(shop.query), requests=shop.requests.length;
+  assert.equal(saved.needsClose,true);
+  assert.equal(saved.current.done,1);
+  await assert.rejects(shop.preview({resume:true}),/Close the saved customer run/);
+  assert.equal(shop.requests.length,requests);
+  assert.equal(shop.writes.length,1);
+  assert.equal((await closeCustomerMigration(saved.runId,{confirmed:true,query:shop.query})).state,'review');
+  assert.equal(shop.writes.length,1);
+  assert.equal(shop.get(HISTORY).cursor,null);
+  assert.equal(await readCustomerMigration(shop.query),null);
 });
 
 test('the native action safely clears an exact orphan cursor after a generic App Home close',async()=>{

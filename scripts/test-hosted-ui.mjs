@@ -661,8 +661,11 @@ try{
        const billing=customerAction||districtAction?{address_1:'District Fixture Road',city:'Dhaka',country:'BD',state:'BD-13',postcode:'1207'}:{};
        let rows=[{id:1,email:'fixture@example.com',first_name:'Test',last_name:'Person',billing,shipping:{}}];
        if(customerMigrationFixture){
-        if(opts.cache!=='no-store'||params.get('orderby')!=='id'||params.get('order')!=='asc')throw Error('Unexpected customer migration source request');
-        rows=[1,2].map(id=>({id,email:'customer-resume-'+id+'@example.test',first_name:'Fixture',last_name:'Person',billing:{},shipping:{}}));
+        const descending=params.get('order')==='desc',thin=params.get('_fields');
+        if(opts.cache!=='no-store'||params.get('orderby')!=='id'||(descending?(per!==1||thin!=='id'):
+          (params.get('order')!=='asc'||per!==100||thin!==null&&thin!=='id')))throw Error('Unexpected customer migration source request');
+        const total=Number(sessionStorage.getItem('mock-customer-migration-total')||2);
+        rows=Array.from({length:total},(_,index)=>({id:index+1,email:'customer-resume-'+(index+1)+'@example.test',first_name:'Fixture',last_name:'Person',billing:{},shipping:{}}));
        }
        if(districtAction){
         rows.push({id:2,email:'other-district@example.test',first_name:'Test',last_name:'Person',shipping:{},
@@ -1813,22 +1816,24 @@ try{
   await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
   await action('Continue to data selection');
  };
- const confirmCustomerMigration=async(button)=>{
+ const confirmCustomerMigration=async(button,{total=2,append}={})=>{
   await action('Review customer migration');
-  await page.getByText('Import customers · 2 source customers',{exact:true}).waitFor({state:'attached'});
+  await page.getByText(`Import customers · ${total} source customers`,{exact:true}).waitFor({state:'attached'});
+  if(append)await page.evaluate(count=>sessionStorage.setItem('mock-customer-migration-total',String(count)),append);
   await field('I confirm this source and Shopify destination',true);
   await action(button);
  };
  await connectCustomerMigration();
  await field('Match existing Shopify customers first',false);
  await field('Preserve WooCommerce address districts',false);
- await confirmCustomerMigration('Start customer migration');
+ await confirmCustomerMigration('Start customer migration',{append:3});
  await page.waitForFunction(()=>typeof window.__continueCustomerMigration==='function');
  await action('Pause migration');
  await page.evaluate(()=>window.__continueCustomerMigration());
  await page.getByText('Customer migration paused',{exact:true}).waitFor({state:'attached'});
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{customer:'gid://shopify/Customer/810'}]);
  const customerOwnedProfile=await page.evaluate(()=>{
+  sessionStorage.setItem('mock-customer-migration-total','4');
   const [owner]=JSON.parse(sessionStorage.getItem('mock-customer-migration-profiles'));
   sessionStorage.setItem('mock-customer-migration-profiles',JSON.stringify([{...owner,id:'gid://shopify/Customer/899'}]));
   return owner;
@@ -1845,12 +1850,19 @@ try{
  await connectCustomerMigration();
  await field('Match existing Shopify customers first',false);
  await field('Preserve WooCommerce address districts',false);
- await confirmCustomerMigration('Start customer migration');
- await page.getByText('Import customers · 2 of 2 processed · 0 saved · 2 skipped · 0 for review',{exact:true}).waitFor({state:'attached'});
+ await confirmCustomerMigration('Start customer migration',{total:4});
+ await page.getByText('Import customers · 4 of 4 processed · 2 saved · 2 skipped · 0 for review',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('Customer migration complete',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[{customer:'gid://shopify/Customer/812'},{customer:'gid://shopify/Customer/813'}]);
+ await connectCustomerMigration();
+ await field('Match existing Shopify customers first',false);
+ await field('Preserve WooCommerce address districts',false);
+ await confirmCustomerMigration('Start customer migration',{total:4});
+ await page.getByText('Import customers · 4 of 4 processed · 0 saved · 4 skipped · 0 for review',{exact:true}).waitFor({state:'attached'});
  await page.getByText('Customer migration complete',{exact:true}).waitFor({state:'attached'});
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await page.evaluate(()=>{
-  for(const key of ['mock-customer-migration','mock-customer-migration-fields','mock-customer-migration-profiles'])sessionStorage.removeItem(key);
+  for(const key of ['mock-customer-migration','mock-customer-migration-fields','mock-customer-migration-profiles','mock-customer-migration-total'])sessionStorage.removeItem(key);
  });
  await page.goto(base+'/cutover');await heading('Final cutover');
  await page.getByText('Audit all order dates. Back up the source, freeze edits and checkout, and pause automations.',{exact:true}).waitFor({state:'attached'});
