@@ -8,6 +8,10 @@ const decimal=value=>typeof value==='string' && digits.test(value);
 const held=()=>Error('WooCommerce did not verify the original customer cohort.');
 const stopped=()=>Error('The customer cohort check stopped.');
 const invalidStatus=status=>({ok:false,status});
+const retryableStatuses=new Set([429,502,503,504]);
+class RecoverableCustomerRead extends Error {
+  constructor() { super('WooCommerce did not complete the customer cohort read.'); }
+}
 
 function validatePage(response,page,size=PAGE) {
   if (!decimal(response.total) || !decimal(response.pages)) throw held();
@@ -26,12 +30,29 @@ function pinnedRows(response,page,total,upper) {
   return rows;
 }
 
-function uncached(fetcher,stop) {
+function uncached(fetcher,stop,mark) {
   return async(url,options)=>{
+    mark?.(false);
     if (stop()) return invalidStatus(400);
-    const response=await fetcher(url,{...options,cache:'no-store'});
+    let response;
+    try { response=await fetcher(url,{...options,cache:'no-store'}); }
+    catch (error) { mark?.(true); throw error; }
     if (response.ok && response.headers?.has('content-range')) return invalidStatus(206);
-    return response.ok && response.status!==200 ? invalidStatus(response.status) : response;
+    if (response.ok && response.status!==200) return invalidStatus(response.status);
+    mark?.(retryableStatuses.has(response.status));
+    if (!mark || !response.ok) return response;
+    return {ok:true,status:200,headers:response.headers,async json() {
+      if (typeof response.json!=='function' || response.bodyUsed || response.body?.locked) return null;
+      try { return await response.json(); }
+      catch (error) {
+        if (error instanceof TypeError || error?.name==='AbortError' || error?.name==='TimeoutError') {
+          mark(true);
+          throw error;
+        }
+        // A received malformed payload is hard evidence failure.
+        return null;
+      }
+    }};
   };
 }
 
@@ -74,12 +95,19 @@ function validatePin(pin) {
       typeof pin.head!=='string' || !digest.test(pin.head) || typeof pin.root!=='string' || !digest.test(pin.root)) throw held();
 }
 
-async function readCohort(conn,saved,{fetcher=fetch,stop=()=>false,progress=()=>{}}={}) {
+async function readCohort(conn,saved,{fetcher=fetch,stop=()=>false,progress=()=>{},onRetry}={}) {
   const source=connection(conn?.url,conn?.key,conn?.secret), raw=uncached(fetcher,stop);
+  const canRetry=typeof onRetry==='function';
   const active=()=>{ if (stop()) throw stopped(); };
   async function projectedPage(page,order='asc',size=PAGE) {
     active();
-    try { return await sourcePage(source,'customers',page,raw,{order,_fields:'id'},size); }
+    let transient=false;
+    const transport=canRetry && order==='asc' ? uncached(fetcher,stop,value=>{transient=value;}) : raw;
+    try { return await sourcePage(source,'customers',page,transport,{order,_fields:'id'},size); }
+    catch (error) {
+      if (transient) throw new RecoverableCustomerRead();
+      throw error;
+    }
     finally { active(); }
   }
   const head=await projectedPage(1,'desc',1);
@@ -87,22 +115,55 @@ async function readCohort(conn,saved,{fetcher=fetch,stop=()=>false,progress=()=>
   const total=saved?.total??liveTotal;
   if (total>LIMIT || liveTotal<total || liveHead<liveTotal) throw held();
 
-  let last=0, seen=0;
-  const pages=[], pageCount=Math.ceil(total/PAGE), startingUpper=saved ? undefined : liveHead;
-  for (let start=1; start<=pageCount; start+=CONCURRENCY) {
-    const reads=Array.from({length:Math.min(CONCURRENCY,pageCount-start+1)},(_,index)=>projectedPage(start+index));
+  let last=0, seen=0, cursor=1;
+  const pages=[], observed=new Map(), pageCount=Math.ceil(total/PAGE), startingUpper=saved ? undefined : liveHead;
+  async function pageEvidence(page) {
+    const rows=pinnedRows(await projectedPage(page),page,total,startingUpper);
+    return {first:rows[0].id,last:rows.at(-1).id,count:rows.length,hash:await fingerprint(rows.map(row=>row.id))};
+  }
+  async function resume() {
+    for (;;) {
+      active();
+      if (await onRetry({phase:saved?'recheck':'pin',page:cursor,done:seen,total})!==true) throw stopped();
+      active();
+      if (cursor===1) return;
+      try {
+        if ((await pageEvidence(cursor-1)).hash!==pages.at(-1)) throw held();
+        return;
+      } catch (error) {
+        if (!(error instanceof RecoverableCustomerRead)) throw error;
+      }
+    }
+  }
+  while (cursor<=pageCount) {
+    const start=cursor;
+    const reads=Array.from({length:Math.min(CONCURRENCY,pageCount-start+1)},(_,index)=>pageEvidence(start+index));
     const batch=await Promise.allSettled(reads);
+    let failed, previous=last;
     for (const [index,entry] of batch.entries()) {
       active();
-      if (entry.status==='rejected') throw entry.reason;
-      const rows=pinnedRows(entry.value,start+index,total,startingUpper);
-      if (rows[0].id<=last) throw held();
-      last=rows.at(-1).id;
-      seen+=rows.length;
-      pages.push(await fingerprint(rows.map(row=>row.id)));
+      const page=start+index, earlier=observed.get(page);
+      if (entry.status==='rejected') {
+        if (!(entry.reason instanceof RecoverableCustomerRead)) throw entry.reason;
+        failed??=page;
+      }
+      const current=entry.status==='fulfilled'?entry.value:earlier;
+      if (!current) continue;
+      // Successful lookahead remains binding even if an earlier page interrupted the wave.
+      if (current.first<=previous || earlier && current.hash!==earlier.hash) throw held();
+      observed.set(page,current);
+      previous=current.last;
+    }
+    for (;cursor<(failed??start+batch.length);cursor++) {
+      const current=observed.get(cursor);
+      last=current.last;
+      seen+=current.count;
+      pages.push(current.hash);
+      observed.delete(cursor);
       active();
       progress({done:seen,total});
     }
+    if (failed) await resume();
   }
   if (seen!==total || liveTotal===total && last!==liveHead || liveTotal>total && last>=liveHead) throw held();
   const headDigest=await fingerprint([VERSION,source.url,'customers',total,last]);

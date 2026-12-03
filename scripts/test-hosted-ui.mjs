@@ -664,6 +664,11 @@ try{
         const descending=params.get('order')==='desc',thin=params.get('_fields');
         if(opts.cache!=='no-store'||params.get('orderby')!=='id'||(descending?(per!==1||thin!=='id'):
           (params.get('order')!=='asc'||per!==100||thin!==null&&thin!=='id')))throw Error('Unexpected customer migration source request');
+        const failures=Number(sessionStorage.getItem('mock-customer-cohort-failures')||0);
+        if(!descending&&thin==='id'&&failures>0){
+         sessionStorage.setItem('mock-customer-cohort-failures',String(failures-1));
+         throw TypeError('Synthetic temporary customer cohort failure');
+        }
         const total=Number(sessionStorage.getItem('mock-customer-migration-total')||2);
         rows=Array.from({length:total},(_,index)=>({id:index+1,email:'customer-resume-'+(index+1)+'@example.test',first_name:'Fixture',last_name:'Person',billing:{},shipping:{}}));
        }
@@ -1843,17 +1848,27 @@ try{
   await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
   await action('Continue to data selection');
  };
- const confirmCustomerMigration=async(button,{total=2,append}={})=>{
+ const retryCustomerCheck=async()=>{
+  await page.getByText('0 of 2 customer IDs checked. Retry to continue from page 1.',{exact:true}).waitFor({state:'attached'});
+  const pausedState=await page.evaluate(()=>({writes:window.__writes,stored:sessionStorage.getItem('mock-customer-migration-fields')}));
+  assert.deepEqual(pausedState,{writes:[],stored:null});
+  await action('Retry customer ID check');
+ };
+ const confirmCustomerMigration=async(button,{total=2,append,interrupt=false}={})=>{
+  if(interrupt)await page.evaluate(()=>sessionStorage.setItem('mock-customer-cohort-failures','4'));
   await action('Review customer migration');
+  if(interrupt)await retryCustomerCheck();
   await page.getByText(`Import customers · ${total} source customers`,{exact:true}).waitFor({state:'attached'});
   if(append)await page.evaluate(count=>sessionStorage.setItem('mock-customer-migration-total',String(count)),append);
   await field('I confirm this source and Shopify destination',true);
+  if(interrupt)await page.evaluate(()=>sessionStorage.setItem('mock-customer-cohort-failures','4'));
   await action(button);
+  if(interrupt)await retryCustomerCheck();
  };
  await connectCustomerMigration();
  await field('Match existing Shopify customers first',false);
  await field('Preserve WooCommerce address districts',false);
- await confirmCustomerMigration('Start customer migration',{append:3});
+ await confirmCustomerMigration('Start customer migration',{append:3,interrupt:true});
  await page.waitForFunction(()=>typeof window.__continueCustomerMigration==='function');
  await action('Pause migration');
  await page.evaluate(()=>window.__continueCustomerMigration());
@@ -1889,7 +1904,7 @@ try{
  await page.getByText('Customer migration complete',{exact:true}).waitFor({state:'attached'});
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await page.evaluate(()=>{
-  for(const key of ['mock-customer-migration','mock-customer-migration-fields','mock-customer-migration-profiles','mock-customer-migration-total'])sessionStorage.removeItem(key);
+  for(const key of ['mock-customer-migration','mock-customer-migration-fields','mock-customer-migration-profiles','mock-customer-migration-total','mock-customer-cohort-failures'])sessionStorage.removeItem(key);
  });
  await page.goto(base+'/cutover');await heading('Final cutover');
  await page.getByText('Audit all order dates. Back up the source, freeze edits and checkout, and pause automations.',{exact:true}).waitFor({state:'attached'});

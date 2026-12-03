@@ -72,7 +72,7 @@ function assertPlan(plan,target) {
 }
 
 export async function previewCustomerMigration(conn, {
-  paired=false,preserveCustomerDistricts=false,resume=false,query=adminQuery,fetcher=fetch,stop=()=>false,cohortProgress=()=>{},
+  paired=false,preserveCustomerDistricts=false,resume=false,query=adminQuery,fetcher=fetch,stop=()=>false,cohortProgress=()=>{},onCohortRetry,
 }={}) {
   conn=connection(conn?.url,conn?.key,conn?.secret);
   const snapshot=await readRunLedger(query), saved=savedConfig(snapshot.value);
@@ -80,7 +80,7 @@ export async function previewCustomerMigration(conn, {
   if (resume && !snapshot.value.customerCohort) throw missingPin();
   if (!resume && ongoing.has(snapshot.value?.report.state)) throw Error('Finish or close the current migration before starting another.');
   const config=resume ? saved : {paired:paired===true,preserveCustomerDistricts:preserveCustomerDistricts===true};
-  const sourceOptions={fetcher,stop,progress:cohortProgress};
+  const sourceOptions={fetcher,stop,progress:cohortProgress,onRetry:onCohortRetry};
   const cohort=resume ? await recheckCustomerCohort(conn,snapshot.value.customerCohort,sourceOptions) : await pinCustomerCohort(conn,sourceOptions);
   const transport={query,fetcher:cohort.fetcher,stop};
   fitProof(cohort.pin.total,config.paired);
@@ -262,13 +262,13 @@ async function previousId(conn,summary,transport) {
 }
 
 export async function executeCustomerMigration(preview,conn,{
-  confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false,progress=()=>{},cohortProgress=()=>{},
+  confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false,progress=()=>{},cohortProgress=()=>{},onCohortRetry,
 }={}) {
   const approved=previews.get(preview);
   if (confirmed!==true || !approved || conn?.url!==approved.origin) throw Error('Confirm the current customer migration preview first.');
   conn=connection(conn?.url,conn?.key,conn?.secret);
   previews.delete(preview);
-  const cohort=await recheckCustomerCohort(conn,approved.customerCohort,{fetcher,stop,progress:cohortProgress});
+  const cohort=await recheckCustomerCohort(conn,approved.customerCohort,{fetcher,stop,progress:cohortProgress,onRetry:onCohortRetry});
   const transport={query,fetcher:cohort.fetcher,stop};
   const first=await scan(conn,approved.counts[0].entity,1,approved,transport,{expectedTotal:approved.counts[0].total});
   assertPlan(first,approved.target);

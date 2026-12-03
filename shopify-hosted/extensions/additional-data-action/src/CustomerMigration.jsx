@@ -24,7 +24,9 @@ export function CustomerMigration({identity,disabled,wooSession,setWooSession,on
  const [confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(''),[error,setError]=useState('');
  const [report,setReport]=useState(null),[current,setCurrent]=useState(null),[status,setStatus]=useState(''),[attempt,retry]=useState(0);
  const [closing,setClosing]=useState(false),[closeConfirmed,setCloseConfirmed]=useState(false);
+ const [pausedRead,setPausedRead]=useState(null);
  const active=useRef(true),running=useRef(false),stop=useRef(false),connection=useRef(null);
+ const retryDecision=useRef(null);
 
  useEffect(()=>{
   active.current=true;
@@ -33,7 +35,7 @@ export function CustomerMigration({identity,disabled,wooSession,setWooSession,on
    setSaved(value);setSource(value?.origin??'');
    if(value){setPaired(value.paired);setDistricts(value.preserveCustomerDistricts);}
   },()=>{if(active.current)setError('The saved customer migration could not be read.');});
-  return()=>{active.current=false;stop.current=true;connection.current=null;};
+  return()=>{active.current=false;stop.current=true;connection.current=null;settleRead(false);};
  },[attempt]);
 
  function connect(value){
@@ -44,12 +46,41 @@ export function CustomerMigration({identity,disabled,wooSession,setWooSession,on
   if(active.current&&!stop.current)setStatus(`Checking WooCommerce customer IDs · ${done} of ${total}`);
  }
 
+ function settleRead(continueRead){
+  const resolve=retryDecision.current;
+  retryDecision.current=null;
+  resolve?.(continueRead);
+ }
+
+ function onCohortRetry(checkpoint){
+  return new Promise(resolve=>{
+   if(!active.current||stop.current){resolve(false);return;}
+   retryDecision.current=resolve;
+   setPausedRead(checkpoint);
+  });
+ }
+
+ function retryRead(){
+  if(!retryDecision.current||!pausedRead||stop.current)return;
+  setStatus(`Retrying customer ID page ${pausedRead.page}`);
+  setPausedRead(null);
+  settleRead(true);
+ }
+
+ function pauseRun(){
+  stop.current=true;
+  settleRead(false);
+  setPausedRead(null);
+  setStatus('Pausing customer migration');
+ }
+
  async function work(mode,run){
   if(disabled&&mode!=='close'||running.current)return;
   running.current=true;stop.current=false;setBusy(mode);setError('');
   try{await run();}
-  catch(cause){if(active.current)setError(cause.message||'The customer migration could not continue.');}
-  finally{running.current=false;if(active.current){setBusy('');setStatus('');}}
+  catch(cause){if(active.current&&(!stop.current||cause.message!=='The customer cohort check stopped.'))
+   setError(cause.message||'The customer migration could not continue.');}
+  finally{running.current=false;settleRead(false);if(active.current){setBusy('');setStatus('');setPausedRead(null);}}
  }
 
  async function closeSaved(){
@@ -66,7 +97,8 @@ export function CustomerMigration({identity,disabled,wooSession,setWooSession,on
   if(!connection.current)return;
   await work('preview',async()=>{
    setPreview(null);setConfirmed(false);setStatus('Checking the source and Shopify destination');
-   const next=await previewCustomerMigration(connection.current,{resume:!!saved,paired,preserveCustomerDistricts:districts,stop:()=>stop.current,cohortProgress});
+   const next=await previewCustomerMigration(connection.current,{resume:!!saved,paired,preserveCustomerDistricts:districts,
+    stop:()=>stop.current,cohortProgress,onCohortRetry});
    if(next.target.domain!==identity.myshopifyDomain)throw Error('The Shopify destination changed. Reopen the customer migration.');
    if(active.current&&!stop.current)setPreview(next);
   });
@@ -77,7 +109,7 @@ export function CustomerMigration({identity,disabled,wooSession,setWooSession,on
   await work('run',async()=>{
    const plan=preview;setPreview(null);setConfirmed(false);setStatus('Verifying the saved customer evidence');
    try{
-    const result=await executeCustomerMigration(plan,connection.current,{confirmed:true,stop:()=>stop.current,cohortProgress,
+    const result=await executeCustomerMigration(plan,connection.current,{confirmed:true,stop:()=>stop.current,cohortProgress,onCohortRetry,
      progress:value=>{if(active.current){if(!stop.current)setStatus('');setReport(value.report);setCurrent(value.current??null);}}});
     if(active.current)setReport(result);
    }finally{
@@ -129,10 +161,16 @@ export function CustomerMigration({identity,disabled,wooSession,setWooSession,on
      <s-button onClick={()=>{setPreview(null);setConfirmed(false);}}>Back</s-button>
     </s-stack>
    </s-section>}
-   {status&&<s-text>{status}</s-text>}
-   {busy==='run'&&<s-button disabled={stop.current} onClick={()=>{stop.current=true;setStatus('Pausing customer migration');}}>Pause migration</s-button>}
+   {pausedRead&&<s-banner tone="warning" heading="Customer ID check paused">
+    <s-stack gap="small">
+     <s-text>{pausedRead.done} of {pausedRead.total} customer IDs checked. Retry to continue from page {pausedRead.page}.</s-text>
+     <s-button onClick={retryRead}>Retry customer ID check</s-button>
+    </s-stack>
+   </s-banner>}
+   {status&&!pausedRead&&<s-text>{status}</s-text>}
+   {busy==='run'&&<s-button disabled={stop.current} onClick={pauseRun}>Pause migration</s-button>}
   </s-stack>
   <s-button slot="secondary-actions" disabled={!!busy} onClick={onBack}>Single-page migration</s-button>
-  <s-button slot="secondary-actions" disabled={busy==='run'||busy==='close'} onClick={()=>{stop.current=true;globalThis.shopify.close();}}>Close</s-button>
+  <s-button slot="secondary-actions" disabled={busy==='run'||busy==='close'} onClick={()=>{stop.current=true;settleRead(false);globalThis.shopify.close();}}>Close</s-button>
  </s-admin-action>;
 }

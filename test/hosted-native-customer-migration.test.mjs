@@ -14,7 +14,7 @@ function fixture(count) {
   const customer=number=>({id:number,email:`c${number}@example.test`,first_name:'Fixture',last_name:'Customer',billing:{},shipping:{}});
   const rows=Array.from({length:count},(_,index)=>customer(index+1));
   const fields=new Map(), profiles=new Map(), writes=[], checkpoints=[], requests=[];
-  let revision=0, nextCustomer=1000, reject=null, afterClaim=null;
+  let revision=0, nextCustomer=1000, reject=null, afterClaim=null, projectedFailures=0;
   const ownerId='gid://shopify/AppInstallation/1';
   const query=async (document,variables)=>{
     if (document.startsWith('query ReadAppField')) return {currentAppInstallation:{id:ownerId,metafield:fields.get(variables.key)??null}};
@@ -71,6 +71,10 @@ function fixture(count) {
     if (order==='desc') assert.deepEqual([size,page,fields],[1,1,'id']);
     else assert.deepEqual([order,size],['asc',100]);
     requests.push({order,page,fields});
+    if (order==='asc' && fields==='id' && projectedFailures>0) {
+      projectedFailures--;
+      return new Response(null,{status:503});
+    }
     const sorted=rows.toSorted((a,b)=>order==='desc'?b.id-a.id:a.id-b.id);
     const body=sorted.slice((page-1)*size,page*size).map(row=>fields==='id'?{id:row.id}:row);
     return Response.json(body,{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':String(Math.ceil(rows.length/size))}});
@@ -78,6 +82,7 @@ function fixture(count) {
   const transport={query,fetcher}, get=field=>JSON.parse(fields.get(field).value);
   return {rows,fields,profiles,writes,checkpoints,requests,query,get,append:number=>rows.push(customer(number)),
     rejectWhen:predicate=>{reject=predicate;},onClaim:callback=>{afterClaim=callback;},
+    failProjectedRead:()=>{projectedFailures=4;},
     preview:options=>previewCustomerMigration(conn,{...transport,...options}),
     run:(preview,options)=>executeCustomerMigration(preview,conn,{...transport,confirmed:true,...options})};
 }
@@ -116,6 +121,25 @@ test('pins the preview roster through confirmation and reports thin checks witho
   assert.deepEqual([pin.version,pin.total],[1,101]);
   for (const digest of [pin.head,pin.root]) assert.match(digest,/^[a-f0-9]{64}$/);
   assert.doesNotMatch(JSON.stringify(pin),/example|gid:\/\/|Fixture|Customer/);
+});
+
+test('pauses pin and confirmation on transient cohort failures before acquiring a lease',async()=>{
+  const shop=fixture(1), attempts=[];
+  shop.failProjectedRead();
+  const preview=await shop.preview({onCohortRetry:async details=>{
+    attempts.push(details);
+    assert.equal(shop.checkpoints.length,0);
+    return true;
+  }});
+  shop.failProjectedRead();
+  await assert.rejects(shop.run(preview,{onCohortRetry:async details=>{
+    attempts.push(details);
+    assert.equal(shop.checkpoints.length,0);
+    return false;
+  }}),/customer cohort check stopped/);
+  assert.deepEqual(attempts,[{phase:'pin',page:1,done:0,total:1},{phase:'recheck',page:1,done:0,total:1}]);
+  assert.equal(shop.fields.size,0);
+  assert.equal(shop.writes.length,0);
 });
 
 test('a signup between processed pages stays outside the pinned run',async()=>{

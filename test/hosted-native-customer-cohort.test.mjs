@@ -151,3 +151,178 @@ test('constructs a constant-size pin for 36,501 customers with at most four thin
   assert.deepEqual((await recheckCustomerCohort(source,pin,{fetcher:run.fetcher})).pin,pin);
   assert.equal(run.reads.length,734);
 });
+
+const unavailable=()=>new Response(null,{status:503});
+const projectedPages=run=>run.reads.filter(({head,thin})=>!head&&thin).map(({page})=>page);
+
+test('retains the pin and verified prefix through an asynchronous Retry in either thin read', {concurrency:2,timeout:12_000},async t=>{
+  await Promise.all(['pin','recheck'].map(phase=>t.test(phase,async()=>{
+    const initial=customers(915), original=await pinCustomerCohort(source,{fetcher:woo(initial).fetcher});
+    const exhausted=Promise.withResolvers(), delayed=Promise.withResolvers(), released=Promise.withResolvers(),
+      offered=Promise.withResolvers(), answer=Promise.withResolvers();
+    let attempts=0, resumed=false, settled=false;
+    const run=woo(initial,{alter:({head,page,reply})=>{
+      if (head||resumed) return;
+      if (page===6) {
+        if (++attempts===4) exhausted.resolve();
+        if (phase==='pin') throw TypeError('Synthetic lost network');
+        return unavailable();
+      }
+      if (page===7) { delayed.resolve(); return released.promise.then(()=>reply()); }
+    }});
+    const progress=[];
+    const options={fetcher:run.fetcher,progress:value=>progress.push(value),onRetry(details){offered.resolve(details);return answer.promise;}};
+    const result=phase==='pin'?pinCustomerCohort(source,options):recheckCustomerCohort(source,original.pin,options);
+    const outcome=result.then(()=>{settled=true;},()=>{settled=true;});
+    try {
+      await Promise.race([Promise.all([exhausted.promise,delayed.promise]),outcome]);
+      await turn();
+      assert.equal(settled,false);
+      assert.equal(await Promise.race([offered.promise,turn().then(()=>null)]),null);
+      released.resolve();
+      assert.deepEqual(await Promise.race([offered.promise,outcome]),{phase,page:6,done:500,total:915});
+      assert.equal(settled,false);
+      assert.deepEqual(progress.map(({done})=>done),[100,200,300,400,500]);
+      resumed=true;
+      run.update(customers(925));
+      answer.resolve(true);
+      const verified=await result;
+      assert.deepEqual(verified.pin,original.pin);
+      const pages=projectedPages(run);
+      assert.equal(run.reads.filter(({head})=>head).length,1);
+      assert.equal(run.peak,4);
+      for (const [page,count] of [[1,1],[2,1],[3,1],[4,1],[5,2],[6,5],[7,2]]) {
+        assert.equal(pages.filter(value=>value===page).length,count);
+      }
+      assert.deepEqual(progress.map(({done})=>done),[100,200,300,400,500,600,700,800,900,915]);
+      const tail=await sourcePage(source,'customers',10,verified.fetcher);
+      assert.deepEqual(tail.body,initial.slice(900));
+      assert.deepEqual(pageCheck(tail,10),{total:915,pages:10});
+    } finally {
+      released.resolve();
+      answer.resolve(false);
+      await outcome;
+    }
+  })));
+});
+
+test('holds exact boundary or previously observed lookahead drift after Retry', {concurrency:2,timeout:10_000},async t=>{
+  await Promise.all([[410,'boundary'],[620,'lookahead']].map(([rowIndex,label])=>t.test(label,async()=>{
+    const initial=customers(915), offers=[];
+    let resumed=false;
+    const run=woo(initial,{alter:({head,page})=>!head&&page===6&&!resumed?unavailable():undefined});
+    await assert.rejects(pinCustomerCohort(source,{
+      fetcher:run.fetcher,
+      async onRetry(details) {
+        offers.push(details);
+        resumed=true;
+        run.update(initial.map((row,index)=>index===rowIndex?{...row,id:row.id+1}:row));
+        return true;
+      },
+    }),/original customer cohort/);
+    assert.deepEqual(offers,[{phase:'pin',page:6,done:500,total:915}]);
+    const pages=projectedPages(run);
+    assert.equal(pages.filter(page=>page===5).length,2);
+    assert.equal(pages.filter(page=>page===6).length,label==='boundary'?4:5);
+    assert.equal(pages.filter(page=>page===7).length,label==='boundary'?1:2);
+    assert.equal(run.reads.filter(({head})=>head).length,1);
+    assert.ok(!pages.includes(10));
+  })));
+});
+
+test('a temporary boundary failure keeps the same Retry position and original prefix', {timeout:12_000},async()=>{
+  const initial=customers(615), offers=[], progress=[];
+  const run=woo(initial,{alter:({head,page})=>{
+    if (!head && (page===6 && !offers.length || page===5 && offers.length===1)) return unavailable();
+  }});
+  const result=await pinCustomerCohort(source,{
+    fetcher:run.fetcher,progress:value=>progress.push(value),
+    onRetry:async details=>{offers.push(details);return true;},
+  });
+  assert.equal(result.pin.total,615);
+  assert.deepEqual(offers,Array.from({length:2},()=>({phase:'pin',page:6,done:500,total:615})));
+  assert.deepEqual(progress.map(({done})=>done),[100,200,300,400,500,600,615]);
+  assert.equal(run.reads.filter(({head})=>head).length,1);
+  const pages=projectedPages(run);
+  for (const [page,count] of [[1,1],[2,1],[3,1],[4,1],[5,6],[6,5]]) {
+    assert.equal(pages.filter(value=>value===page).length,count);
+  }
+});
+
+test('concurrent hard proof failure defeats an exhausted transient page without offering Retry', {timeout:10_000},async()=>{
+  const initial=customers(715), exhausted=Promise.withResolvers(), delayed=Promise.withResolvers(),
+    released=Promise.withResolvers();
+  let attempts=0, offered=0, settled=false;
+  const run=woo(initial,{alter:({head,page,reply})=>{
+    if (head) return;
+    if (page===2) { if (++attempts===4) exhausted.resolve(); return unavailable(); }
+    if (page===3) {
+      delayed.resolve();
+      return released.promise.then(()=>reply(initial,{headers:{'X-WP-Total':'0715'}}));
+    }
+  }});
+  const result=pinCustomerCohort(source,{fetcher:run.fetcher,onRetry:async()=>{offered++;return true;}});
+  const outcome=result.then(()=>{settled=true;},()=>{settled=true;});
+  try {
+    await Promise.race([Promise.all([exhausted.promise,delayed.promise]),outcome]);
+    await turn();
+    assert.equal(settled,false);
+    assert.equal(offered,0);
+  } finally { released.resolve(); }
+  await assert.rejects(result,/original customer cohort/);
+  assert.equal(offered,0);
+  assert.ok(!projectedPages(run).includes(5));
+});
+
+test('a declined Retry or cancellation aborts without an adapter or another wave', {concurrency:2,timeout:10_000},async t=>{
+  await Promise.all([false,true].map(stopping=>t.test(stopping?'stop while Retry is pending':'decline Retry',async()=>{
+    const offers=[];
+    let stop=false;
+    const run=woo(customers(715),{alter:({head,page})=>!head&&page===2?unavailable():undefined});
+    const result=pinCustomerCohort(source,{
+      fetcher:run.fetcher,stop:()=>stop,onRetry:async details=>{
+        offers.push(details);
+        await turn();
+        stop=stopping;
+        return stopping;
+      },
+    });
+    await assert.rejects(result,/customer cohort check stopped/);
+    assert.deepEqual(offers,[{phase:'pin',page:2,done:100,total:715}]);
+    assert.equal(projectedPages(run).filter(page=>page===1).length,1);
+    assert.ok(!projectedPages(run).includes(5));
+  })));
+});
+
+test('Retry distinguishes HTTP and response-body interruptions from received hard failures', {concurrency:4,timeout:10_000},async t=>{
+  const cases=[
+    ['body aborted',new DOMException('fixture-private abort','AbortError'),true],
+    ['body stream failure',new TypeError('fixture-private interrupted response'),true],
+    ['malformed body',new SyntaxError('fixture-private invalid JSON'),false],
+    ['permission failure',403,false],
+  ];
+  await Promise.all(cases.map(([label,error,recoverable])=>t.test(label,async()=>{
+    const initial=customers(210), offers=[];
+    let attempts=0, resumed=false;
+    const run=woo(initial,{alter:({head,page,reply})=>{
+      if (head||page!==2||resumed) return;
+      attempts++;
+      if (typeof error==='number') return new Response(null,{status:error});
+      const response=reply();
+      response.json=async()=>{await turn();throw error;};
+      return response;
+    }});
+    const result=pinCustomerCohort(source,{
+      fetcher:run.fetcher,onRetry:async details=>{offers.push(details);resumed=true;return true;},
+    });
+    if (recoverable) {
+      assert.equal((await result).pin.total,210);
+      assert.deepEqual(offers,[{phase:'pin',page:2,done:100,total:210}]);
+      assert.equal(attempts,4);
+    } else {
+      await assert.rejects(result,cause=>{assert.doesNotMatch(cause.message,/fixture-private/);return true;});
+      assert.deepEqual(offers,[]);
+      assert.equal(attempts,1);
+    }
+  })));
+});
