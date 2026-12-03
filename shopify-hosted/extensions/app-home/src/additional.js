@@ -943,10 +943,11 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
  const advance=status=>cursor?{...cursor,outcomes:cursor.outcomes+({created:'c',skipped:'s',review:'r'}[status])}:lock.cursor;
  const collectionMerge=standaloneAdditional&&plan.entity==='collection_merge';
  const recheck=collectionMerge?'z4h':{orders:'zx',pages:'z1i',posts:'z1i',customers:'z73',media:'z1b',...(productLinkScope?{product_links:'z62'}:{})}[plan.entity];
- if(recheck||plan.entity==='customer_merge')for(const [index,{status}] of results.entries()){
+ const merging=plan.entity==='customer_merge';
+ if(recheck||merging)for(const [index,{status}] of results.entries()){
   if(stop())throw Error(translate('y1t'));
   const row=plan.records[index];
-  if(status!=='review'&&(row.issue||!row.payload||await action(destinationPlan,row,query,fetcher)))throw Error(translate('z4k'));
+  if(status!=='review'&&(row.issue||!row.payload||merging&&status==='created'&&!row.payload.id||await action(destinationPlan,row,query,fetcher)))throw Error(translate('z4k'));
  }
  for(const row of plan.records.slice(results.length)){
   if(stop())break;

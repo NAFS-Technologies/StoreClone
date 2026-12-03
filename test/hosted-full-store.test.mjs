@@ -346,6 +346,40 @@ test('paired customer resume rechecks a settled missing-owner row before proceed
  });
 });
 
+test('paired customer resume holds a deleted owner after a settled write on the current page',async()=>{
+ const m=pairedCustomerFixture();
+ let paused=false;
+ const first=await m.run(await m.preview(),{
+  stop:()=>paused,
+  progress:r=>{if(r.current?.entity==='customer_merge'&&r.current.pageProcessed===1)paused=true;},
+ });
+ assert.equal(first.state,'paused');
+ const expected=[{operation:'merge',id:m.original.id},{operation:'tag',id:m.original.id}];
+ assert.deepEqual(m.writes,expected);
+ m.profiles.length=0;
+ const resumed=await m.run(await m.preview(),{resume:true});
+ assert.equal(resumed.state,'interrupted');
+ assert.equal(resumed.modules[1].state,'pending');
+ assert.deepEqual(m.writes,expected);
+});
+
+test('paired customer resume preserves a settled review while continuing unrelated rows',async()=>{
+ const m=pairedCustomerFixture();
+ const collision=m.addOwner(1,'gid://shopify/Customer/10');
+ let paused=false;
+ const first=await m.run(await m.preview(),{
+  stop:()=>paused,
+  progress:r=>{if(r.current?.entity==='customer_merge'&&r.current.pageProcessed===1)paused=true;},
+ });
+ assert.equal(first.state,'paused');
+ assert.deepEqual(m.writes,[]);
+ const resumed=await m.run(await m.preview(),{resume:true});
+ assert.equal(resumed.state,'review');
+ assert.ok(resumed.modules.every(row=>row.review===1));
+ assert.deepEqual(m.writes,[{operation:'create',id:'gid://shopify/Customer/2'}]);
+ for(const profile of [m.original,collision])assert.deepEqual(profile.tags,['merchant']);
+});
+
 test('unified migration stops before writes if source count changes after preview',async()=>{
  const m=target(),p=await previewFullStore(conn,{selected:['customers']},{query:m.query,fetcher:source(),authorized:true});
  const result=await executeFullStore(p,conn,{confirmed:true,query:m.query,fetcher:source({count:2})});
