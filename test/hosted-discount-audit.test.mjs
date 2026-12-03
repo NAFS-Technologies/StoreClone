@@ -62,7 +62,8 @@ test('discount audit proves exact identity, records independent field drift and 
  const rows=[
   source(1,{date_expires_gmt:'2090-02-01T17:00:00'}),
   source(2,{amount:'10.00',usage_count:1,usage_limit_per_user:1,email_restrictions:['private@example.test']}),
-  source(3),source(4),source(5),source(6),source(7,{date_expires_gmt:'2020-02-29T00:00:00'}),
+  source(3),source(4),source(5),source(6,{date_expires_gmt:'2090-04-01T03:04:05'}),
+  source(7,{date_expires_gmt:'2020-02-29T00:00:00'}),
  ];
  const actual=[
   native(1,rows[0],[await tag(1),'storeclone-original-expiry-2090-02-01']),
@@ -82,6 +83,12 @@ test('discount audit proves exact identity, records independent field drift and 
  assert.equal(exact.source_coupon_hash,await fingerprint([shop.myshopifyDomain,await stableHash(1)]));
  assert.equal(exact.native_expiry_match,'metadata_only');
  assert.equal(exact.original_expiry_match,'matched');
+ assert.equal(exact.source_expiry_state,'set');
+ assert.equal(exact.source_original_expiry_utc,'2090-02-01T17:00:00.000Z');
+ assert.equal(exact.shopify_discount_gid,codeId(1));
+ assert.equal(exact.shopify_starts_at_utc,'2099-01-01T00:00:00.000Z');
+ assert.equal(exact.shopify_ends_at_state,'none');
+ assert.equal(exact.shopify_ends_at_utc,'');
  assert.equal(drift.amount_match,'review');
  assert.equal(drift.scope_match,'review');
  assert.equal(drift.buyer_match,'unsupported');
@@ -92,20 +99,74 @@ test('discount audit proves exact identity, records independent field drift and 
  assert.equal(drift.schedule_match,'review');
  assert.equal(drift.original_expiry_match,'matched');
  assert.equal(drift.native_expiry_match,'review');
+ assert.equal(drift.source_expiry_state,'none');
+ assert.equal(drift.source_original_expiry_utc,'');
+ assert.equal(drift.shopify_discount_gid,codeId(2));
+ assert.equal(drift.shopify_starts_at_utc,'2021-01-01T00:00:00.000Z');
+ assert.equal(drift.shopify_ends_at_state,'set');
+ assert.equal(drift.shopify_ends_at_utc,'2026-12-01T00:00:00.000Z');
  assert.equal(legacy.identity_match,'legacy');
  assert.equal(legacy.amount_match,'matched');
  assert.equal(wrongTag.identity_match,'conflict');
  assert.equal(wrongCode.identity_match,'conflict');
  assert.equal(missing.identity_match,'unmapped');
+ assert.equal(missing.source_expiry_state,'set');
+ assert.equal(missing.source_original_expiry_utc,'2090-04-01T03:04:05.000Z');
  assert.equal(expired.source_support,'unsupported');
  assert.equal(expired.amount_match,'matched');
  assert.equal(expired.original_expiry_match,'matched');
- assert.doesNotMatch(JSON.stringify(result),/fixture-code|private@example|fixture-secret|scwoo-/i);
- assert.doesNotMatch(JSON.stringify(result.files),/DiscountCodeNode\//i);
+ assert.doesNotMatch(JSON.stringify(result),/fixture-(?:code|key|secret)|private@example|scwoo-|storeclone-original-expiry-|authorization/i);
+ for(const row of [legacy,wrongTag,wrongCode,missing]){
+  assert.equal(row.shopify_discount_gid,'');
+  assert.equal(row.shopify_starts_at_utc,'');
+  assert.equal(row.shopify_ends_at_state,'unverified');
+  assert.equal(row.shopify_ends_at_utc,'');
+ }
  assert.deepEqual(reportRows(result.destinationOwnership),[
   {shopify_discount_gid:codeId(4),reason:'owner_marker_mismatch'},
   {shopify_discount_gid:codeId(5),reason:'code_mismatch'},
  ]);
+});
+
+test('discount audit exports validated UTC instants and withholds malformed schedule fields',async()=>{
+ const rows=[
+  source(1,{date_expires_gmt:'2090-02-01T00:01:02.345+06:00'}),
+  source(2,{date_expires_gmt:'2090-02-30T17:00:00'}),
+  source(3),
+  source(4,{date_expires_gmt:undefined}),
+ ];
+ const actual=[
+  native(1,rows[0],[await tag(1),'storeclone-original-expiry-2090-01-31'],{
+   startsAt:'2089-12-31T20:30:45-05:00',endsAt:'2090-01-31T18:01:02.345Z'
+  }),
+  native(2,rows[1],[await tag(2)],{
+   startsAt:'fixture-start-private',endsAt:'2090-02-30T17:00:00Z'
+  }),
+  native(3,rows[2],[await tag(3)],{__typename:'DiscountCodeApp',startsAt:undefined,endsAt:undefined}),
+  native(4,rows[3],[await tag(4)],{endsAt:undefined}),
+ ];
+ const report=await prepareDiscountAuditCsv(conn,{query:queryFor(actual),fetcher:sourceFetcher(rows)});
+ const [sameInstant,malformed,noSchedule,missingExpiry]=reportRows(report);
+ assert.equal(sameInstant.native_expiry_match,'matched');
+ assert.equal(sameInstant.source_original_expiry_utc,'2090-01-31T18:01:02.345Z');
+ assert.equal(sameInstant.shopify_starts_at_utc,'2090-01-01T01:30:45.000Z');
+ assert.equal(sameInstant.shopify_ends_at_utc,sameInstant.source_original_expiry_utc);
+ assert.equal(malformed.source_expiry_state,'malformed');
+ assert.equal(malformed.source_original_expiry_utc,'');
+ assert.equal(malformed.native_expiry_match,'unverified');
+ assert.equal(malformed.shopify_starts_at_utc,'');
+ assert.equal(malformed.shopify_ends_at_state,'malformed');
+ assert.equal(malformed.shopify_ends_at_utc,'');
+ assert.equal(noSchedule.shopify_discount_gid,codeId(3));
+ assert.equal(noSchedule.shopify_starts_at_utc,'');
+ assert.equal(noSchedule.shopify_ends_at_state,'unverified');
+ assert.equal(noSchedule.shopify_ends_at_utc,'');
+ assert.equal(missingExpiry.source_expiry_state,'unverified');
+ assert.equal(missingExpiry.original_expiry_match,'unverified');
+ assert.equal(missingExpiry.native_expiry_match,'unverified');
+ assert.equal(missingExpiry.shopify_ends_at_state,'unverified');
+ assert.equal(missingExpiry.match,'review');
+ assert.doesNotMatch(JSON.stringify(report),/fixture-start-private|2090-02-30/);
 });
 
 test('discount audit resolves codes beyond a Shopify redeem-code page and holds duplicate identities',async()=>{
@@ -268,7 +329,8 @@ test('the destination ownership file reports observed source absence and code am
  assert.equal(report.files[0].csv.split('\r\n')[0],[
   'source_coupon_hash','match','identity_match','source_support','source_scope_mapping','amount_match','scope_match',
   'buyer_match','minimum_match','combinations_match','usage_limit_match','per_buyer_limit_match','recorded_usage_match',
-  'schedule_match','original_expiry_match','native_expiry_match',
+  'schedule_match','original_expiry_match','native_expiry_match','source_expiry_state','source_original_expiry_utc',
+  'shopify_discount_gid','shopify_starts_at_utc','shopify_ends_at_state','shopify_ends_at_utc',
  ].join(','));
  assert.equal(reportRows(report)[0].identity_match,'matched');
  assert.equal(reportRows(report)[0].match,'review');

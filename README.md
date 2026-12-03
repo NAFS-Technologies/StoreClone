@@ -55,7 +55,7 @@ Select **Order contact recovery preview** for a read-only check of missing buyer
 
 Open **Orders → More actions → StoreClone order contact recovery** to confirm individual missing phone and shipping fields from a fresh preview. StoreClone rereads the selected source and checks Shopify before each change. It verifies the order, payment ledger, line items, and linked customer after each write and stops on an uncertain result. Keep selected orders free of concurrent edits during the save. Shopify can emit order update events that trigger automations.
 
-Open **Discounts → More actions → StoreClone discount audit** to compare WooCommerce coupons, including usage, scope and expiry. The CSV contains store-bound coupon hashes and field verdicts.
+Open **Discounts → More actions → StoreClone discount audit** to compare WooCommerce coupons, including usage, scope and expiry. The CSV contains store-bound coupon hashes, field verdicts, and WooCommerce expiry timestamps. For verified Shopify owners it also includes the Shopify discount ID and native schedule timestamps.
 
 ## Supported data
 

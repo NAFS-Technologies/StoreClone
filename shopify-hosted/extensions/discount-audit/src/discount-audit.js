@@ -40,6 +40,7 @@ const SOURCE_TAG=/^scwoo-[a-f0-9]{48}$/;
 const CODE_ID=/^gid:\/\/shopify\/DiscountCodeNode\/\d+$/;
 const NODE_ID=/^gid:\/\/shopify\/Discount(?:Code|Automatic)Node\/\d+$/;
 const EXPIRY_PREFIX='storeclone-original-expiry-';
+const TIME_ZONE=/(?:Z|[+-]\d\d:\d\d)$/;
 const START=Date.parse('2099-01-01T00:00:00.000Z');
 const EMPTY_FIELDS={
  amount_match:'',scope_match:'',buyer_match:'',minimum_match:'',combinations_match:'',
@@ -128,11 +129,38 @@ async function resolveRemainingCodes(source,native,query,stop){
 }
 
 function sourceExpiry(raw){
- if(raw==null||raw==='')return null;
+ if(raw===undefined)return undefined;
+ if(raw===null||raw==='')return null;
  if(typeof raw!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)?$/.test(raw))return NaN;
- const time=Date.parse(/Z$|[+-]\d\d:\d\d$/.test(raw)?raw:raw+'Z');
+ const time=Date.parse(TIME_ZONE.test(raw)?raw:raw+'Z');
  const calendar=new Date(raw.slice(0,19)+'Z');
  return Number.isFinite(time)&&Number.isFinite(calendar.getTime())&&calendar.toISOString().slice(0,19)===raw.slice(0,19)?time:NaN;
+}
+
+function nativeTimestamp(raw){
+ if(raw==null)return raw;
+ if(typeof raw!=='string'||!TIME_ZONE.test(raw))return NaN;
+ return sourceExpiry(raw);
+}
+
+function expiryState(time){
+ if(time===undefined)return 'unverified';
+ if(time===null)return 'none';
+ return Number.isFinite(time)?'set':'malformed';
+}
+const utcTimestamp=time=>Number.isFinite(time)?new Date(time).toISOString():'';
+
+function scheduleEvidence(expiry,id,discount){
+ const schedule=discount?.__typename==='DiscountCodeBasic'?discount:null;
+ const endsAt=nativeTimestamp(schedule?.endsAt);
+ return {
+  source_expiry_state:expiryState(expiry),
+  source_original_expiry_utc:utcTimestamp(expiry),
+  shopify_discount_gid:id,
+  shopify_starts_at_utc:utcTimestamp(nativeTimestamp(schedule?.startsAt)),
+  shopify_ends_at_state:expiryState(endsAt),
+  shopify_ends_at_utc:utcTimestamp(endsAt)
+ };
 }
 
 function expectedScope(row,mapping,origin){
@@ -234,14 +262,14 @@ function csvFiles(rows,name){
  return files;
 }
 
-async function compare(row,id,native,scope,currency,sourceCurrency,query){
- const d=native.rows.get(id);
+async function compare(row,id,d,scope,currency,sourceCurrency,query,expiry){
  if(d?.__typename!=='DiscountCodeBasic')return {...EMPTY_FIELDS};
- const {items,status}=scope,expiry=sourceExpiry(row.date_expires_gmt);
+ const {items,status}=scope;
  const expiryTags=d.tags.filter(tag=>tag.startsWith(EXPIRY_PREFIX));
  const expiryTag=Number.isFinite(expiry)?EXPIRY_PREFIX+new Date(expiry).toISOString().slice(0,10):null;
- const expiryMatch=Number.isNaN(expiry)?'unverified':verdict(expiryTag?expiryTags.length===1&&expiryTags[0]===expiryTag:!expiryTags.length);
- const nativeExpiry=Number.isNaN(expiry)?'unverified':expiry===null?verdict(d.endsAt===null):
+ const expiryUnknown=expiry!==null&&!Number.isFinite(expiry);
+ const expiryMatch=expiryUnknown?'unverified':verdict(expiryTag?expiryTags.length===1&&expiryTags[0]===expiryTag:!expiryTags.length);
+ const nativeExpiry=expiryUnknown?'unverified':expiry===null?verdict(d.endsAt===null):
   d.endsAt===null&&expiryMatch==='matched'?'metadata_only':verdict(Date.parse(d.endsAt)===expiry);
  const limit=Number.isSafeInteger(row.usage_limit)&&row.usage_limit>0?row.usage_limit:null;
  const perBuyer=Number(row.usage_limit_per_user??0);
@@ -286,7 +314,8 @@ export async function prepareDiscountAuditCsv(conn,{query=adminQuery,fetcher=fet
   if(identity==='matched')linked.add(id);
   const support=sourceSupport(row,shop.currencyCode,sourceCurrency);
   const scope=expectedScope(row,mapping,conn.url);
-  const fields=await compare(row,id,native,scope,shop.currencyCode,sourceCurrency,query);
+  const expiry=sourceExpiry(row.date_expires_gmt),discount=native.rows.get(id);
+  const fields=await compare(row,id,discount,scope,shop.currencyCode,sourceCurrency,query,expiry);
   const match=identity==='unmapped'?'missing':identity==='matched'&&support==='supported'&&
    Object.values(fields).every(status=>status==='matched'||status==='metadata_only')?'matched':'review';
   counts[match]++;
@@ -294,7 +323,9 @@ export async function prepareDiscountAuditCsv(conn,{query=adminQuery,fetcher=fet
   if(identity==='legacy'||identity==='conflict')counts[identity]++;
   if(support==='unsupported')counts.unsupported++;
   const ownerHash=await fingerprint([shop.myshopifyDomain,hash]);
-  rows.push({source_coupon_hash:ownerHash,match,identity_match:identity,source_support:support,source_scope_mapping:scope.status,...fields});
+  const owned=identity==='matched'&&typeof id==='string';
+  rows.push({source_coupon_hash:ownerHash,match,identity_match:identity,source_support:support,source_scope_mapping:scope.status,
+   ...fields,...scheduleEvidence(expiry,owned?id:'',owned?discount:null)});
   onProgress({phase:'compare',done:rows.length,total:source.length});
  }
  checkStop(stop);

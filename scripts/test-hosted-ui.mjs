@@ -2070,10 +2070,16 @@ try{
   assert.equal(row.source_scope_mapping,'mapped');
   for(const key of ['identity_match','scope_match','schedule_match','original_expiry_match','usage_limit_match','recorded_usage_match'])assert.equal(row[key],'matched',key);
   assert.equal(row.native_expiry_match,'metadata_only');
+  assert.equal(row.source_expiry_state,'set');
+  assert.equal(row.source_original_expiry_utc,'2090-02-01T17:00:00.000Z');
+  assert.equal(row.shopify_discount_gid,'gid://shopify/DiscountCodeNode/'+discountCases[i].id);
+  assert.equal(row.shopify_starts_at_utc,'2099-01-01T00:00:00.000Z');
+  assert.equal(row.shopify_ends_at_state,'none');
+  assert.equal(row.shopify_ends_at_utc,'');
  }
  const discountsCsv=decodeURIComponent((await discountsDownload.getAttribute('href')).split(',').slice(1).join(','));
  for(const {code} of discountCases)assert.ok(!discountsCsv.toLowerCase().includes(code));
- assert.doesNotMatch(discountsCsv,/DiscountCodeNode|scwoo-/);
+ assert.doesNotMatch(discountsCsv,/DiscountCodeNode\/303|scwoo-/);
  await page.getByText('Shopify discount ownership records to review · 1',{exact:true}).waitFor({state:'attached'});
  const ownershipDownload=page.locator('s-button[download="storeclone-discount-ownership-1.csv"]').filter({hasText:'Download Shopify ownership CSV'});
  assert.deepEqual(await csvRows(ownershipDownload),[{shopify_discount_gid:'gid://shopify/DiscountCodeNode/303',reason:'source_absent'}]);
