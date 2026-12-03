@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {executeAdditional, scanAdditional} from '../shopify-hosted/extensions/app-home/src/additional.js';
+import {clearHistoryLock, executeAdditional, scanAdditional} from '../shopify-hosted/extensions/app-home/src/additional.js';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 
 const origin='https://woo.example.com';
@@ -20,10 +20,10 @@ function fixture(){
  const products=new Map([present,addition,extra].map(id=>[id,{id,handle:'shopify-product-'+id.split('/').at(-1),metafield:identity('woo:'+id.split('/').at(-1))}]));
  const collections=new Map([[brandId,{id:brandId,handle:'brand-differin',title:brand.name,metafield:identity('woo:brand:17')}],
   [categoryId,{id:categoryId,handle:brand.slug,title:brand.name,metafield:identity('woo:category:8')}]]);
- const members=[present,extra],writes=[],requests=[];
+ const members=[present,extra],writes=[],requests=[],claims=[];
  const source={terms:[brand],rows:[1,2,3].map(sourceProduct),headers:{}};
  let lock=null,digest=0;
- const m={collections,members,writes,requests,source};
+ const m={collections,members,writes,requests,source,claims};
  const fetcher=async(url,{cache})=>{
   const u=new URL(url),path=u.pathname.replace('/wp-json/wc/v3/',''),params=Object.fromEntries(u.searchParams);
   requests.push({path,params,cache});
@@ -46,7 +46,7 @@ function fixture(){
   if(document.startsWith('mutation WriteAppField')){
    const {value,compareDigest}=variables.fields[0];
    assert.equal(compareDigest,lock?.compareDigest??null);
-   if(JSON.parse(value).pending)m.onClaim?.();
+   if(JSON.parse(value).pending){claims.push(JSON.parse(value).pending);m.onClaim?.();}
    lock={value,compareDigest:String(++digest)};
    return {metafieldsSet:{metafields:[lock],userErrors:[]}};
   }
@@ -57,6 +57,7 @@ function fixture(){
    const added=collection.sourcesToCreate.flatMap(({source})=>source.inclusion.selections.map(row=>row.productId));
    writes.push(added);
    members.push(...added);
+   m.afterWrite?.();
    return {collectionUpdate:{collection:{id:brandId},job:null,userErrors:[]}};
   }
   assert.fail('Unexpected Shopify operation '+document.split(/[({]/)[0]);
@@ -64,6 +65,12 @@ function fixture(){
  return Object.assign(m,{
   scan:(selection=options)=>scanAdditional(conn,{entity:'collection_merge',authorized:true,options:selection},query,fetcher),
   execute:(plan,confirmed=true)=>executeAdditional(plan,{query,fetcher,sourceConnection:conn,confirmed}),
+  clearExpiredClaim:()=>{
+   const value=JSON.parse(lock.value);
+   value.pending.started=Date.now()-16*60*1000;
+   lock={...lock,value:JSON.stringify(value)};
+   return clearHistoryLock(query,true);
+  },
  });
 }
 
@@ -90,6 +97,40 @@ test('explicit category selection preserves existing category previews',async()=
  const plan=await m.scan({...options,collectionTermType:undefined});
  assert.equal(plan.records[0].payload.row.sourceId,'woo:category:8');
  assert.deepEqual(await m.scan({...options,collectionTermType:'category'}),{...plan,options:{...plan.options,collectionTermType:'category'}});
+});
+
+test('a completed collection confirmation cannot restore a removed member',async()=>{
+ const m=fixture(),original=await m.scan(),otherTab=await m.scan();
+ assert.deepEqual(await m.execute(original),[{position:1,status:'created',id:brandId}]);
+ assert.deepEqual(await m.execute(original),[{position:1,status:'skipped'}]);
+
+ m.members.splice(m.members.indexOf(addition),1);
+ for(const plan of [structuredClone(original),otherTab])await assert.rejects(m.execute(plan),/fresh preview/i);
+ assert.deepEqual(m.members,[present,extra]);
+ assert.deepEqual(m.writes,[[addition]]);
+ assert.equal(m.claims.length,1);
+
+ const fresh=await m.scan();
+ assert.deepEqual(await m.execute(fresh),[{position:1,status:'created',id:brandId}]);
+ assert.deepEqual(m.members,[present,extra,addition]);
+ assert.deepEqual(m.writes,[[addition],[addition]]);
+});
+
+test('a collection write with an uncertain response requires recovery and fresh confirmation before another write',async()=>{
+ const m=fixture(),original=await m.scan();
+ m.afterWrite=()=>{throw Error('Lost Shopify response');};
+ assert.deepEqual(await m.execute(original),[{position:1,status:'review'}]);
+ await assert.rejects(m.execute(await m.scan()),/requires reconciliation/);
+ await m.clearExpiredClaim();
+ assert.deepEqual(await m.execute(original),[{position:1,status:'skipped'}]);
+
+ m.members.splice(m.members.indexOf(addition),1);
+ await assert.rejects(m.execute(original),/fresh preview/i);
+ assert.deepEqual(m.writes,[[addition]]);
+ assert.equal(m.claims.length,1);
+ m.afterWrite=null;
+ assert.deepEqual(await m.execute(await m.scan()),[{position:1,status:'created',id:brandId}]);
+ assert.deepEqual(m.members,[present,extra,addition]);
 });
 
 test('unsupported collection terms and brand options without verified mode fail before any service reads',async()=>{

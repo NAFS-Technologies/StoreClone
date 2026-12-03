@@ -347,7 +347,12 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
   sourceChecks.push([args,await fingerprint(response)]);
   return response;
  }:request;
- if(standaloneAdditional&&entity==='collection_merge')return previewCollectionMembers(conn.url,shop,options,request,query,stop);
+ if(standaloneAdditional&&entity==='collection_merge'){
+  const approval=customerWitnessTarget&&options.linkedCollectionMembers===true?await readHistoryLock(query):null;
+  const preview=await previewCollectionMembers(conn.url,shop,options,request,query,stop);
+  if(approval)preview.collectionApproval=[approval.ownerId,approval.compareDigest];
+  return preview;
+ }
  if(entity==='configuration'){
   if(page!==1)throw Error(translate('zi'));
   const config=await sourceConfiguration(conn,fetcher);
@@ -1066,6 +1071,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
  const guard=plan.entity==='orders'?orderGuard??createShopifyOrderMarkerGuard({query,shop,stop}):undefined;
  const witness=customerWitnessTarget&&plan.settledCustomerWitness?await createCustomerWitness(plan,resumeKey):null;
  const destinationPlan=guard?{...plan,markerOwner:guard.lookup}:customerWitnessTarget&&witness?witness.plan:plan;
+ let linkedCollectionWrite;
  if(standaloneAdditional&&plan.entity==='collection_merge'&&plan.records.some(r=>r.payload)){
   if(sourceConnection?.url!==plan.origin)throw Error(translate('z4k'));
   const linkedMode=customerWitnessTarget&&plan.options.linkedCollectionMembers===true;
@@ -1076,6 +1082,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
      latest.row.legacyTitle&&latest.row.legacyTitle!==expected.row.legacyTitle||!sameJson(latest.ids,expected.ids))throw Error(translate('z4k'));
   if(linkedMode&&(!sameJson(latest.row,expected.row)||!sameJson(latest.scopeKeys,expected.scopeKeys)||
     latest.missing.some(id=>!expected.missing.includes(id))))throw Error(translate('z4k'));
+  if(linkedMode)linkedCollectionWrite=latest.missing.length>0;
  }else if(customerWitnessTarget&&(witness||plan.options?.exactProductIds)||plan.sourceChecks||sourceConnection&&plan.windowFingerprint){
   await verifyAdditionalSource(plan,sourceConnection,fetcher,windowProof,stop);
   if(productLinkScope&&plan.entity==='product_links'){
@@ -1091,6 +1098,16 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
  }
  const paceOrders=plan.entity==='orders'&&(shop.plan?.partnerDevelopment||/trial/i.test(shop.plan?.displayName||''));
  let lock=await readHistoryLock(query);if(lock.pending)throw Error(translate('z1q'));
+ if(standaloneAdditional&&customerWitnessTarget&&linkedCollectionWrite!==undefined){
+  if(!linkedCollectionWrite){
+   if(stop())return [];
+   const result=[{position:plan.records[0].position,status:'skipped'}];
+   progress([...result]);
+   return result;
+  }
+  // An intervening write consumes confirmations captured before its claim.
+  if(!sameJson(plan.collectionApproval,[lock.ownerId,lock.compareDigest]))throw Error(translate('q1q'));
+ }
  let cursor=null;
  if(resumeKey){
   if(plan.records.length>100||!/^[a-f0-9]{64}$/.test(resumeKey))throw Error(translate('z1r'));
