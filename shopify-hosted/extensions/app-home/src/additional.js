@@ -218,7 +218,12 @@ export async function resolveBlog(query,handle){
  if(found.length!==1||blogs.pageInfo.hasNextPage)throw Error(translate('ze'));
  return found[0].id;
 }
+function checkCollectionTerm(entity,options){
+ const type=options?.collectionTermType;
+ if(type!==undefined&&type!=='category'&&(type!=='brand'||entity!=='collection_merge'||options.linkedCollectionMembers!==true))throw Error(translate('z4h'));
+}
 async function collectionMemberSource(options,read,stop,linkedMode){
+ const type=options.collectionTermType??'category',membership=type==='brand'?'brands':'categories';
  const slug=options.categorySlug?.trim().toLowerCase();
  if(!/^[a-z0-9][a-z0-9-]{0,254}$/.test(slug||''))throw Error(translate('z331'));
  if(linkedMode){
@@ -230,17 +235,19 @@ async function collectionMemberSource(options,read,stop,linkedMode){
    return response;
   };
  }
- const categories=await wooPages(read,'products/categories',{cap:100,params:{slug},stop});
- const category=categories[0];
- if(categories.length!==1||category.slug!==slug||linkedMode&&!positiveId(category.id))throw Error(translate('z4h'));
- const rows=await wooPages(read,'products',{cap:2500,params:{category:category.id,status:'publish',_fields:linkedMode?'id,slug,status,categories':'id,status,categories'},stop});
- if(rows.some(row=>typeof row.status!=='string'||!Array.isArray(row.categories)))throw Error(translate('z4h'));
- if(linkedMode&&rows.some(row=>row.status!=='publish'||!row.categories.some(term=>term?.id===category.id)||
-   row.categories.some(term=>!positiveId(term?.id))||new Set(row.categories.map(term=>term.id)).size!==row.categories.length))throw Error(translate('z4h'));
- const products=rows.filter(row=>row.status==='publish'&&row.categories.some(term=>term?.id===category.id));
- const sourceId='woo:category:'+category.id,title=normalizedCatalogTitle(category.name);
+ const terms=await wooPages(read,'products/'+membership,{cap:100,params:{slug},stop});
+ const [term]=terms;
+ if(terms.length!==1||term.slug!==slug)throw Error(translate('z4h'));
+ const rows=await wooPages(read,'products',{cap:2500,params:{[type]:term.id,status:'publish',_fields:(linkedMode?'id,slug,status,':'id,status,')+membership},stop});
+ if(rows.some(row=>typeof row.status!=='string'||!Array.isArray(row[membership])))throw Error(translate('z4h'));
+ const products=rows.filter(row=>row.status==='publish'&&row[membership].some(member=>member?.id===term.id));
+ if(linkedMode&&(products.length!==rows.length||products.some(row=>{
+  const ids=row[membership].map(member=>member?.id);
+  return !ids.every(positiveId)||new Set(ids).size!==ids.length;
+ })))throw Error(translate('z4h'));
+ const sourceId='woo:'+type+':'+term.id,title=normalizedCatalogTitle(term.name);
  const sourceFingerprint=await fingerprint(linkedMode?['linked',sourceId,slug,title,products.map(p=>[p.id,text(p.slug)])]:[sourceId,slug,title,products.map(p=>p.id)]);
- return {sourceId,slug,title,category,products,sourceFingerprint};
+ return {sourceId,slug,title,term,products,sourceFingerprint};
 }
 async function linkedCollectionCatalog(query,shop){
  const cursors={products:new Set(),collections:new Set()};
@@ -278,10 +285,10 @@ async function verifyLinkedCollectionMembers(payload,origin,query,shop,verifyCat
 }
 async function previewCollectionMembers(origin,shop,options,read,query,stop){
  const linkedMode=customerWitnessTarget&&options.linkedCollectionMembers===true;
- const {sourceId,slug,title,category,products,sourceFingerprint}=await collectionMemberSource(options,read,stop,linkedMode);
+ const {sourceId,slug,title,term,products,sourceFingerprint}=await collectionMemberSource(options,read,stop,linkedMode);
  const token=await fingerprint([origin,'collection_merge',sourceId]),key=sourceIdentity(origin,sourceId);
  const result={entity:'collection_merge',shop,origin,options,page:1,total:1,pages:1,sourceFingerprint};
- const record={position:1,token,label:category.name||slug};
+ const record={position:1,token,label:term.name||slug};
  const {collections,collectionMappings,productMappings}=await (linkedMode?linkedCollectionCatalog(query,shop):readDestination(query));
  const mapped=collectionMappings.get(key);
  const legacyId=!linkedMode&&!collectionMappings.has(key)&&title&&collections.get(slug);
@@ -315,6 +322,7 @@ async function previewCollectionMembers(origin,shop,options,read,query,stop){
 export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=false,authorized=false,crossCheck:standaloneCrossCheck=false,stop=()=>false,expectedTotal,previousLastId,mappedProducts,windowProof,orderGuard,options={}},query=adminQuery,fetcher=fetch){
  if(!authorized)throw Error(translate('zf'));
  if(!positiveId(page)||page>10000)throw Error(translate('zg'));
+ if(customerWitnessTarget)checkCollectionTerm(entity,options);
  const exactIds=customerWitnessTarget&&exactProductSelection(entity,page,demo,options,windowProof);
  if(customerWitnessTarget&&exactIds){options={...options,exactProductIds:exactIds};fetcher=freshExactProducts(fetcher);}
  if(customerWitnessTarget&&entity==='collection_merge'&&options.linkedCollectionMembers===true){
@@ -1047,6 +1055,7 @@ export async function verifyAdditionalSource(plan,sourceConnection,fetcher,windo
 }
 export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sourceConnection,confirmed=false,stop=()=>false,progress=()=>{},resumeKey,windowProof,orderGuard}={}){
  if(!confirmed||exportOnly(plan.entity))throw Error(translate('z1o'));
+ if(customerWitnessTarget)checkCollectionTerm(plan.entity,plan.options);
  const shop=await verifyAccess(query,plan.entity);
  if(shop.myshopifyDomain!==plan.shop.myshopifyDomain||shop.currencyCode!==plan.shop.currencyCode)throw Error(translate('z6h'));
  const guard=plan.entity==='orders'?orderGuard??createShopifyOrderMarkerGuard({query,shop,stop}):undefined;

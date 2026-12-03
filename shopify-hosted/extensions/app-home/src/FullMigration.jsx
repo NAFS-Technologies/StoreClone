@@ -74,6 +74,7 @@ export function FullMigration({identity,locations=[],disabled=false,targeted:tar
  const locked=disabled||!!busy,previous=ledger?.report,unfinished=previous&&['running','paused','interrupted'].includes(previous.state),selected=new Set(form.selected);
  const includes=k=>targeted?form.entity===k:selected.has(k);
  const exactMappedInput=nativeAction&&includes('product_updates')?(form.exactMappedInput??'').trim():'';
+ const brandCollection=nativeAction&&includes('collection_merge')&&form.linkedCollectionMembers&&form.collectionTermType==='brand';
  const updateAllowed=k=>targeted||form.fields[{descriptionHtml:'description',vendor:'vendor',seo:'metadata',cost:'metadata'}[k]]!==false;
  const set=(key,value)=>setForm(old=>({...old,[key]:value}));
  const toggle=(key,on)=>setForm(old=>({...old,selected:on?[...new Set([...old.selected,key])]:old.selected.filter(k=>k!==key)}));
@@ -105,7 +106,13 @@ export function FullMigration({identity,locations=[],disabled=false,targeted:tar
  }
  await work('scan',async()=>{
  const entity=form.entity,linkedCollection=nativeAction&&entity==='collection_merge'&&form.linkedCollectionMembers===true;
- const p=targeted?await scanAdditional(conn.current,{entity,page:nativeAction&&exactMappedInput?1:Number(form.page),blogHandle:form.blogHandle,demo:nativeAction&&(exactMappedInput||linkedCollection)?false:form.demo,authorized:true,crossCheck:true,stop:()=>stop.current,options:nativeAction&&exactMappedInput?{...additionalOptions(entity,form),exactProductIds:exactMappedIds(exactMappedInput)}:linkedCollection?{...additionalOptions(entity,form),linkedCollectionMembers:true}:additionalOptions(entity,form)}):await previewFullStore(conn.current,{...form,cutover},{authorized:true,stop:()=>stop.current,progress:s=>{if(alive.current)setStatus(s)}});
+ const options=targeted?{
+  ...additionalOptions(entity,form),
+  ...(nativeAction&&exactMappedInput?{exactProductIds:exactMappedIds(exactMappedInput)}:{}),
+  ...(linkedCollection?{linkedCollectionMembers:true}:{}),
+  ...(brandCollection?{collectionTermType:'brand',categorySlug:form.brandSlug}:{}),
+ }:undefined;
+ const p=targeted?await scanAdditional(conn.current,{entity,page:nativeAction&&exactMappedInput?1:Number(form.page),blogHandle:form.blogHandle,demo:nativeAction&&(exactMappedInput||linkedCollection)?false:form.demo,authorized:true,crossCheck:true,stop:()=>stop.current,options}):await previewFullStore(conn.current,{...form,cutover},{authorized:true,stop:()=>stop.current,progress:s=>{if(alive.current)setStatus(s)}});
  if(!alive.current)return;
  if((targeted?p.shop.myshopifyDomain:p.target.domain)!==identity.myshopifyDomain)throw Error(translate('z6h'));
  setPreview(p);setExcluded(new Set());set('confirmed',false);setStep('review');setStatus('');
@@ -147,7 +154,16 @@ export function FullMigration({identity,locations=[],disabled=false,targeted:tar
  {status&&<s-text>{status}</s-text>}</>}
  {incremental&&!cutover&&<s-banner>{translate('z2w')}</s-banner>}{cutover&&<s-banner tone="warning">{translate('z2x')}</s-banner>}
  {step==='configure'&&<>
- {section(translate('q1b'),targeted?<><s-select label={translate('q1b')} value={form.entity} disabled={locked} onChange={e=>setForm(old=>({...old,entity:e.currentTarget.value,page:'1',modifiedAfter:'',modifiedBefore:''}))}>{Object.entries(modules).map(([k,v])=><s-option key={k} value={k}>{v}</s-option>)}</s-select>{nativeAction&&includes('product_updates')&&<s-text-field label="WooCommerce product IDs" details="Separate up to 25 IDs with commas or spaces. Leave blank to scan a source page." value={form.exactMappedInput??''} disabled={locked} onInput={e=>set('exactMappedInput',e.currentTarget.value)}/>}{includes('collection_merge')?<>{text('categorySlug',translate('z331'))}{nativeAction&&check('linkedCollectionMembers','Add only verified members')}</>:nativeAction&&exactMappedInput?null:<s-number-field label={translate('z2y')} value={form.page} min={1} max={10000} disabled={locked} onInput={e=>set('page',e.currentTarget.value)}/>}</>:<><s-checkbox label={translate('z2z')} checked={initialModules.every(k=>selected.has(k))} disabled={locked} onChange={e=>set('selected',e.currentTarget.checked?[...new Set([...form.selected,...initialModules])]:form.selected.filter(k=>!initialModules.includes(k)))}/>{Object.entries(groups).map(([heading,keys])=><s-stack key={heading} gap="small"><s-heading>{heading}</s-heading>{keys.map(k=><s-checkbox key={k} label={storeModules[k]} checked={selected.has(k)} disabled={locked} onChange={e=>toggle(k,e.currentTarget.checked)}/>)}</s-stack>)}</>)}
+ {section(translate('q1b'),targeted?<><s-select label={translate('q1b')} value={form.entity} disabled={locked} onChange={e=>setForm(old=>({...old,entity:e.currentTarget.value,page:'1',modifiedAfter:'',modifiedBefore:''}))}>{Object.entries(modules).map(([k,v])=><s-option key={k} value={k}>{v}</s-option>)}</s-select>{nativeAction&&includes('product_updates')&&<s-text-field label="WooCommerce product IDs" details="Separate up to 25 IDs with commas or spaces. Leave blank to scan a source page." value={form.exactMappedInput??''} disabled={locked} onInput={e=>set('exactMappedInput',e.currentTarget.value)}/>}{includes('collection_merge')?<>
+  {nativeAction&&form.linkedCollectionMembers&&<s-select label="WooCommerce collection type" value={brandCollection?'brand':'category'} disabled={locked}
+   onChange={e=>set('collectionTermType',e.currentTarget.value)}>
+   <s-option value="category">Category</s-option>
+   <s-option value="brand">Brand</s-option>
+  </s-select>}
+  {brandCollection?<s-text-field key="brandSlug" label="WooCommerce brand slug" value={form.brandSlug??''} disabled={locked}
+   onInput={e=>set('brandSlug',e.currentTarget.value)}/>:text('categorySlug',translate('z331'))}
+  {nativeAction&&check('linkedCollectionMembers','Add only verified members')}
+ </>:nativeAction&&exactMappedInput?null:<s-number-field label={translate('z2y')} value={form.page} min={1} max={10000} disabled={locked} onInput={e=>set('page',e.currentTarget.value)}/>}</>:<><s-checkbox label={translate('z2z')} checked={initialModules.every(k=>selected.has(k))} disabled={locked} onChange={e=>set('selected',e.currentTarget.checked?[...new Set([...form.selected,...initialModules])]:form.selected.filter(k=>!initialModules.includes(k)))}/>{Object.entries(groups).map(([heading,keys])=><s-stack key={heading} gap="small"><s-heading>{heading}</s-heading>{keys.map(k=><s-checkbox key={k} label={storeModules[k]} checked={selected.has(k)} disabled={locked} onChange={e=>toggle(k,e.currentTarget.checked)}/>)}</s-stack>)}</>)}
  {section(translate('z30'),<>{!targeted&&<><s-number-field label={translate('z31')} value={form.fx} min={0.000001} disabled={locked} onInput={e=>set('fx',e.currentTarget.value)}/>{Object.entries(fieldLabels).map(([k,label])=><s-checkbox key={k} label={label} checked={form.fields[k]} disabled={locked} onChange={e=>set('fields',{...form.fields,[k]:e.currentTarget.checked})}/>)}{check('bulk',translate('z32'))}{selected.has('collections')&&check("mergeCollections",translate('z33'))}</>}
  {includes('customers')&&check('preserveCustomerDistricts',translate('bd1'))}
  {includes('product_updates')&&<s-stack gap="small"><s-heading>{translate('z34')}</s-heading>{Object.entries(updateLabels).map(([k,label])=><s-checkbox key={k} label={label} checked={form.updateFields[k]&&updateAllowed(k)} disabled={locked||!updateAllowed(k)} onChange={e=>set('updateFields',{...form.updateFields,[k]:e.currentTarget.checked})}/>)}</s-stack>}

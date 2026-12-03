@@ -209,6 +209,7 @@ try{
    const isLinkFixture=()=>additionalAction;
    const isCollectionFixture=()=>isLinkFixture()&&sessionStorage.getItem('mock-collection-preview')==='yes';
    const verifiedMembersFixture=isCollectionFixture()&&sessionStorage.getItem('mock-verified-collection-members')==='yes';
+   const brandMembersFixture=verifiedMembersFixture&&sessionStorage.getItem('mock-brand-collection-members')==='yes';
    const collectionMutations=[];
    window.__collectionMutations=collectionMutations;
    const exactOrderPilotFixture=additionalAction&&sessionStorage.getItem('mock-exact-order-pilot')==='yes';
@@ -245,7 +246,7 @@ try{
    const orderCatalogProduct={...legacy,metafield:orderAction?catalogProduct.metafield:legacy.metafield};
    const extraProduct={id:'gid://shopify/Product/88',handle:'new-member',metafield:{value:JSON.stringify(['https://source.example.com','woo:88'])}};
    const collectionProducts=[{...legacy,metafield:{value:JSON.stringify(['https://source.example.com','woo:87'])}},extraProduct];
-   const oneCollection={id:'gid://shopify/Collection/88',handle:'sample',updatedAt:'before',metafield:{value:JSON.stringify(['https://source.example.com','woo:category:3'])}};
+   const oneCollection={id:'gid://shopify/Collection/88',handle:'sample',updatedAt:'before',metafield:{value:JSON.stringify(['https://source.example.com',brandMembersFixture?'woo:brand:3':'woo:category:3'])}};
    const collectionMembers=[{id:legacy.id},...(verifiedMembersFixture?[{id:'gid://shopify/Product/97'}]:[])];
    const initialCollectionMemberCount=collectionMembers.length;
    const inlineSource={id:21,media_type:'image',mime_type:'image/webp',source_url:'https://source.example.com/wp-content/uploads/guide.webp',alt_text:'Attachment title'};
@@ -878,6 +879,10 @@ try{
        {id:8,status:'publish',slug:'wp-guide',title:{rendered:'WP guide &amp; care'},content:{rendered:'<p><a href="/help/" onclick="unsafe()">Help</a></p><img class="wp-image-21" src="/wp-content/uploads/guide.webp" alt="Texture" onerror="unsafe()">'}},
        {id:9,status:'publish',slug:'wp-fashion',title:{rendered:'WP fashion'},content:{rendered:'<p>Fashion</p>'+Array.from({length:111},(_,i)=>'<img src="/wp-content/uploads/'+(i%92)+'.png">').join('')}}
      ]),{headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
+     if(url.includes('/wp-json/wc/v3/products/brands')&&brandMembersFixture){
+       if(new URL(url).searchParams.get('slug')!=='sample-brand'||opts.cache!=='no-store')throw Error('Unexpected WooCommerce brand term read');
+       return Response.json([{id:3,name:'Sample Brand',slug:'sample-brand'}],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+     }
      if(url.includes('/wp-json/wc/v3/products/categories')&&isCollectionFixture())return new Response(JSON.stringify([{id:3,name:'Sample',slug:'sample'}]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
      if(url.includes('/wp-json/wc/v3/products/categories'))return new Response(JSON.stringify([
        {id:1,name:'Sample catalog category',slug:'sample-catalog-category'},
@@ -913,10 +918,11 @@ try{
        }
        if(verifiedMembersFixture){
          const {searchParams}=new URL(url);
-         if(opts.method!=='GET'||opts.cache!=='no-store'||searchParams.get('category')!=='3'||searchParams.get('status')!=='publish'||
-            searchParams.get('_fields')!=='id,slug,status,categories')throw Error('Unexpected verified collection member read');
+         const kind=brandMembersFixture?'brand':'category',taxonomy=brandMembersFixture?'brands':'categories';
+         if(opts.method!=='GET'||opts.cache!=='no-store'||searchParams.get(kind)!=='3'||searchParams.get('status')!=='publish'||
+            searchParams.get('_fields')!=='id,slug,status,'+taxonomy)throw Error('Unexpected verified collection member read');
        }
-       const rows=isCollectionFixture()?(verifiedMembersFixture?[87,88,89]:[87,88]).map(id=>({id,status:'publish',categories:[{id:3}],
+       const rows=isCollectionFixture()?(verifiedMembersFixture?[87,88,89]:[87,88]).map(id=>({id,status:'publish',[brandMembersFixture?'brands':'categories']:[{id:3}],
         ...(verifiedMembersFixture?{slug:'woo-member-'+id}:{})})):
         isLinkFixture()||orderAction||targetedLinkAction?[fixture]:[];
        return new Response(JSON.stringify(rows),{status:200,headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':rows.length?'1':'0'}});
@@ -1143,7 +1149,25 @@ try{
  await page.getByText('1 updated · 0 skipped · 0 review',{exact:true}).waitFor({state:'attached'});
  await page.getByText('1 source product needs verified links.',{exact:true}).waitFor({state:'attached'});
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{updated:'gid://shopify/Collection/88'}]);
+ await page.evaluate(()=>sessionStorage.setItem('mock-brand-collection-members','yes'));
+ await page.reload();await heading('Additional WooCommerce data');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await field('Data to migrate','collection_merge');
+ await field('Woo category slug','sample');
+ await field(verifiedMembersLabel,true);
+ await field('WooCommerce collection type','brand');
+ assert.equal(await page.locator('s-text-field[label="Woo category slug"]').count(),0);
+ assert.equal(await page.locator('s-text-field[label="WooCommerce brand slug"]').evaluate(el=>el.value??''),'');
+ await field('WooCommerce brand slug','sample-brand');
+ await action('Scan source page');
+ await page.locator('s-checkbox[label*="Sample Brand · 1 present · 1 to add · 1 unmapped · 1 unmatched"]').waitFor({state:'attached'});
+ await page.getByText('WooCommerce product 88 · new-member · To add',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await page.getByText('Add verified members',{exact:true}).evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await page.evaluate(()=>{
+  sessionStorage.removeItem('mock-brand-collection-members');
   sessionStorage.removeItem('mock-verified-collection-members');
   sessionStorage.removeItem('mock-collection-preview');
   sessionStorage.removeItem('mock-shipping-preview');
