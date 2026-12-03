@@ -218,22 +218,73 @@ export async function resolveBlog(query,handle){
  if(found.length!==1||blogs.pageInfo.hasNextPage)throw Error(translate('ze'));
  return found[0].id;
 }
-async function previewCollectionMembers(origin,shop,options,read,query,stop){
+async function collectionMemberSource(options,read,stop,linkedMode){
  const slug=options.categorySlug?.trim().toLowerCase();
  if(!/^[a-z0-9][a-z0-9-]{0,254}$/.test(slug||''))throw Error(translate('z331'));
+ if(linkedMode){
+  const get=read;
+  read=async(path,params)=>{
+   const response=await get(path,params);
+   if(!/^(0|[1-9]\d*)$/.test(response.total??'')||!/^(0|[1-9]\d*)$/.test(response.pages??''))throw Error(translate('z4h'));
+   pageCheck(response,params.page);
+   return response;
+  };
+ }
  const categories=await wooPages(read,'products/categories',{cap:100,params:{slug},stop});
  const category=categories[0];
- if(categories.length!==1||category.slug!==slug)throw Error(translate('z4h'));
- const rows=await wooPages(read,'products',{cap:2500,params:{category:category.id,status:'publish',_fields:'id,status,categories'},stop});
+ if(categories.length!==1||category.slug!==slug||linkedMode&&!positiveId(category.id))throw Error(translate('z4h'));
+ const rows=await wooPages(read,'products',{cap:2500,params:{category:category.id,status:'publish',_fields:linkedMode?'id,slug,status,categories':'id,status,categories'},stop});
  if(rows.some(row=>typeof row.status!=='string'||!Array.isArray(row.categories)))throw Error(translate('z4h'));
+ if(linkedMode&&rows.some(row=>row.status!=='publish'||!row.categories.some(term=>term?.id===category.id)||
+   row.categories.some(term=>!positiveId(term?.id))||new Set(row.categories.map(term=>term.id)).size!==row.categories.length))throw Error(translate('z4h'));
  const products=rows.filter(row=>row.status==='publish'&&row.categories.some(term=>term?.id===category.id));
- const sourceId='woo:category:'+category.id,token=await fingerprint([origin,'collection_merge',sourceId]);
- const title=normalizedCatalogTitle(category.name),key=sourceIdentity(origin,sourceId);
- const result={entity:'collection_merge',shop,origin,options,page:1,total:1,pages:1,sourceFingerprint:await fingerprint([sourceId,slug,title,products.map(p=>p.id)])};
+ const sourceId='woo:category:'+category.id,title=normalizedCatalogTitle(category.name);
+ const sourceFingerprint=await fingerprint(linkedMode?['linked',sourceId,slug,title,products.map(p=>[p.id,text(p.slug)])]:[sourceId,slug,title,products.map(p=>p.id)]);
+ return {sourceId,slug,title,category,products,sourceFingerprint};
+}
+async function linkedCollectionCatalog(query,shop){
+ const cursors={products:new Set(),collections:new Set()};
+ const catalog=await readDestination(async(...args)=>{
+  const result=await query(...args);
+  for(const kind of ['products','collections'])if(Object.hasOwn(result??{},kind)){
+   const {nodes,pageInfo}=result[kind]??{},type=kind==='products'?'Product':'Collection';
+   const idPattern=new RegExp('^gid://shopify/'+type+'/[1-9]\\d*$');
+   if(!Array.isArray(nodes)||nodes.length>250||typeof pageInfo?.hasNextPage!=='boolean'||nodes.some(row=>!idPattern.test(row?.id??'')||
+      typeof row.handle!=='string'||!row.handle||row.metafield!==null&&typeof row.metafield?.value!=='string'))throw Error(translate('z4e'));
+   if(pageInfo.hasNextPage){
+    const cursor=pageInfo.endCursor;
+    if(!nodes.length||typeof cursor!=='string'||!cursor||cursors[kind].has(cursor))throw Error(translate('z4e'));
+    cursors[kind].add(cursor);
+   }
+  }
+  return result;
+ });
+ if(catalog.domain!==shop.myshopifyDomain||catalog.currency!==shop.currencyCode)throw Error(translate('z6h'));
+ return catalog;
+}
+async function verifyLinkedCollectionMembers(payload,origin,query,shop,verifyCatalog){
+ const {row,ids,scopeKeys}=payload,key=sourceIdentity(origin,row.sourceId);
+ if(verifyCatalog){
+  const catalog=await linkedCollectionCatalog(query,shop).catch(()=>null);
+  const target=catalog?.collectionMappings.get(key);
+  if(target?.id!==row.existingId||target.handle!==row.handle||ids.some((id,i)=>catalog.productMappings.get(scopeKeys[i])?.id!==id))throw review(translate('z4e'));
+ }
+ await verifyMappingTargets([row.existingId,...ids],[key,...scopeKeys],async(document,variables)=>{
+  const result=await query(document,variables),requested=variables.ids;
+  if(!Array.isArray(result?.nodes)||result.nodes.length!==requested.length||result.nodes.some(node=>!requested.includes(node?.id))||
+     new Set(result.nodes.map(node=>node.id)).size!==requested.length)throw review(translate('z4e'));
+  return result;
+ });
+}
+async function previewCollectionMembers(origin,shop,options,read,query,stop){
+ const linkedMode=customerWitnessTarget&&options.linkedCollectionMembers===true;
+ const {sourceId,slug,title,category,products,sourceFingerprint}=await collectionMemberSource(options,read,stop,linkedMode);
+ const token=await fingerprint([origin,'collection_merge',sourceId]),key=sourceIdentity(origin,sourceId);
+ const result={entity:'collection_merge',shop,origin,options,page:1,total:1,pages:1,sourceFingerprint};
  const record={position:1,token,label:category.name||slug};
- const {collections,collectionMappings,productMappings}=await readDestination(query);
+ const {collections,collectionMappings,productMappings}=await (linkedMode?linkedCollectionCatalog(query,shop):readDestination(query));
  const mapped=collectionMappings.get(key);
- const legacyId=!collectionMappings.has(key)&&title&&collections.get(slug);
+ const legacyId=!linkedMode&&!collectionMappings.has(key)&&title&&collections.get(slug);
  if(!mapped?.id&&!legacyId)return {...result,records:[{...record,issue:translate('z4e')}]};
  const row={sourceId,existingId:mapped?.id||legacyId,handle:mapped?.handle||slug,...(legacyId?{legacyTitle:title}:{})};
  const current=await readMappedCollectionMembers(row,origin,query).catch(()=>null);
@@ -244,7 +295,17 @@ async function previewCollectionMembers(origin,shop,options,read,query,stop){
  const wanted=new Set(ids),missing=ids.filter(id=>!members.has(id)),unmapped=products.length-ids.length;
  const extra=[...members].filter(id=>!wanted.has(id)).length;
  record.label+=' · '+(ids.length-missing.length)+' present · '+missing.length+' to add · '+unmapped+' unmapped · '+extra+' unmatched';
- if(unmapped||wanted.size!==ids.length||!linked&&(!members.size||extra))record.issue=translate('z4h');
+ if(linkedMode){
+  record.collectionMembers=products.map((p,i)=>{
+   const owner=productMappings.get(scopeKeys[i]),shopifyId=owner?.id??null;
+   return {sourceId:p.id,shopifyId,handle:owner?.handle||text(p.slug),state:shopifyId?(members.has(shopifyId)?'present':'add'):'unmapped'};
+  });
+  const payload={row,ids,missing,scopeKeys:scopeKeys.filter(key=>productMappings.get(key)?.id)};
+  if(!linked||wanted.size!==ids.length)return {...result,records:[{...record,issue:translate('z4h')}]};
+  try{await verifyLinkedCollectionMembers(payload,origin,query,shop,false);}
+  catch{return {...result,records:[{...record,issue:translate('z4e')}]};}
+  Object.assign(record,{payload,skip:missing.length===0});
+ }else if(unmapped||wanted.size!==ids.length||!linked&&(!members.size||extra))record.issue=translate('z4h');
  else {
   if(!linked)record.label+=' · '+translate('link_collection');
   Object.assign(record,{payload:{row,ids,missing,scopeKeys},skip:linked&&!missing.length});
@@ -256,6 +317,10 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  if(!positiveId(page)||page>10000)throw Error(translate('zg'));
  const exactIds=customerWitnessTarget&&exactProductSelection(entity,page,demo,options,windowProof);
  if(customerWitnessTarget&&exactIds){options={...options,exactProductIds:exactIds};fetcher=freshExactProducts(fetcher);}
+ if(customerWitnessTarget&&entity==='collection_merge'&&options.linkedCollectionMembers===true){
+  if(page!==1||demo||options.modifiedAfter||options.modifiedBefore||windowProof)throw Error(translate('z4h'));
+  fetcher=freshExactProducts(fetcher);
+ }
  const shop=await verifyAccess(query,entity);
  const params=cutoverWindow(options.modifiedAfter,options.modifiedBefore);
  if(customerWitnessTarget&&exactIds)params.include=exactIds.join(',');
@@ -821,7 +886,8 @@ async function action(plan,row,query,fetcher,preview){
   if(entity!=='product_links')throw Error(translate('z2'));
   return productLinkAction(p,query,preview);
  }
- if(standaloneAdditional&&entity==='collection_merge')return collectionMembershipAction(p.row,plan.origin,p.ids,query,p.missing,()=>verifyMappingTargets(p.ids,p.scopeKeys,query));
+ if(standaloneAdditional&&entity==='collection_merge')return collectionMembershipAction(p.row,plan.origin,p.ids,query,p.missing,
+  customerWitnessTarget&&plan.options.linkedCollectionMembers===true?()=>verifyLinkedCollectionMembers(p,plan.origin,query,plan.shop,true):()=>verifyMappingTargets(p.ids,p.scopeKeys,query));
  if(productLinkScope&&entity==='product_links')return productLinkAction(p,query,preview);
  if(entity==='product_updates')return mappedProductAction(p,query);
  if(entity==='customer_merge'){
@@ -988,10 +1054,14 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
  const destinationPlan=guard?{...plan,markerOwner:guard.lookup}:customerWitnessTarget&&witness?witness.plan:plan;
  if(standaloneAdditional&&plan.entity==='collection_merge'&&plan.records.some(r=>r.payload)){
   if(sourceConnection?.url!==plan.origin)throw Error(translate('z4k'));
-  const current=await previewCollectionMembers(plan.origin,shop,plan.options,wooRead(sourceConnection,fetcher),query,stop);
+  const linkedMode=customerWitnessTarget&&plan.options.linkedCollectionMembers===true;
+  if(linkedMode&&(plan.page!==1||plan.demo||plan.options.modifiedAfter||plan.options.modifiedBefore||windowProof||resumeKey))throw Error(translate('z4k'));
+  const current=await previewCollectionMembers(plan.origin,shop,plan.options,wooRead(sourceConnection,linkedMode?freshExactProducts(fetcher):fetcher),query,stop);
   const latest=current.records[0].payload,expected=plan.records[0].payload;
   if(current.sourceFingerprint!==plan.sourceFingerprint||!latest||latest.row.existingId!==expected.row.existingId||latest.row.handle!==expected.row.handle||
      latest.row.legacyTitle&&latest.row.legacyTitle!==expected.row.legacyTitle||!sameJson(latest.ids,expected.ids))throw Error(translate('z4k'));
+  if(linkedMode&&(!sameJson(latest.row,expected.row)||!sameJson(latest.scopeKeys,expected.scopeKeys)||
+    latest.missing.some(id=>!expected.missing.includes(id))))throw Error(translate('z4k'));
  }else if(customerWitnessTarget&&(witness||plan.options?.exactProductIds)||plan.sourceChecks||sourceConnection&&plan.windowFingerprint){
   await verifyAdditionalSource(plan,sourceConnection,fetcher,windowProof,stop);
   if(productLinkScope&&plan.entity==='product_links'){
@@ -1050,23 +1120,30 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
      if(productLinkScope&&plan.entity==='product_links'&&row.payload?.sourceHandle)
       await confirmRenamedProduct(row.payload,wooRead(sourceConnection,fetcher),query,stop);
      const exactWrite=customerWitnessTarget&&plan.options?.exactProductIds&&row.payload?.changeCount;
-     if(customerWitnessTarget&&exactWrite){
+     const linkedWrite=customerWitnessTarget&&collectionMerge&&plan.options?.linkedCollectionMembers===true&&row.payload?.missing?.length;
+     if(customerWitnessTarget&&(exactWrite||linkedWrite)){
       if(plan.beforeAdditionalMutation){
        try{await plan.beforeAdditionalMutation()}
        catch{throw mutationHeld('z4z')}
       }
+     }
+     if(customerWitnessTarget&&exactWrite){
       const {id,sourceId,origin}=row.payload;
       const mapping=await exactProductMappings(query).catch(()=>null);
       if(origin!==plan.origin||plan.options.exactProductIds[row.position-1]!==sourceId||mapping?.get(wooProductKey(origin,sourceId))?.id!==id)throw review(translate('z4e'));
      }
+     if(customerWitnessTarget&&linkedWrite){
+      const latest=await collectionMemberSource(plan.options,wooRead(sourceConnection,freshExactProducts(fetcher)),stop,true).catch(()=>null);
+      if(latest?.sourceFingerprint!==plan.sourceFingerprint)throw review(translate('z4h'));
+     }
      const write=await action(destinationPlan,row,query,fetcher);
      if(recheck&&(row.skip||remembered&&!collectionMerge)&&write)throw review(translate(recheck));
      if(write){
-      if(customerWitnessTarget&&!exactWrite&&plan.beforeAdditionalMutation){
+      if(customerWitnessTarget&&!exactWrite&&!linkedWrite&&plan.beforeAdditionalMutation){
        try{await plan.beforeAdditionalMutation()}
        catch{throw mutationHeld('z4z')}
       }
-      if(customerWitnessTarget&&exactWrite&&stop())throw mutationHeld('y1t');
+      if(customerWitnessTarget&&(exactWrite||linkedWrite)&&stop())throw mutationHeld('y1t');
       let stagedUrl;
       if(!productLinkOnly&&plan.entity==='media'){
        try{stagedUrl=await stageMedia(row.payload,query,fetcher)}

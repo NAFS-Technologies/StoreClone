@@ -200,6 +200,9 @@ try{
     tags:['scwoo-'+'0'.repeat(48)],codes:closedPage([{code:'synthetic-unlinked-coupon'}])}});
    const isLinkFixture=()=>additionalAction;
    const isCollectionFixture=()=>isLinkFixture()&&sessionStorage.getItem('mock-collection-preview')==='yes';
+   const verifiedMembersFixture=isCollectionFixture()&&sessionStorage.getItem('mock-verified-collection-members')==='yes';
+   const collectionMutations=[];
+   window.__collectionMutations=collectionMutations;
    const exactOrderPilotFixture=additionalAction&&sessionStorage.getItem('mock-exact-order-pilot')==='yes';
    const isOrderAuditFixture=()=>orderPage||exactOrderPilotFixture||isLinkFixture()&&sessionStorage.getItem('mock-order-audit')==='yes';
    const customerAuditProfile={id:'gid://shopify/Customer/101',updatedAt:'2026-12-01T00:00:00Z',firstName:'Test',lastName:'Changed',tags:[customerAuditTag],defaultEmailAddress:{emailAddress:'fixture@example.com'},
@@ -235,7 +238,8 @@ try{
    const extraProduct={id:'gid://shopify/Product/88',handle:'new-member',metafield:{value:JSON.stringify(['https://source.example.com','woo:88'])}};
    const collectionProducts=[{...legacy,metafield:{value:JSON.stringify(['https://source.example.com','woo:87'])}},extraProduct];
    const oneCollection={id:'gid://shopify/Collection/88',handle:'sample',updatedAt:'before',metafield:{value:JSON.stringify(['https://source.example.com','woo:category:3'])}};
-   const collectionMembers=[{id:legacy.id}];
+   const collectionMembers=[{id:legacy.id},...(verifiedMembersFixture?[{id:'gid://shopify/Product/97'}]:[])];
+   const initialCollectionMemberCount=collectionMembers.length;
    const inlineSource={id:21,media_type:'image',mime_type:'image/webp',source_url:'https://source.example.com/wp-content/uploads/guide.webp',alt_text:'Attachment title'};
    const inlineUrl='https://cdn.shopify.com/s/files/1/1234/files/'+inlineFilename+'?v=72';
    const inlineOriginal='https://cdn.shopify.com/s/files/1/1234/files/'+inlineFilename+'?signed=mock';
@@ -258,6 +262,7 @@ try{
         targetedLinkAction?targetedLinkOperationNames:additionalAction?additionalOperationNames:districtAction?districtOperationNames:customerAction?customerOperationNames:operationNames)[document];
        const query=!name?document:document.startsWith('{')?'query '+name+document:
         document.replace(/^(query|mutation)(?: \w+)?/,'$1 '+name);
+       if(verifiedMembersFixture&&query.startsWith('mutation '))collectionMutations.push(/^mutation (\w+)/.exec(query)?.[1]);
        if((nativeAudit||exactMappedPreview)&&(!/^\s*(?:query(?=[\s({])|\{)/.test(document)||/\b(?:mutation|subscription)\b/.test(document))){
          writes.push({unexpectedMutation:true});throw Error('Native audit admitted a non-query operation');
        }
@@ -532,14 +537,16 @@ try{
        else if(query.startsWith('query CollectionHandles'))data={collections:{nodes:isCollectionFixture()?[oneCollection]:[],pageInfo:{hasNextPage:false}}};
        else if(query.startsWith('query MappedCollectionMembers'))data={collection:{...oneCollection,products:{nodes:collectionMembers,pageInfo:{hasNextPage:false}}}};
        else if(query.startsWith('query StoreCloneCollectionMembers')){
-         if(history?.pending?.entity!=='collection_merge')throw Error('Collection mapping read before claim');
-         data={nodes:variables.ids.map(id=>collectionProducts.find(product=>product.id===id)||null)};
+         if(!verifiedMembersFixture&&history?.pending?.entity!=='collection_merge')throw Error('Collection mapping read before claim');
+         const targets=verifiedMembersFixture?[oneCollection,...collectionProducts]:collectionProducts;
+         data={nodes:variables.ids.map(id=>targets.find(target=>target.id===id)||null)};
        }
        else if(query.startsWith('mutation MergeCollectionMembers')){
          const {id,sourcesToCreate}=variables.collection;
-         const [item]=sourcesToCreate[0].source.inclusion.selections;
-         if(id!==oneCollection.id||item.productId!==extraProduct.id||!history?.pending||collectionMembers.length!==1)throw Error('Unexpected collection update');
-         collectionMembers.push({id:item.productId});writes.push({updated:id});
+         const selections=sourcesToCreate[0].source.inclusion.selections;
+         if(id!==oneCollection.id||sourcesToCreate.length!==1||selections.length!==1||selections[0].productId!==extraProduct.id||
+            !history?.pending||collectionMembers.length!==initialCollectionMemberCount)throw Error('Unexpected collection update');
+         collectionMembers.push({id:selections[0].productId});writes.push({updated:id});
          data={collectionUpdate:{collection:{id},job:null,userErrors:[]}};
        }
        else if(targetedLinkAction&&query.startsWith('query CutoverProduct')&&variables.id===correctionVariants[0].product.id){
@@ -891,7 +898,14 @@ try{
          }
          targetedLinks.includes.push(include);
        }
-       const rows=isCollectionFixture()?[87,88].map(id=>({id,status:'publish',categories:[{id:3}]})):isLinkFixture()||orderAction||targetedLinkAction?[fixture]:[];
+       if(verifiedMembersFixture){
+         const {searchParams}=new URL(url);
+         if(opts.method!=='GET'||opts.cache!=='no-store'||searchParams.get('category')!=='3'||searchParams.get('status')!=='publish'||
+            searchParams.get('_fields')!=='id,slug,status,categories')throw Error('Unexpected verified collection member read');
+       }
+       const rows=isCollectionFixture()?(verifiedMembersFixture?[87,88,89]:[87,88]).map(id=>({id,status:'publish',categories:[{id:3}],
+        ...(verifiedMembersFixture?{slug:'woo-member-'+id}:{})})):
+        isLinkFixture()||orderAction||targetedLinkAction?[fixture]:[];
        return new Response(JSON.stringify(rows),{status:200,headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':rows.length?'1':'0'}});
      }
      if(url.startsWith('https://source.example.com/'))return new Response(JSON.stringify(new URL(url).pathname==='/collections.json'?{collections:[]}:{products}),{status:200,headers:{'Content-Type':'application/json'}});
@@ -1090,7 +1104,34 @@ try{
  await action('Add collection members');
  await page.getByText('1 updated · 0 skipped · 0 review',{exact:true}).waitFor({state:'attached'});
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{updated:'gid://shopify/Collection/88'}]);
+ await page.evaluate(()=>sessionStorage.setItem('mock-verified-collection-members','yes'));
+ await page.reload();await heading('Additional WooCommerce data');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await field('Data to migrate','collection_merge');await field('Woo category slug','sample');
+ const verifiedMembersLabel='Add only verified members';
+ assert.equal(await page.locator('s-checkbox[label="'+verifiedMembersLabel+'"]').evaluate(el=>el.checked),false);
+ await field(verifiedMembersLabel,true);
+ await action('Scan source page');
+ await page.locator('s-checkbox[label*="Sample · 1 present · 1 to add · 1 unmapped · 1 unmatched"]').waitFor({state:'attached'});
+ await page.getByText('WooCommerce product 87 · legacy-cream · Already present',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('WooCommerce product 88 · new-member · To add',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('WooCommerce product 89 · Review source link',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__collectionMutations),[]);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ const addVerified=page.getByText('Add verified members',{exact:true});
+ const verifiedConfirmationLabel='I confirm this collection and its proposed additions';
+ const verifiedConfirmation=page.locator('s-checkbox[label="'+verifiedConfirmationLabel+'"]');
+ assert.equal(await verifiedConfirmation.evaluate(el=>el.checked),false);
+ assert.equal(await addVerified.evaluate(el=>el.disabled),true);
+ await field(verifiedConfirmationLabel,true);
+ await action('Add verified members');
+ await page.getByText('1 updated · 0 skipped · 0 review',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('1 source product needs verified links.',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[{updated:'gid://shopify/Collection/88'}]);
  await page.evaluate(()=>{
+  sessionStorage.removeItem('mock-verified-collection-members');
   sessionStorage.removeItem('mock-collection-preview');
   sessionStorage.removeItem('mock-shipping-preview');
   sessionStorage.setItem('mock-order-audit','yes');
