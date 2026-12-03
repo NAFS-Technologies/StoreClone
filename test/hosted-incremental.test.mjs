@@ -258,7 +258,7 @@ test('WooCommerce order window pages are bounded and consumed in ascending ID or
   'stopped wave':/Scan stopped/,
  };
  for(const scenario of ['out-of-order responses',...Object.keys(failures)])await t.test(scenario,async()=>{
-  const requested=[],completed=[];
+  const requested=[],completed=[],progress=[];
   let active=0,peak=0,stopped=false;
   const fetcher=async url=>{
    const {pathname,searchParams:params}=new URL(url),page=Number(params.get('page'));
@@ -282,7 +282,7 @@ test('WooCommerce order window pages are bounded and consumed in ascending ID or
    const rows=Array.from({length:Math.min(100,count-offset)},(_,i)=>({id:first+i,date_modified_gmt:end.slice(0,19)}));
    return Response.json(rows,{headers:{'x-wp-total':String(count),'x-wp-totalpages':String(Math.ceil(count/100))}});
   };
-  const proof=sourceWindow(conn,'orders',fetcher,bounds,()=>stopped);
+  const proof=sourceWindow(conn,'orders',fetcher,bounds,()=>stopped,(page,pages)=>progress.push([page,pages]));
   if(failures[scenario]){
    await assert.rejects(proof,failures[scenario]);
    assert.deepEqual(requested,[1,2,3,4,5]);
@@ -292,6 +292,9 @@ test('WooCommerce order window pages are bounded and consumed in ascending ID or
    assert.deepEqual(requested,[1,2,3,4,5,6]);
    assert.deepEqual(completed,[1,3,4,5,2,6]);
   }
+  const checked=scenario==='out-of-order responses'?6:
+   ['count drift','repeated boundary ID'].includes(scenario)?2:1;
+  assert.deepEqual(progress,Array.from({length:checked},(_,i)=>[i+1,6]));
   assert.equal(peak,4);
  });
 });

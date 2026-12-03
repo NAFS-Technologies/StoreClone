@@ -69,9 +69,9 @@ export async function checkHistoricalOrders(query = adminQuery) {
   return Boolean(order);
 }
 const sourcePath=entity=>({refund_archive:'orders',orders_audit:'orders',reviews:'products/reviews',redirects:'products',product_updates:'products',customer_merge:'customers',category_menu:'products/categories',...(productLinkScope?{product_links:'products'}:{})}[entity]||entity);
-export function sourceWindow(conn,entity,fetcher,bounds,stop){
+export function sourceWindow(conn,entity,fetcher,bounds,stop,onPage){
  const path=sourcePath(entity),read=wooRead(conn,path==='orders'?freshFullWooFetch(fetcher):fetcher);
- return readWooWindow(read,path,bounds,pageCheck,stop);
+ return readWooWindow(read,path,bounds,pageCheck,stop,onPage);
 }
 export async function sourcePage(conn,entity,page,fetcher,params={},perPage=100,windowProof){
  if(['pages','posts','media'].includes(entity)){

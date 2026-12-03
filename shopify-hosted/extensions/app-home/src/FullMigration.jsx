@@ -108,6 +108,7 @@ export function FullMigration({identity,locations=[],disabled=false,targeted:tar
  }
  function connect(value){conn.current=value;set('source',value.url);setStep('configure');setError('')}
  async function work(mode,fn){if(locked||running.current)return;running.current=true;stop.current=false;setBusy(mode);setError('');globalThis.shopify?.loading?.(true);try{await fn()}catch(e){if(alive.current)setError(e.message||translate('z22'))}finally{running.current=false;globalThis.shopify?.loading?.(false);if(alive.current)setBusy('')}}
+ const updateStatus=s=>{if(alive.current)setStatus(s)};
  const checkpointWindow=()=>savedChangeWindow(ledger,conn.current?.url,form.selected,Date.now(),{...form,cutover});
  async function scan(){
  if(cutover&&!cutoverReady(form.selected,form.demo,form.frozen)||!conn.current||!targeted&&!form.selected.length)return;
@@ -125,7 +126,7 @@ export function FullMigration({identity,locations=[],disabled=false,targeted:tar
   ...(linkedCollection?{linkedCollectionMembers:true}:{}),
   ...(brandCollection?{collectionTermType:'brand',categorySlug:form.brandSlug}:{}),
  }:undefined;
- const p=targeted?await scanAdditional(conn.current,{entity,page:nativeAction&&exactMappedInput?1:Number(form.page),blogHandle:form.blogHandle,demo:nativeAction&&(exactMappedInput||linkedCollection)?false:form.demo,authorized:true,crossCheck:true,stop:()=>stop.current,options}):await previewFullStore(conn.current,{...form,cutover},{authorized:true,stop:()=>stop.current,progress:s=>{if(alive.current)setStatus(s)}});
+ const p=targeted?await scanAdditional(conn.current,{entity,page:nativeAction&&exactMappedInput?1:Number(form.page),blogHandle:form.blogHandle,demo:nativeAction&&(exactMappedInput||linkedCollection)?false:form.demo,authorized:true,crossCheck:true,stop:()=>stop.current,options}):await previewFullStore(conn.current,{...form,cutover},{authorized:true,stop:()=>stop.current,progress:updateStatus});
  if(!alive.current)return;
  if((targeted?p.shop.myshopifyDomain:p.target.domain)!==identity.myshopifyDomain)throw Error(translate('z6h'));
  setPreview(p);setExcluded(new Set());set('confirmed',false);setStep('review');setStatus('');
@@ -148,7 +149,7 @@ export function FullMigration({identity,locations=[],disabled=false,targeted:tar
    }
    return;
   }
-  const r=await executeFullStore(preview,conn.current,{confirmed:true,resume:form.resume,stop:()=>stop.current,progress:p=>{if(alive.current)setReport(p)},onExport:p=>{if(!alive.current||stop.current)return false;setPart(p);return new Promise(r=>{resolve.current=r})}});
+  const r=await executeFullStore(preview,conn.current,{confirmed:true,resume:form.resume,stop:()=>stop.current,progress:p=>{if(alive.current){setReport(p);setStatus('')}},onSourceProgress:updateStatus,onExport:p=>{if(!alive.current||stop.current)return false;setPart(p);return new Promise(r=>{resolve.current=r})}});
   if(alive.current)setReport(r)
  }finally{conn.current=null;if(!targeted)endExport(false);await onSettled?.();if(alive.current){setPreview(null);void refresh()}}})}
  const section=(heading,children)=><s-section heading={heading}><s-stack gap="base">{children}</s-stack></s-section>;
@@ -189,7 +190,7 @@ export function FullMigration({identity,locations=[],disabled=false,targeted:tar
  {targeted&&results.length>0&&section('Results',<>{nativeAction&&form.entity==='collection_merge'&&form.linkedCollectionMembers&&status&&<s-text>{status}</s-text>}<s-text>{['created','skipped','review'].map(k=>results.filter(r=>r.status===k).length+' '+(k==='created'&&updateOnlyEntities.includes(form.entity)?'updated':k)).join(' · ')}</s-text>{results.filter(r=>r.status==='review').map(r=><s-text key={r.position}>Record {r.position} · {r.reason||translate('to')}</s-text>)}{resultPaths[form.entity]&&results.filter(r=>r.id).map(r=><s-link key={r.position} href={'shopify:admin/'+resultPaths[form.entity]+'/'+r.id.split('/').at(-1)}>Record {r.position} in Shopify</s-link>)}</>)}
  {report&&section(translate('yy15'),<><s-text type="strong">{labels[report.state]}</s-text><ModuleTable rows={report.modules}/>{report.current&&<s-text>Page {report.current.page} · {report.current.pageProcessed}/{report.current.pageTotal}</s-text>}{report.modules.flatMap(m=>(m.exceptions||[]).slice(0,10).map((r,i)=><s-text key={m.entity+i}>{storeModules[m.entity]} · {r.handle||('Page '+(r.page||1)+', record '+(r.position||'?'))}: {r.reason||'Review'}</s-text>))}</>)}
  {part&&section(targeted?'CSV export':translate('z3n'),<>{!targeted&&<><s-text>{storeModules[part.entity]} · Page {part.page} · Part {part.part}/{part.parts} · {part.records} records</s-text><s-banner>{translate('z3o')}</s-banner></>}{csv(translate('q1o'),part.csv,'storeclone-'+part.entity+'-page-'+part.page+(targeted?'':'-part-'+part.part)+'.csv')}{part.manifest&&csv(translate('y39'),part.manifest,'storeclone-review-manifest-'+part.page+(targeted?'':'-'+part.part)+'.csv',translate('y39'))}{targeted?button(translate('q1p'),()=>setPart(null)):<s-button variant="primary" onClick={()=>endExport(true)}>{translate('z3p')}</s-button>}</>)}
- {busy==='run'?section('Controls',<><s-button onClick={pause}>{translate('z3q')}</s-button><s-text>{translate('q1s')}</s-text></>):section('Results',<>{report&&button(showReport?'Hide report':translate('z2v'),()=>setShowReport(x=>!x))}{showReport&&report&&csv(translate('q18'),exportCsv(reportRows(report)))}{button(translate('q1q'),reset,false,true)}{!nativeAction&&<><s-link href="/additional">{translate('z3r')}</s-link><s-link href="/migrations">{translate('z3s')}</s-link></>}</>)}</>}
+ {busy==='run'?section('Controls',<><s-button onClick={pause}>{translate('z3q')}</s-button><s-text>{!targeted&&status&&status+' · '}{translate('q1s')}</s-text></>):section('Results',<>{report&&button(showReport?'Hide report':translate('z2v'),()=>setShowReport(x=>!x))}{showReport&&report&&csv(translate('q18'),exportCsv(reportRows(report)))}{button(translate('q1q'),reset,false,true)}{!nativeAction&&<><s-link href="/additional">{translate('z3r')}</s-link><s-link href="/migrations">{translate('z3s')}</s-link></>}</>)}</>}
  </>;
  if(nativeAction)return <s-admin-action heading={translate('z28')}><s-stack gap="base">{nativeControls&&<s-stack direction="inline" gap="small">
   <s-button disabled={!!busy||disabled} onClick={nativeControls.open}>Customer migration</s-button>

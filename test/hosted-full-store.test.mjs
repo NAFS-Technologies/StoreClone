@@ -550,8 +550,10 @@ test('incremental preview checks the first full source page and rejects same-cou
  const options={query,authorized:true};
  const blocked=await previewFullStore(conn,config,{...options,fetcher:datedSource('orders',[first,windowItem(2,'2026-02-30T01:00:00')])});
  assert.match(blocked.counts.find(row=>row.entity==='orders').reason,/changed|window/i);
- const requests=[];
- const clean=await previewFullStore(conn,config,{...options,fetcher:datedSource('orders',[first,second,older,later],requests)});
+ const requests=[],statuses=[];
+ const clean=await previewFullStore(conn,config,{...options,fetcher:datedSource('orders',[first,second,older,later],requests),
+  progress:message=>statuses.push(message)});
+ assert.deepEqual(statuses.slice(-2),['Checking Historical orders','Checking WooCommerce order pages 1 / 1']);
  const count=clean.counts.find(row=>row.entity==='orders');
  assert.equal(count.total,2);
  assert.match(count.firstSourceFingerprint,/^[a-f0-9]{64}$/);
@@ -629,8 +631,11 @@ test('a new order candidate found by the final census preserves the prior waterm
   const ledger=await openRunLedger(query,{...preview,config:{...preview.config,window:{}}},prior);
   await ledger.checkpoint(prior,{finish:true});
   assert.equal((await readRunLedger(query)).value.watermarks.orders_audit.at,priorWatermark);
-  const result=await executeFullStore(preview,conn,{query,fetcher,confirmed:true,checkpoint:r=>{if(r.modules[0].nextPage===2)processed=true}});
+  const sourceChecks=[];
+  const result=await executeFullStore(preview,conn,{query,fetcher,confirmed:true,
+   onSourceProgress:message=>sourceChecks.push([processed,message]),checkpoint:r=>{if(r.modules[0].nextPage===2)processed=true}});
   const saved=(await readRunLedger(query)).value;
+  assert.deepEqual(sourceChecks,[false,true].map(later=>[later,'Checking WooCommerce order pages 1 / 1']));
   assert.equal(processed,true);
   assert.equal(m.writes,0);
   assert.equal(result.state,drift?'interrupted':'complete');

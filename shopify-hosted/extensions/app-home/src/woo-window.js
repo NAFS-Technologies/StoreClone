@@ -12,7 +12,7 @@ function utcTime(value){
  return time;
 }
 
-export async function readWooWindow(read,path,bounds,pageCheck,stop=()=>false){
+export async function readWooWindow(read,path,bounds,pageCheck,stop=()=>false,onPage){
  const after=utcTime(bounds.modified_after),before=utcTime(bounds.modified_before);
  if(after>=before||(path==='orders'&&before>Date.now()))throw changed();
  const checkStop=()=>{if(stop())throw Error(translate('y1t'))};
@@ -48,6 +48,7 @@ export async function readWooWindow(read,path,bounds,pageCheck,stop=()=>false){
     last=id;lastTime=time;
     if(time>=after&&time<before)rows.push([id,time]);
    }
+   onPage?.(page-1,pages);
   }
  }
  if(seen!==total||!sameJson(await head(),[total,last,lastTime]))throw changed();

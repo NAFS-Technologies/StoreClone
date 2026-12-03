@@ -51,11 +51,12 @@ export function fullStoreConfig(input){
  if(selected.includes('reviews')&&input.reviewBaseline)config.reviewBaseline=input.reviewBaseline;
  return {...config,reviewerIdentity:input.reviewerIdentity===true,fields,updateFields:selectedProductFields(input,fields)};
 }
-function sourceWindows(conn,config,fetcher,stop){
+function sourceWindows(conn,config,fetcher,stop,progress){
  let proof;
  return entity=>{
   if(config.window.modified_after&&windowed(entity,config))
-   return proof??=sourceWindow(conn,'orders',fetcher,config.window,stop);
+   return proof??=sourceWindow(conn,'orders',fetcher,config.window,stop,(page,pages)=>
+    progress?.('Checking WooCommerce order pages '+page+' / '+pages));
  };
 }
 async function previewSourcePage(conn,entity,fetcher,config,proof){
@@ -71,7 +72,7 @@ export async function previewFullStore(conn,input,{query=adminQuery,fetcher=fetc
  const target=await readDestination(query,{inventory:!!config.stock,wooDuplicates:selected.has('products')||selected.has('collections'),bulk:config.bulk,bulkOptions:{stop,...(supportsBulkQueries?{fetcher,progress:(kind,n)=>progress('Shopify bulk '+kind+': '+n),onFallback:kind=>progress('Bulk '+kind+translate('z40'))}:{})}});
  if(config.stock&&!target.locations.some(l=>l.id===config.stock))throw Error(translate('z41'));
  const read=wooRead(conn,fetcher),sourceCurrency=(await read('settings/general/woocommerce_currency')).body.value;
- const readWindow=sourceWindows(conn,config,fetcher,stop);
+ const readWindow=sourceWindows(conn,config,fetcher,stop,progress);
  if(!/^[A-Z]{3}$/.test(sourceCurrency||''))throw Error(translate('z42'));
  let catalog=null;
  if(selected.has('products')||selected.has('collections')){
@@ -283,12 +284,12 @@ async function runDurablePages(first,conn,summary,config,{query,fetcher,stop,pro
  }
  return true;
 }
-export async function executeFullStore(preview,conn,{confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false,progress=()=>{},onExport=async()=>false,checkpoint=async()=>{},resume=false}={}){
+export async function executeFullStore(preview,conn,{confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false,progress=()=>{},onSourceProgress,onExport=async()=>false,checkpoint=async()=>{},resume=false}={}){
  if(!confirmed||preview.origin!==conn.url||preview.counts.some(r=>r.blocked))throw Error(translate('z4l'));
  const {config}=preview;
  const {shop}=await query('query FullStoreIdentity{shop{myshopifyDomain currencyCode}}');
  if(shop.myshopifyDomain!==preview.target.domain||shop.currencyCode!==preview.target.currency)throw Error(translate('z6h'));
- const readWindow=sourceWindows(conn,config,fetcher,stop);
+ const readWindow=sourceWindows(conn,config,fetcher,stop,onSourceProgress);
  const windows=preview.counts.filter(row=>config.window.modified_after&&windowed(row.entity,config));
  for(const expected of windows){
   if(stop())throw Error(translate('y1t'));
@@ -371,7 +372,7 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
   if(report.state==='running'){
    try{
     if(!stop()){
-     const finalWindow=sourceWindows(conn,config,fetcher,stop);
+     const finalWindow=sourceWindows(conn,config,fetcher,stop,onSourceProgress);
      for(const row of windows)if((await finalWindow(row.entity)).fingerprint!==row.windowFingerprint)throw Error(translate('z4k'));
      const audited=audit?.orderAuditFingerprint&&audit.state==='complete'&&audit.verified===audit.total;
      if(!stop()&&!config.demo&&orders?.state==='complete'&&orders.processed&&!audited){
