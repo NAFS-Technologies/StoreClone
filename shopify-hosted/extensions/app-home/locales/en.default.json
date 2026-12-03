@@ -135,7 +135,7 @@
 "z62":"Product match is ambiguous.","z62a":"Link existing products","z62c":"linked",
 "z63":"Product mapping missing.","z64":"Destination exceeds 250 variants.",
 "z65":"Variant structure differs. Review mapping.","z66":"Too many source images.",
-"z68":"Shared parent stock needs manual allocation.","z69":"Source stock is unknown or negative.",
+"z68":"Shared parent stock needs manual allocation.","z69":"Source stock is unknown or inconsistent.",
 "z6a":"Duplicate source SKU.","z6b":"Variant options must match.",
 "z6e":"SKU mapping is ambiguous. No variant changes allowed.","z6f":"Source price unavailable.",
 "z6g":"Variant mismatch or limit.","z6h":"Destination changed since preview. Rescan.",
