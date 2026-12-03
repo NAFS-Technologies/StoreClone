@@ -1123,6 +1123,14 @@ try{
  await productLinks.getByText('0 ready · 1 already linked · 0 need review',{exact:true}).waitFor({state:'attached'});
  assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.includes),['87,89','87,89','87,89','87,89','87,89',null]);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{linked:expectedProductId}]);
+ await field('Task','stock-batch');
+ const stockBatchPanel=page.locator('s-admin-action[heading="Preview duplicate stock in bulk"]');
+ await field('Duplicate stock variant pairs','90,90,91');
+ await action('Preview stock pairs');
+ await stockBatchPanel.getByText('1 ready · 0 already corrected · 0 held',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await stockBatchPanel.locator('s-button[download="storeclone-duplicate-stock-preview.csv"]').count(),1);
+ assert.equal(await stockBatchPanel.getByText('Enable duplicate tracking',{exact:true}).count(),0);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[{linked:expectedProductId}]);
  await field('Task','correct');
  await field('WooCommerce product ID','90');
  await field('Retained Shopify variant ID','90');
