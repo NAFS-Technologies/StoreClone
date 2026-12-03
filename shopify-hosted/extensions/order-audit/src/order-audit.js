@@ -1,5 +1,6 @@
 import {createHistoricalOrderReviewer, isOrderNormalizationReason, pageCheck, preflightMissingHistoricalOrders, verifyAccess} from '../../app-home/src/additional.js';
 import {adminQuery} from '../../app-home/src/admin.js';
+import {ORDER_TOTAL_DISCREPANCIES} from '../../app-home/src/history-normalize.js';
 import {translate} from '../../app-home/src/i18n.js';
 import {fingerprint, positiveId} from '../../app-home/src/values.js';
 import {wooRead} from '../../app-home/src/woo.js';
@@ -30,7 +31,8 @@ const CATALOG_ISSUES = new Set([
   'shipping_requirement_conflict', 'legacy_sku_unverified',
 ]);
 const COLUMNS = ['source_order_id', 'source_order_hash', 'match', 'review_reason', ...FIELDS, ...CATALOG_COLUMNS];
-const PREFLIGHT_COLUMNS = ['source_normalization_preflight','catalog_link_preflight','customer_link_preflight','refund_preflight','discount_preflight','source_normalization_reason'];
+const PREFLIGHT_COLUMNS = ['source_normalization_preflight','catalog_link_preflight','customer_link_preflight','refund_preflight','discount_preflight',
+  'source_normalization_reason','source_total_discrepancies'];
 const PREFLIGHT_VERDICTS = new Set(['passed','review','guest','not_applicable']);
 const LINE_AMOUNT_COLUMNS = [
   'woo_original_subtotal','woo_discount','woo_net_total',
@@ -419,6 +421,8 @@ async function prepareSourceOrderAuditCsv(conn, {
       if (reason || !verifiedMissingCandidate(row)) return '';
       const value = row.preflight?.[key];
       if (key==='source_normalization_reason') return row.preflight?.source_normalization_preflight==='review'&&isOrderNormalizationReason(value) ? value : '';
+      if (key==='source_total_discrepancies') return row.preflight?.source_normalization_reason==='unreconciled_order_totals'&&Array.isArray(value)
+        ? Object.values(ORDER_TOTAL_DISCREPANCIES).filter(flag=>value.includes(flag)).join('|') : '';
       return PREFLIGHT_VERDICTS.has(value) ? value : 'unverified';
     }) : [];
     appendVerdict(output,counts,[id,row.hash],reason?{match:'review',reason}:row.record||{match:'missing'},reason?undefined:modified,preflight);

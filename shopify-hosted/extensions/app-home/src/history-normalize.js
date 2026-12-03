@@ -19,6 +19,8 @@ export function normalizedPhone(value,country){
 export const cents=x=>{if(typeof x!=='string'||! /^\d+(\.\d{1,2})?$/.test(x))throw Error(translate('z54'));const [w,f='']=x.split('.');const n=Number(w)*100+Number(f.padEnd(2,'0'));if(!Number.isSafeInteger(n)||n>99999999999)throw Error(translate('z55'));return n};
 const amount=n=>(n/100).toFixed(2);
 const bag=(n,currency)=>({shopMoney:{amount:amount(n),currencyCode:currency}});
+export const ORDER_TOTAL_DISCREPANCIES={shipping:'shipping_total_mismatch',discount:'discount_total_mismatch',
+ tax:'tax_total_mismatch',grand:'grand_total_mismatch'};
 function address(a){
   if(!a||!text(a.address_1)||!text(a.country))return undefined;
   if(!/^[A-Z]{2}$/.test(a.country))throw Error(translate('z56'));
@@ -96,7 +98,16 @@ export function normalizeOrder(o,tag,currency,{terminal=false,refundDetails=[]}=
   });
   if(!sourceLines.length||sourceLines.length>250)throw Error(translate('z5i'));
   const shippingLines=rows(o.shipping_lines).map(l=>{const net=cents(l.total);shippingTotal+=net;return {title:text(l.method_title)||'Shipping',priceSet:bag(net,currency),taxLines:tax(l.total_tax,net,'WooCommerce shipping tax')}});
-  if(shippingTotal!==sourceShipping||discountTotal!==sourceDiscount||taxTotal!==sourceTax||lineTotal+shippingTotal+taxTotal!==sourceTotal)throw Error(translate('z5j'));
+  if(shippingTotal!==sourceShipping||discountTotal!==sourceDiscount||taxTotal!==sourceTax||lineTotal+shippingTotal+taxTotal!==sourceTotal){
+   if(typeof STORECLONE_ORDER_AUDIT==='undefined'||STORECLONE_ORDER_AUDIT){
+    const {shipping,discount,tax,grand}=ORDER_TOTAL_DISCREPANCIES;
+    throw Object.assign(Error(translate('z5j')),{orderTotalDiscrepancies:[
+     shippingTotal!==sourceShipping&&shipping,discountTotal!==sourceDiscount&&discount,
+     taxTotal!==sourceTax&&tax,lineTotal+shippingTotal+taxTotal!==sourceTotal&&grand,
+    ].filter(Boolean)});
+   }
+   throw Error(translate('z5j'));
+  }
   const coupons=rows(o.coupon_lines),couponCodes=coupons.map(c=>text(c.code)),gross=lineTotal+sourceDiscount;
   // A single fixed deduction has exact allocations only when each share is proportional to the gross line amount.
   const nativeDiscount=sourceDiscount>0&&coupons.length===1&&/^[a-z0-9_-]{1,64}$/i.test(couponCodes[0])&&Number(coupons[0].discount)===sourceDiscount/100&&

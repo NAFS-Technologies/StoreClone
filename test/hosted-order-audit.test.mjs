@@ -190,6 +190,31 @@ test('exact normalization reasons clear on source drift and classify unexpected 
   assert.doesNotMatch(result.files[0].csv,/Private|Changed after normalization|Cannot read properties|Manually reconcile/);
 });
 
+test('exact aggregate failures report independent and combined cents-check categories without money values', async () => {
+  const line = {name:'Private product',product_id:0,variation_id:0,quantity:1,total:'5.00',subtotal:'5.00',total_tax:'0.00'};
+  const drafts = [
+    {shipping_total:'1.75'}, {discount_total:'2.50'}, {total_tax:'3.75'}, {total:'7.50'},
+    {shipping_total:'1.75',discount_total:'2.50',total_tax:'3.75',total:'7.50'}, {shipping_total:'1.75'},
+    {}, {total_tax:'invalid private amount'},
+  ].map((patch,i)=>({...order(4*(i+1)),billing:{},line_items:[line],total_tax:'0.00',discount_total:'0.00',shipping_total:'0.00',...patch}));
+  const woo = source(drafts,(rows,{fields,requests})=>!fields&&requests.filter(row=>!row.fields).length===2
+    ? rows.map(row=>row.id===24 ? {...row,customer_note:'Private source changed'} : row) : rows);
+  const result = await prepareExactSourceOrderAuditCsv(conn,{sourceIds:drafts.map(row=>row.id),fetcher:woo.fetcher,query:native().query,
+    loadIdentity:async()=>({hasCandidate:()=>false,verify:async()=>{}})});
+  const records = readCsv(result.files);
+  assert.deepEqual(records.map(row=>[row.match,row.review_reason,row.source_normalization_preflight,row.source_normalization_reason,row.source_total_discrepancies]),[
+    ['missing','','review','unreconciled_order_totals','shipping_total_mismatch'],
+    ['missing','','review','unreconciled_order_totals','discount_total_mismatch'],
+    ['missing','','review','unreconciled_order_totals','tax_total_mismatch'],
+    ['missing','','review','unreconciled_order_totals','grand_total_mismatch'],
+    ['missing','','review','unreconciled_order_totals','shipping_total_mismatch|discount_total_mismatch|tax_total_mismatch|grand_total_mismatch'],
+    ['review','source_changed','','',''],
+    ['missing','','passed','',''],
+    ['missing','','review','unsupported_money_precision',''],
+  ]);
+  assert.doesNotMatch(result.files[0].csv,/Private|invalid private|1\.75|2\.50|3\.75|7\.50|5\.00/);
+});
+
 test('exact normalization reasons hold ambiguous localized errors as unclassified', async () => {
   const {i18n} = globalThis.shopify, translate = i18n.translate;
   const collision = 'Private collision text';
@@ -262,6 +287,7 @@ test('read-only order audit pins every source ID, exports fixed verdicts, and ex
   const records = readCsv(result.files);
   assert.equal(records[0].source_normalization_preflight,undefined);
   assert.equal(records[0].source_normalization_reason,undefined);
+  assert.equal(records[0].source_total_discrepancies,undefined);
   assert.deepEqual(records.map(row => Number(row.source_order_id)), orders.map(row => row.id));
   assert.equal(records[0].source_order_hash, await fingerprint([conn.url,'orders',4]));
   assert.equal(records[0].order_summary_match, 'matched');

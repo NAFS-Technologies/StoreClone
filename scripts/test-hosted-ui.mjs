@@ -701,6 +701,11 @@ try{
        if(!fields&&['74','73,74'].includes(include)){
          const detail={...absent,total_tax:'0.00',shipping_total:'0.00',discount_total:'0.00',
           line_items:[{id:130,product_id:0,variation_id:0,name:'Fixture guest item',quantity:1,total:'5.00',subtotal:'5.00',total_tax:'0.00'}]};
+         if(fault==='totals'){
+           detail.total_tax='1.00';
+           detail.shipping_total='1.00';
+           detail.line_items[0].total='4.00';
+         }
          const rows=include==='74'?[detail]:[present,detail];
          if(params.get('per_page')!==String(rows.length))throw Error('Unexpected exact preflight request size');
          return Response.json(rows,{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':'1'}});
@@ -1587,12 +1592,20 @@ try{
  assert.equal(exactOrderFields[0].catalog_mapping_match,'matched');
  assert.equal(exactOrderFields[1].source_normalization_preflight,'passed');
  assert.equal(exactOrderFields[1].source_normalization_reason,'');
+ assert.equal(exactOrderFields[1].source_total_discrepancies,'');
  assert.equal(exactOrderFields[1].customer_link_preflight,'guest');
  assert.equal(exactOrderFields[1].catalog_link_preflight,'not_applicable');
  assert.doesNotMatch(JSON.stringify(exactOrderFields),/Private fixture|fixture-buyer@example\.com|12025550197/);
  const exactSourceReads=await page.evaluate(start=>window.__orderSourceReads.slice(start),beforeExactFields);
  assert.ok(exactSourceReads.every(read=>['73,74','73','74'].includes(read.include)));
  assert.ok(exactSourceReads.some(read=>read.include==='74'&&read.fields===null));
+ await page.evaluate(()=>sessionStorage.setItem('mock-order-recheck','totals'));
+ await action('Audit selected order fields');
+ await exactFieldsDownload.filter({hasText:'Download order audit CSV'}).waitFor({state:'attached'});
+ const totalsAudit=await csvRows(exactFieldsDownload);
+ assert.equal(totalsAudit[1].source_normalization_reason,'unreconciled_order_totals');
+ assert.equal(totalsAudit[1].source_total_discrepancies,'shipping_total_mismatch|discount_total_mismatch|tax_total_mismatch|grand_total_mismatch');
+ await page.evaluate(()=>sessionStorage.removeItem('mock-order-recheck'));
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);

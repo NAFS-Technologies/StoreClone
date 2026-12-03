@@ -428,18 +428,22 @@ export async function preflightMissingHistoricalOrders({rows,origin,shop,read,qu
   checkStop();
   const tag='scwoo-'+(await fingerprint([origin,'orders',row.id])).slice(0,48);
   // Use the ordinary historical import settings, with experimental terminal handling disabled.
-  let payload,reason;
+  let payload,reason,discrepancies;
   try{payload=await normalizeHistorical(row,tag,shop.currencyCode,read,false);}
-  catch(error){checkStop();reason=orderNormalizationReason(error);}
-  prepared.push({row,payload,reason,catalog:payload?.lineItems.some(line=>line.sourceProductId||line.sourceVariationId)});
+  catch(error){
+   checkStop();reason=orderNormalizationReason(error);
+   if(reason==='unreconciled_order_totals')discrepancies=error.orderTotalDiscrepancies;
+  }
+  prepared.push({row,payload,reason,discrepancies,catalog:payload?.lineItems.some(line=>line.sourceProductId||line.sourceVariationId)});
  }
  const catalogRows=prepared.filter(item=>item.catalog).map(({row})=>row);
  const mapping=catalogRows.length?await attempt(async()=>orderProductMappings(origin,catalogRows,await readOrderCatalog(query),read,stop)):undefined;
  const verdicts=[];
- for(const {row,payload,reason,catalog} of prepared){
+ for(const {row,payload,reason,discrepancies,catalog} of prepared){
   checkStop();
   const verdict={id:row.id,source_normalization_preflight:payload?'passed':'review'};
   if(reason)verdict.source_normalization_reason=reason;
+  if(discrepancies)verdict.source_total_discrepancies=discrepancies;
   if(row.status==='refunded'||list(row.refunds).length)verdict.refund_preflight='review';
   if(payload){
    verdict.refund_preflight=payload.expectedRefund?'review':'passed';
