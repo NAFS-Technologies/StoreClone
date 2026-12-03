@@ -59,7 +59,10 @@ async function readPrefix(read, after, version, reportProgress) {
       const [id,time] = row;
       if (ids.has(id)) throw Error(`WooCommerce repeated an order ID on page ${page} (version ${version}).`);
       if (previous && time > previous[1]) {
-        throw Error(`WooCommerce did not return descending modification order on page ${page} (version ${version}).`);
+        const point = ([orderId, revision], index) =>
+          `order ${orderId} at ${new Date(revision).toISOString()} (page ${Math.floor(index / PAGE) + 1}, row ${index % PAGE + 1})`;
+        throw Error(`WooCommerce did not return descending modification order on page ${page} (version ${version}). ` +
+          `Observed ${point(previous, rows.length - 1)} followed by ${point(row, rows.length)}.`);
       }
       ids.add(id);
       rows.push(row);

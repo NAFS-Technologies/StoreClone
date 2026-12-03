@@ -90,7 +90,7 @@ function headRevision(observed, id, time) {
   return observed.rows[0][1] === time ? 'matched' : 'revision_changed';
 }
 
-function partitionHold(evidence) {
+function partitionHold(evidence, after, before) {
   const summary = (label, mode) => {
     const counts = mode.counts && Object.entries(mode.counts).map(([bin,count])=>`${bin} ${count}`).join(', ');
     const heads = mode.heads && Object.entries(mode.heads).map(([bin,verdict])=>`${bin} ${verdict}`).join(', ');
@@ -101,10 +101,16 @@ function partitionHold(evidence) {
   const outside = evidence.outsideRows.map(row=>
     `${row.mode} ${row.bin} order ${row.sourceId} had UTC revision ${row.modifiedUtc}. ` +
     `Unfiltered reread ${row.unfiltered.replace('_',' ')}. Partition reread ${row.inBin.replace('_',' ')}.`).join(' ');
+  const csv = exportCsv(evidence.outsideRows.map(({sourceId,modifiedUtc,bin,mode,unfiltered,inBin})=>({
+    source_order_id:sourceId,modified_utc:modifiedUtc,partition:bin,filter_mode:mode,
+    from_utc_inclusive:timestamp(after),before_utc_exclusive:timestamp(before),
+    unfiltered_reread:unfiltered,partition_reread:inBin,
+  })));
+  const witnessFile = csv ? {name:'storeclone-order-filter-mismatch-witness.csv',csv,rows:evidence.outsideRows.length} : undefined;
   return Object.assign(Error('WooCommerce did not corroborate the order interval with its surrounding counts. ' +
     `${summary('GMT',evidence.gmt)} ${evidence.local ? summary('Local',evidence.local) : 'Local comparison unavailable.'} ` +
     `WordPress UTC offset ${evidence.offsetMinutes} minutes. Source metadata recheck ${evidence.metadataRecheck}.` + (outside ? ' ' + outside : '')),
-    {code:'FILTER_PARTITION_UNCORROBORATED',evidence});
+    {code:'FILTER_PARTITION_UNCORROBORATED',evidence,witnessFile});
 }
 
 export async function prepareFilteredOrderWindowAuditCsv(conn, {
@@ -220,7 +226,7 @@ export async function prepareFilteredOrderWindowAuditCsv(conn, {
     const local = partitionEvidence(alternate);
     const outsideRows = await probeOutsideHeads([['GMT',partition,gmt.heads,gmtFilters],['Local',alternate,local.heads,localFilters]]);
     throw partitionHold({offsetMinutes:metadata.minutes,metadataRecheck:recheck ? sameJson(metadata,recheck) ? 'matched' : 'changed' : 'unverified',
-      gmt:{...gmt,controls:gmtControls},local:alternate || localControls ? {...local,controls:localControls} : null,outsideRows});
+      gmt:{...gmt,controls:gmtControls},local:alternate || localControls ? {...local,controls:localControls} : null,outsideRows},after,before);
   }
 
   async function readCandidates(partition, phase) {

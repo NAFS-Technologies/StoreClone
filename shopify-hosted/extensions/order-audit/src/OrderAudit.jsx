@@ -40,7 +40,7 @@ function OrderAudit() {
   const [part, setPart] = useState(0);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
-  const [error, setError] = useState('');
+  const [error, setError] = useState(null);
   const [pausedRead, setPausedRead] = useState(null);
   const active = useRef(true), stop = useRef(false), running = useRef(false);
   const retryDecision = useRef(null);
@@ -61,7 +61,8 @@ function OrderAudit() {
   const canAudit = nativeReferences || !!connection;
   const contacts = report?.contacts;
   const lines = report?.lineSummary;
-  const file = report?.files[part];
+  const witnessFile = error?.witnessFile;
+  const file = report?.files[part] ?? witnessFile;
   const href = useMemo(() => file ? csvDownloadUrl(file.csv) : '', [file]);
 
   useEffect(() => {
@@ -83,7 +84,7 @@ function OrderAudit() {
   }
 
   function clearReport() {
-    setError('');
+    setError(null);
     setInputError('');
     setReport(null);
     setPart(0);
@@ -136,11 +137,13 @@ function OrderAudit() {
         await prepare(references ? ids : connection, options);
       if (active.current && !stop.current) setReport(result);
     } catch (cause) {
-      if (active.current && !stop.current) setError(nativeReferences ? 'The Shopify order reference audit could not finish. Try again.' :
-        cause.code === 'SOURCE_CHANGED'
-        ? 'WooCommerce orders changed during verification. The full report could not be verified.'
-        : contactPreview ? 'The order contact recovery preview could not finish. Try again.'
-          : cause.message || 'The order audit could not finish.');
+      if (active.current && !stop.current) setError({
+        message: nativeReferences ? 'The Shopify order reference audit could not finish. Try again.' :
+          cause.code === 'SOURCE_CHANGED' ? 'WooCommerce orders changed during verification. The full report could not be verified.' :
+          contactPreview ? 'The order contact recovery preview could not finish. Try again.' :
+          cause.message || 'The order audit could not finish.',
+        witnessFile: filteredWindow && cause.code === 'FILTER_PARTITION_UNCORROBORATED' ? cause.witnessFile : undefined,
+      });
     } finally {
       running.current = false;
       if (active.current) { setBusy(false); setPausedRead(null); }
@@ -176,7 +179,7 @@ function OrderAudit() {
         <s-option value="references">Shopify order product references</s-option>
         <s-option value="shopify-lines">All Shopify order line references</s-option>
       </s-select>
-      {error && <s-banner tone="critical">{error}</s-banner>}
+      {error && <s-banner tone="critical">{error.message}</s-banner>}
       {references ?
         <s-text-area label="Shopify product or variant IDs" value={referenceIds} rows={3} disabled={busy} error={inputError}
           details="Enter up to 100 numeric product IDs or full Shopify Product or ProductVariant GIDs, separated by commas or spaces."
@@ -235,12 +238,12 @@ function OrderAudit() {
             </s-banner> : <s-text>0 shipping addresses held for tax review</s-text>}
           </> : <s-text>{report.counts.matched} matched · {report.counts.missing} missing · {report.counts.ambiguous} ambiguous · {report.counts.review} review</s-text>}
         </>}
-        {file && <>
-          {report.files.length > 1 && <s-select label={feeFootprint ? 'Order fee CSV file' : nativeReferences ? 'Order reference CSV file' : linePreview ? 'Order line CSV file' : 'Order audit CSV file'} value={String(part)} onChange={event => setPart(Number(event.currentTarget.value))}>
-            {report.files.map((row, index) => <s-option key={row.name} value={String(index)}>File {index + 1} · {row.rows} {nativeReferences || linePreview ? 'order lines' : 'orders'}</s-option>)}
-          </s-select>}
-          <s-button href={href} download={file.name}>{exactMoney ? 'Download order totals CSV' : feeFootprint ? 'Download order fee CSV' : orderWindow ? 'Download order window CSV' : shopifyLines ? 'Download Shopify order line references CSV' : references ? 'Download order reference CSV' : linePreview ? 'Download order line CSV' : 'Download order audit CSV'}</s-button>
-        </>}
+      </>}
+      {file && <>
+        {report?.files.length > 1 && <s-select label={feeFootprint ? 'Order fee CSV file' : nativeReferences ? 'Order reference CSV file' : linePreview ? 'Order line CSV file' : 'Order audit CSV file'} value={String(part)} onChange={event => setPart(Number(event.currentTarget.value))}>
+          {report.files.map((row, index) => <s-option key={row.name} value={String(index)}>File {index + 1} · {row.rows} {nativeReferences || linePreview ? 'order lines' : 'orders'}</s-option>)}
+        </s-select>}
+        <s-button href={href} download={file.name}>{witnessFile ? 'Download date filter mismatch CSV' : exactMoney ? 'Download order totals CSV' : feeFootprint ? 'Download order fee CSV' : orderWindow ? 'Download order window CSV' : shopifyLines ? 'Download Shopify order line references CSV' : references ? 'Download order reference CSV' : linePreview ? 'Download order line CSV' : 'Download order audit CSV'}</s-button>
       </>}
     </s-stack>
     {canAudit && <s-button slot="primary-action" variant="primary" disabled={busy && !pausedRead || references && !referenceIds.trim() || sourceIdScope && !sourceOrderIds.trim() || orderWindow && (!modifiedAfter.trim() || !modifiedBefore.trim())} loading={busy && !pausedRead} onClick={pausedRead ? retryRead : audit}>

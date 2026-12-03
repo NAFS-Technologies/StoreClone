@@ -115,14 +115,14 @@ test('requires a reviewed stable Woo release and the exact native HPOS datastore
 
 test('partial or unordered native pages and changes between reads cannot yield a window export', async t => {
   const incomplete = /complete order page/;
-  const unordered = /descending modification order/;
+  const unordered = /order 303 at 2026-01-02T09:00:00.000Z \(page 1, row 1\) followed by order 304 at 2026-01-02T09:30:00.000Z \(page 1, row 2\)/;
   const changed = /order evidence changed/;
   const failures = [
     ['missing pagination',incomplete,({body})=>Response.json(body)],
     ['short page',incomplete,({body,headers})=>Response.json(body.slice(1),{headers})],
     ['HTTP 206 despite complete-looking headers',/206/,({body,headers})=>Response.json(body,{headers,status:206})],
     ['ignored timestamp order',unordered,({body,headers})=>Response.json(body.toReversed(),{headers})],
-    ['time inversion across pages',/descending modification order on page 2 \(version 11\.2\.1\)/,({body,headers,page})=>page===2
+    ['time inversion across pages',/order 303 at 2026-01-02T09:00:00.000Z \(page 1, row 100\) followed by order 999 at 2026-01-02T09:01:00.000Z \(page 2, row 1\)/,({body,headers,page})=>page===2
       ? Response.json([row(999,'09:01:00'),...body.slice(1)],{headers}) : null],
     ['repeated ID across pages',/repeated an order ID on page 2 \(version 11\.2\.1\)/,({body,headers,page})=>page===2
       ? Response.json([cohort[99],...body.slice(1)],{headers}) : null],

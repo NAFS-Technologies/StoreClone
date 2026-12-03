@@ -140,7 +140,11 @@ test('rejects inconsistent bins, candidate replacement, and drift during an exac
       if (override) triggered=true;
       return override;
     }});
-    await assert.rejects(prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),/WooCommerce|WordPress|window/i);
+    await assert.rejects(prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),error=>{
+      assert.match(error.message,/WooCommerce|WordPress|window/i);
+      assert.equal(error.witnessFile,undefined);
+      return true;
+    });
     assert.equal(triggered,true);
   });
 });
@@ -191,6 +195,13 @@ test('a shared out-of-range head is reread once unfiltered and separately inside
     assert.equal(error.code,'FILTER_PARTITION_UNCORROBORATED');
     assert.deepEqual(error.evidence.outsideRows,[{mode:'GMT',...point,inBin:'matched'},
       {mode:'Local',...point,inBin:'revision_changed'}]);
+    assert.deepEqual(error.witnessFile,{
+      name:'storeclone-order-filter-mismatch-witness.csv',
+      rows:2,
+      csv:'source_order_id,modified_utc,partition,filter_mode,from_utc_inclusive,before_utc_exclusive,unfiltered_reread,partition_reread\r\n' +
+        `"${anomaly.id}","${upperPrevious}.000Z","newer","GMT","${new Date(range.modifiedAfter).toISOString()}","${new Date(range.modifiedBefore).toISOString()}","matched","matched"\r\n` +
+        `"${anomaly.id}","${upperPrevious}.000Z","newer","Local","${new Date(range.modifiedAfter).toISOString()}","${new Date(range.modifiedBefore).toISOString()}","matched","revision_changed"\r\n`,
+    });
     return true;
   });
   assert.deepEqual(run.pages.filter(r=>r.ids?.length===1&&r.ids[0]===anomaly.id).map(r=>r.gmt),[undefined,'true','false']);
