@@ -4,7 +4,7 @@ import {WooConnect} from '../../app-home/src/WooConnect.jsx';
 import {exportCsv} from '../../app-home/src/history-normalize.js';
 import {csvDownloadUrl} from '../../app-home/src/workspace.js';
 import {DuplicateStockCorrection} from './DuplicateStockCorrection.jsx';
-import {parseDuplicateStockBatch,previewDuplicateStockBatch} from './duplicate-stock-batch.js';
+import {parseDuplicateStockBatch,previewDuplicateStockBatch,previewRetainedProductBatch} from './duplicate-stock-batch.js';
 import {applyProductLinks,parseProductLinkIds,parseProductLinkPage,previewProductLinks,productLinkReviewText} from './targeted-product-links.js';
 
 export default async()=>render(<TargetedProductLinks/>,document.body);
@@ -39,6 +39,8 @@ function TargetedProductLinks(){
  const review=plan?.rows.filter(row=>row.status==='review').length??0;
  const reportReviews=report?.results.filter(row=>row.status==='review')??[];
  const stockBatch=task==='stock-batch';
+ const retainedBatch=task==='retain-batch';
+ const batch=stockBatch||retainedBatch;
 
  useEffect(()=>{
   active.current=true;
@@ -61,11 +63,11 @@ function TargetedProductLinks(){
   stop.current=false;
   setBusy(mode);
   setError('');
-  setProgress(mode==='preview'?(stockBatch?'Checking WooCommerce stock and Shopify variants…':'Checking WooCommerce and Shopify products…'):'Checking and saving source identities…');
+  setProgress(mode==='preview'?(batch?'Checking WooCommerce and Shopify variant pairs…':'Checking WooCommerce and Shopify products…'):'Checking and saving source identities…');
   try{
    await task({
     stop:()=>stop.current,
-    progress:(done,total)=>{if(active.current&&!stop.current)setProgress(`${done} of ${total} ${stockBatch?'variant pairs':'products'} checked`)},
+    progress:(done,total)=>{if(active.current&&!stop.current)setProgress(retainedBatch?`${done} of ${total} variant checks complete`:`${done} of ${total} ${stockBatch?'variant pairs':'products'} checked`)},
    });
   }catch{
    if(active.current&&(mode==='apply'||!stop.current))setError(mode==='preview'?'Preview failed. Try again.':
@@ -99,14 +101,15 @@ function TargetedProductLinks(){
   });
  }
 
- function previewStockBatch(){
+ function previewBatch(){
   if(running.current)return;
   reset();
   let requests;
   try{requests=parseDuplicateStockBatch(batchInput);}
   catch(cause){setInputError(cause.message);return;}
   return run('preview',async options=>{
-   const result=await previewDuplicateStockBatch(connection,requests,options);
+   const verify=retainedBatch?previewRetainedProductBatch:previewDuplicateStockBatch;
+   const result=await verify(connection,requests,options);
    if(active.current&&!stop.current)setBatchReport(result);
   });
  }
@@ -122,7 +125,7 @@ function TargetedProductLinks(){
  }
 
  const retainedLink=task==='retain';
- return <s-admin-action heading={task==='link'?'Link WooCommerce products by ID':stockBatch?'Preview duplicate stock in bulk':retainedLink?
+ return <s-admin-action heading={task==='link'?'Link WooCommerce products by ID':stockBatch?'Preview duplicate stock in bulk':retainedBatch?'Verify retained products':retainedLink?
   'Link retained product after correction':'Correct duplicate stock tracking'}>
   <s-stack gap="base">
    {task==='link'&&<s-paragraph>Preview matches, then save the WooCommerce source identity on selected Shopify products.</s-paragraph>}
@@ -137,9 +140,11 @@ function TargetedProductLinks(){
      <s-option value="link">Link products</s-option>
      <s-option value="correct">Correct duplicate stock tracking</s-option>
      <s-option value="stock-batch">Preview duplicate stock in bulk</s-option>
+     <s-option value="retain-batch">Verify retained products</s-option>
      <s-option value="retain">Link retained product after correction</s-option>
     </s-select>
-    {stockBatch&&<s-text-area label="Duplicate stock variant pairs" value={batchInput} rows={5} disabled={!!busy} error={inputError}
+    {retainedBatch&&<s-paragraph>Verify the retained product’s source identity and variant options. See which duplicate variants still need tracking.</s-paragraph>}
+    {batch&&<s-text-area label="Duplicate stock variant pairs" value={batchInput} rows={5} disabled={!!busy} error={inputError}
      details="Enter up to 25 lines with the WooCommerce product ID, retained Shopify variant ID and duplicate Shopify variant ID, in that order. Separate the three IDs with commas."
      onInput={event=>{setBatchInput(event.currentTarget.value);reset();}}/>}
     {task==='link'&&<>
@@ -159,7 +164,7 @@ function TargetedProductLinks(){
     </>}
     </>}
     {busy&&<s-stack direction="inline" gap="small" alignItems="center">
-     <s-spinner accessibilityLabel={stockBatch?'Preparing stock previews':busy==='preview'?'Preparing product preview':'Saving product links'}/>
+     <s-spinner accessibilityLabel={batch?'Checking variant pairs':busy==='preview'?'Preparing product preview':'Saving product links'}/>
      <s-text>{progress}</s-text>
      <s-button disabled={stop.current} onClick={()=>{stop.current=true;setProgress('Stopping…')}}>Stop</s-button>
     </s-stack>}
@@ -175,6 +180,26 @@ function TargetedProductLinks(){
       woo_product_id:row.wooProductId,retained_variant_id:row.retainedVariantId,duplicate_variant_id:row.duplicateVariantId,
       sku:row.sku,status:row.status,reason:row.reason,
      }))))} download="storeclone-duplicate-stock-preview.csv">Download stock preview CSV</s-button>
+    </>}
+    {retainedBatch&&batchReport&&<>
+     {batchReport.shop&&<s-text>Destination {batchReport.shop.myshopifyDomain}</s-text>}
+     <s-text type="strong">{batchReport.products.filter(product=>product.fullProductVerified).length} verified · {batchReport.products.filter(product=>!product.fullProductVerified).length} need review</s-text>
+     {batchReport.products.map(product=>{
+      const pending=product.rows.filter(row=>row.status==='correction_required').length;
+      return <s-stack key={product.wooProductId} gap="small">
+      <s-text type="strong">WooCommerce product {product.wooProductId}{product.retained?` · Shopify product ${product.retained.id.split('/').at(-1)}`:''}</s-text>
+      {product.fullProductVerified&&<s-text>{pending} {pending===1?'tracking correction':'tracking corrections'} pending{product.linked?' · Source link already saved':''}</s-text>}
+      {product.reason&&<s-text>{product.reason}</s-text>}
+      {product.rows.map(row=><s-text key={row.duplicateVariantId}>
+       {row.sku?`${row.sku} · `:''}Duplicate Shopify variant {row.duplicateVariantId.split('/').at(-1)} · {row.status==='already_corrected'?'Tracking enabled':row.status==='correction_required'?'Tracking correction pending':'Held'}{row.reason?` · ${row.reason}`:''}
+      </s-text>)}
+     </s-stack>})}
+     <s-button href={csvDownloadUrl(exportCsv(batchReport.products.flatMap(product=>product.rows.map(row=>({
+      woo_product_id:product.wooProductId,retained_product_id:product.retained?.id??'',
+      retained_variant_id:row.retainedVariantId,duplicate_variant_id:row.duplicateVariantId,sku:row.sku??'',
+      product_status:product.state,full_product_verified:product.fullProductVerified,tracking_status:row.status,
+      reason:row.reason??product.reason??'',
+     })))))} download="storeclone-retained-product-preview.csv">Download retained product preview CSV</s-button>
     </>}
     {task==='link'&&<>
     {plan&&<>
@@ -225,8 +250,8 @@ function TargetedProductLinks(){
   </s-stack>
   {connection&&(task==='correct'||retainedLink)&&<DuplicateStockCorrection connection={connection}
    linkMode={retainedLink} running={running} stop={stop} onBusyChange={setCorrectionBusy}/>}
-  {connection&&stockBatch&&<s-button slot="primary-action" variant="primary" loading={!!busy}
-   disabled={!!busy||!batchInput.trim()} onClick={previewStockBatch}>Preview stock pairs</s-button>}
+  {connection&&batch&&<s-button slot="primary-action" variant="primary" loading={!!busy}
+   disabled={!!busy||!batchInput.trim()} onClick={previewBatch}>{retainedBatch?'Verify retained products':'Preview stock pairs'}</s-button>}
   {connection&&task==='link'&&(plan&&ready.length?<s-button slot="primary-action" variant="primary" onClick={apply}
    disabled={!confirmed||!selected.size}>Save product links</s-button>:
    <s-button slot="primary-action" variant="primary" disabled={!!busy} loading={!!busy} onClick={preview}>

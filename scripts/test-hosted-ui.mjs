@@ -1161,6 +1161,17 @@ try{
  assert.equal(await stockBatchPanel.locator('s-button[download="storeclone-duplicate-stock-preview.csv"]').count(),1);
  assert.equal(await stockBatchPanel.getByText('Enable duplicate tracking',{exact:true}).count(),0);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{linked:expectedProductId}]);
+ await field('Task','retain-batch');
+ const retainedBatchPanel=page.locator('s-admin-action[heading="Verify retained products"]');
+ await action('Verify retained products');
+ await retainedBatchPanel.getByText('1 verified · 0 need review',{exact:true}).waitFor({state:'attached'});
+ await retainedBatchPanel.getByText('1 tracking correction pending',{exact:true}).waitFor({state:'attached'});
+ const retainedBatchCsv=await csvRows(retainedBatchPanel.locator('s-button[download="storeclone-retained-product-preview.csv"]'));
+ assert.deepEqual(retainedBatchCsv,[{woo_product_id:'90',retained_product_id:'gid://shopify/Product/90',
+  retained_variant_id:'gid://shopify/ProductVariant/90',duplicate_variant_id:'gid://shopify/ProductVariant/91',
+  sku:'CORRECT-90',product_status:'corrections_required',full_product_verified:'true',tracking_status:'correction_required',reason:''}]);
+ assert.equal(await retainedBatchPanel.getByText('Save retained product link',{exact:true}).count(),0);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[{linked:expectedProductId}]);
  await field('Task','correct');
  await field('WooCommerce product ID','90');
  await field('Retained Shopify variant ID','90');

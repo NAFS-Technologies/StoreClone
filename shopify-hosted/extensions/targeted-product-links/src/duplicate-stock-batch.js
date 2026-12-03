@@ -1,5 +1,5 @@
 import {batches, sameJson} from '../../app-home/src/values.js';
-import {parseDuplicateStockRequest, previewDuplicateStockCorrection} from './duplicate-stock-correction.js';
+import {parseDuplicateStockRequest, previewDuplicateStockCorrection, previewRetainedProductGroup} from './duplicate-stock-correction.js';
 
 const MAX_PAIRS = 25;
 const CONCURRENCY = 2;
@@ -84,4 +84,29 @@ export async function previewDuplicateStockBatch(conn, requests, {query, fetcher
   }
   checkStop();
   return {shop, rows, counts};
+}
+
+export async function previewRetainedProductBatch(conn, requests, {query, fetcher, stop = () => false, progress = () => {}} = {}) {
+  const input = normalizeBatch(requests);
+  const groups = new Map();
+  for (const pair of input) {
+    if (!groups.has(pair.wooProductId)) groups.set(pair.wooProductId, []);
+    groups.get(pair.wooProductId).push(pair);
+  }
+  const products = [];
+  let scope, checked = 0;
+  const acceptScope = observed => {
+    if (scope && !sameJson(scope, observed)) throw Error('The Shopify destination or StoreClone installation changed.');
+    scope = observed;
+  };
+  for (const pairs of groups.values()) {
+    if (stop()) throw Error('Retained product preview stopped.');
+    const result = await previewRetainedProductGroup(conn, pairs, {query, fetcher, stop, acceptScope,
+      progress: done => progress(2 * checked + done, 2 * input.length)});
+    products.push(result);
+    checked += pairs.length;
+    progress(2 * checked, 2 * input.length);
+  }
+  if (stop()) throw Error('Retained product preview stopped.');
+  return {shop:scope?.shop ?? null, products};
 }

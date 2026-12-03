@@ -1,7 +1,7 @@
 import {adminQuery, linkSourceIdentity, readOrderCatalog} from '../../app-home/src/admin.js';
 import {previewMappedProduct, verifyUniqueVariantSkus, verifyVariantIdentifierOwners} from '../../app-home/src/mapped-updates.js';
 import {verifyWooSkuOwners} from '../../app-home/src/renamed-product-link.js';
-import {positiveId, sameJson} from '../../app-home/src/values.js';
+import {batches, fingerprint, positiveId, sameJson} from '../../app-home/src/values.js';
 import {wooProductKey, wooRead} from '../../app-home/src/woo.js';
 import {catalogSourceMarker, shopifyVariantOptionKey, sourceVariantOptionKey} from '../../catalog-audit/src/compare-catalog-audit.js';
 import {readStockTrackingEvidence} from '../../catalog-audit/src/stock-tracking-evidence.js';
@@ -26,6 +26,7 @@ const LINK_BARCODES = `query StoreCloneRetainedLinkBarcodes($ids:[ID!]!) {
 }`;
 const VARIANT_PREFIX = 'gid://shopify/ProductVariant/';
 const VARIANT_ID = /^[1-9]\d{0,19}$/;
+const SCOPE_CHANGED = 'The Shopify destination or StoreClone installation changed.';
 const SELLING_STATUSES = new Set(['ACTIVE', 'UNLISTED']);
 const previews = new WeakMap();
 const linkPreviews = new WeakMap();
@@ -49,9 +50,8 @@ function checkStop(stop) {
   if (stop()) throw Error('Stock correction stopped.');
 }
 
-async function sourceStock(conn, input, sku, options) {
-  const source = await readWooCatalogAudit(conn,{...options,productIds:[input.wooProductId]});
-  const [parent] = source.products;
+async function sourceStock(conn, input, sku, options, sharedParent) {
+  const parent = sharedParent ?? (await readWooCatalogAudit(conn,{...options,productIds:[input.wooProductId]})).products[0];
   const variants = parent?.variants.filter(v=>typeof v.raw.sku==='string' && v.raw.sku.trim().toLowerCase()===sku.toLowerCase()) ?? [];
   const [variant] = variants;
   if (parent?.id!==input.wooProductId || parent.raw.status!=='publish' || !parent.raw.slug ||
@@ -96,7 +96,14 @@ function zeroStock(variant) {
     item.levels.every(level=>level.quantities.every(value=>value.quantity===0));
 }
 
-async function observe(conn, input, options) {
+async function drainReads(reads) {
+  return (await Promise.allSettled(reads)).map(result => {
+    if (result.status==='rejected') throw result.reason;
+    return result.value;
+  });
+}
+
+async function observe(conn, input, options, sharedParent) {
   const {query,stop} = options;
   checkStop(stop);
   const {shop,currentAppInstallation} = await query(SCOPE);
@@ -121,7 +128,8 @@ async function observe(conn, input, options) {
       duplicate.inventoryItem.tracked===duplicate.availableForSale || duplicate.inventoryItem.trackedEditable.locked) {
     throw Error('Both Shopify variants must have zero stock at every level, and the retained copy must already be unavailable.');
   }
-  const [source] = await Promise.all([sourceStock(conn,input,sku,options),skuOwners(scope,sku,[retained,duplicate],options)]);
+  const reads = [sourceStock(conn,input,sku,options,sharedParent),skuOwners(scope,sku,[retained,duplicate],options)];
+  const [source] = await (sharedParent ? drainReads(reads) : Promise.all(reads));
   if (retained.product.handle!==source.handle || shopifyVariantOptionKey(retained)!==source.optionKey ||
       (retained.product.metafield!==null && catalogSourceMarker(retained.product)!==wooProductKey(conn.url,source.productId)) ||
       duplicate.product.metafield!==null) {
@@ -211,44 +219,191 @@ async function verifyLinkBarcodes(scope, entries, {query,stop}) {
   }
 }
 
-async function observeRetainedLink(conn, input, options) {
+async function verifyGroupBarcodeOwners(entries, query) {
+  const expected = new Map();
+  for (const batch of batches(entries.filter(row=>row.barcode),25)) {
+    expected.set(batch.map(row=>'barcode:'+JSON.stringify(row.barcode)).join(' OR '),batch);
+  }
+  await verifyVariantIdentifierOwners(entries,async (document,variables)=>{
+    const result = await query(document,variables);
+    const batch = expected.get(variables.q), nodes = result?.productVariants?.nodes;
+    if (!batch || !Array.isArray(nodes) ||
+        batch.some(owner=>!nodes.some(row=>row?.id===owner.id && row.barcode===owner.barcode))) {
+      throw Error('Shopify did not verify every expected barcode owner.');
+    }
+    expected.delete(variables.q);
+    return result;
+  });
+  if (expected.size) throw Error('Shopify did not verify every expected barcode owner.');
+}
+
+async function retainedProductEvidence(conn, stocks, parent, options, group = false) {
   const {query,fetcher,stop} = options;
-  const stock = await observe(conn,input,{...options,link:true});
-  if (!stock.duplicate.inventoryItem.tracked) throw Error('Complete the duplicate stock correction before linking the retained product.');
+  const [stock] = stocks;
   const retainedId = stock.retained.product.id;
-  const sourceKey = wooProductKey(conn.url,input.wooProductId);
-  const {products:[parent]} = await readWooCatalogAudit(conn,{fetcher,stop,productIds:[input.wooProductId]});
-  if (parent?.id!==input.wooProductId || parent.variationEvidence!=='verified' || parent.raw.slug!==stock.source.handle ||
+  const sourceKey = wooProductKey(conn.url,stock.source.productId);
+  if (parent?.id!==stock.source.productId || parent.variationEvidence!=='verified' || parent.raw.slug!==stock.source.handle ||
       parent.raw.status!=='publish' || !parent.variants.length || parent.unsupported) {
     throw Error('WooCommerce did not verify the complete retained product and its variants.');
   }
   const sourceOwners = parent.variants.map(variant=>({id:variant.id,parent_id:parent.raw.type==='variable'?parent.id:0,sku:variant.raw.sku}));
   if (sourceOwners.some(row=>typeof row.sku!=='string' || !row.sku || row.sku.trim()!==row.sku || row.sku==='0' ||
       row.sku.length>100 || /[,\p{Cc}\p{Cs}]/u.test(row.sku)) ||
-      !sourceOwners.some(row=>row.sku===stock.sku && row.id===stock.source.variantId) ||
+      stocks.some(pair=>!sourceOwners.some(row=>row.sku===pair.sku && row.id===pair.source.variantId)) ||
       new Set(sourceOwners.map(row=>row.sku.toLowerCase())).size!==sourceOwners.length) {
     throw Error('Every retained WooCommerce variant needs one verified and distinct SKU.');
   }
   const read = wooRead(conn,fetcher);
-  const [catalog,payload] = await Promise.all([
+  const reads = [
     readOrderCatalog(query),
     previewMappedProduct(parent.raw,conn.url,{id:retainedId,sourceVariants:parent.variants.map(row=>row.raw)},read,query,{fields:{},linkExisting:true}),
     verifyWooSkuOwners(read,sourceOwners,stop,{allStatuses:true}),
-  ]);
+  ];
+  const [catalog,payload] = await (group ? drainReads(reads) : Promise.all(reads));
   const linked = catalogSourceMarker(stock.retained.product)===sourceKey;
   if (catalog.products.get(stock.source.handle)!==retainedId ||
       (linked ? catalog.productMappings.get(sourceKey)?.id!==retainedId : catalog.productMappings.has(sourceKey))) {
     throw Error('The WooCommerce source identity conflicts with an existing Shopify product link.');
   }
-  if (payload.handle!==stock.source.handle || !payload.variantBefore.some(row=>row.id===stock.retained.id && row.sku===stock.sku)) {
+  if (payload.handle!==stock.source.handle || stocks.some(pair=>!payload.variantBefore.some(row=>row.id===pair.retained.id && row.sku===pair.sku))) {
     throw Error('The retained Shopify product or its variants changed. Preview again.');
   }
-  const ordinary = payload.variantBefore.filter(row=>row.id!==stock.retained.id);
+  const paired = new Set(stocks.map(pair=>pair.retained.id));
+  const ordinary = payload.variantBefore.filter(row=>!paired.has(row.id));
   if (ordinary.length) await verifyUniqueVariantSkus(ordinary,query);
-  await verifyLinkBarcodes(stock.scope,[...payload.variantBefore,{id:stock.duplicate.id,sku:stock.sku}],options);
-  await verifyVariantIdentifierOwners(payload.variantBefore.map(row=>({id:row.id,barcode:row.sourceBarcode})),query);
+  await verifyLinkBarcodes(stock.scope,[...payload.variantBefore,...stocks.map(pair=>({id:pair.duplicate.id,sku:pair.sku}))],options);
+  const barcodes = payload.variantBefore.map(row=>({id:row.id,barcode:row.sourceBarcode}));
+  await (group ? verifyGroupBarcodeOwners : verifyVariantIdentifierOwners)(barcodes,query);
+  return {payload,linked};
+}
+
+async function observeRetainedLink(conn, input, options) {
+  const {fetcher,stop} = options;
+  const stock = await observe(conn,input,{...options,link:true});
+  if (!stock.duplicate.inventoryItem.tracked) throw Error('Complete the duplicate stock correction before linking the retained product.');
+  const {products:[parent]} = await readWooCatalogAudit(conn,{fetcher,stop,productIds:[input.wooProductId]});
+  const result = await retainedProductEvidence(conn,[stock],parent,options);
   if (!sameJson(stock,await observe(conn,input,{...options,link:true}))) throw Error('The stock evidence changed while checking the product link. Preview again.');
-  return {stock,payload,linked};
+  return {stock,...result};
+}
+
+function groupInput(requests) {
+  if (!Array.isArray(requests) || !requests.length || requests.length>25) {
+    throw Error('Enter 1 to 25 exact variant pairs for one WooCommerce product.');
+  }
+  const input = Array.from(requests, row=>parseDuplicateStockRequest(row?.wooProductId,row?.retainedVariantId,row?.duplicateVariantId));
+  const ids = input.flatMap(row=>[row.retainedVariantId,row.duplicateVariantId]);
+  if (new Set(ids).size!==ids.length || input.some(row=>row.wooProductId!==input[0].wooProductId)) {
+    throw Error('Use one WooCommerce product and each Shopify variant ID only once.');
+  }
+  return input;
+}
+
+function groupOwner(stocks) {
+  const [first] = stocks;
+  if (!first || stocks.some(pair=>!sameJson(pair.scope,first.scope) ||
+      !sameJson(pair.retained.product,first.retained.product))) return null;
+  const items = stocks.flatMap(pair=>[pair.retained.inventoryItem.id,pair.duplicate.inventoryItem.id]);
+  if (new Set(items).size!==items.length || new Set(stocks.map(pair=>pair.sku.toLowerCase())).size!==stocks.length) return null;
+  return first;
+}
+
+async function groupProductEvidence(conn, pairs, source, options) {
+  const [parent] = source.products;
+  try {
+    const product = await retainedProductEvidence(conn,pairs,parent,options,true);
+    const raw = [parent.raw,...parent.variants.map(row=>row.raw)];
+    // WooCommerce recommendations can change across reads without changing the source product.
+    const sourceProof = await fingerprint([source.currency,raw.map(({related_ids,...row})=>row)]);
+    return {product,sourceProof};
+  } catch {
+    options.checkScope();
+    checkStop(options.stop);
+    return {reason:'The complete product, source link, or sibling SKU and barcode ownership could not be verified.'};
+  }
+}
+
+async function observeRetainedGroup(conn,input,options,offset,progress,baseline) {
+  const {stop,fetcher} = options;
+  checkStop(stop);
+  const productIds = [input[0].wooProductId];
+  let source;
+  try { source = await readWooCatalogAudit(conn,{fetcher,stop,productIds}); }
+  catch {
+    checkStop(stop);
+    return {pairs:[],reason:'The complete WooCommerce product could not be read.'};
+  }
+  const [parent] = source.products;
+  if (source.products.length!==1 || parent?.id!==productIds[0]) {
+    return {pairs:[],reason:'The complete WooCommerce product could not be read.'};
+  }
+  // Bracket whole-product checks with fresh pair ownership and inventory observations.
+  const rechecked = baseline?.product ? await groupProductEvidence(conn,baseline.pairs,source,options) : null;
+  const pairs = [];
+  for (const batch of batches(input,2)) {
+    checkStop(stop);
+    const results = await Promise.allSettled(batch.map(pair=>observe(conn,pair,options,parent)));
+    options.checkScope();
+    checkStop(stop);
+    pairs.push(...results.map(result=>result.status==='fulfilled' ? result.value : null));
+    progress(offset+pairs.length,2*input.length);
+  }
+  checkStop(stop);
+  if (pairs.some(pair=>!pair)) return {pairs,reason:'One or more pairs failed stock or SKU ownership verification.'};
+  if (!groupOwner(pairs)) return {pairs,reason:'Every pair must share one retained Shopify product, with distinct SKUs and inventory items.'};
+  return {pairs,...(baseline ? rechecked : await groupProductEvidence(conn,pairs,source,options))};
+}
+
+export async function previewRetainedProductGroup(conn, requests, {
+  query=adminQuery,fetcher=fetch,stop=()=>false,progress=()=>{},acceptScope,
+}={}) {
+  const input = groupInput(requests);
+  let scope, scopeChanged = false;
+  const checkScope = () => { if (scopeChanged) throw Error(SCOPE_CHANGED); };
+  const scopedQuery = async (...args) => {
+    checkScope();
+    const result = await query(...args);
+    const {shop,currentAppInstallation} = result ?? {};
+    const {id,myshopifyDomain} = shop ?? {}, installation = currentAppInstallation?.id;
+    if (typeof id==='string' && /^gid:\/\/shopify\/Shop\/[1-9]\d*$/.test(id) &&
+        typeof myshopifyDomain==='string' && /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(myshopifyDomain) &&
+        typeof installation==='string' && /^gid:\/\/shopify\/AppInstallation\/[1-9]\d*$/.test(installation)) {
+      const observed = {shop:{id,myshopifyDomain},installation};
+      scopeChanged ||= Boolean(scope && !sameJson(scope,observed));
+      if (!scopeChanged) try { acceptScope?.(observed); } catch { scopeChanged = true; }
+      checkScope();
+      scope ??= observed;
+    }
+    return result;
+  };
+  const options = {query:scopedQuery,fetcher:(url,init)=>fetcher(url,{...init,cache:'no-store'}),stop,link:true,checkScope};
+  const first = await observeRetainedGroup(conn,input,options,0,progress);
+  const last = first.pairs.length ? await observeRetainedGroup(conn,input,options,input.length,progress,first) : first;
+  checkScope();
+  checkStop(stop);
+  const stable = [];
+  const rows = input.map((pair,index)=>{
+    const stock = first.pairs[index];
+    if (!stock || !sameJson(stock,last.pairs[index])) {
+      return {...pair,status:'held',reason:stock && last.pairs[index] ? 'The pair changed during the preview.' :
+        'Stock or SKU ownership could not be verified for this pair.'};
+    }
+    stable.push(stock);
+    const status = stock.duplicate.inventoryItem.tracked ? 'already_corrected' : 'correction_required';
+    const {sku,retained,duplicate} = describe(pair,stock,status);
+    return {...pair,status,sku,retained,duplicate};
+  });
+  const owner = stable.length===input.length ? groupOwner(stable) : null;
+  const wooProductId = input[0].wooProductId;
+  const retained = owner ? {id:owner.retained.product.id,handle:owner.retained.product.handle} : null;
+  const display = {wooProductId,shop:scope?.shop??null,retained,rows};
+  const reason = first.reason || last.reason || (stable.length!==input.length ||
+    first.sourceProof!==last.sourceProof || !sameJson(first.product,last.product)
+      ? 'The WooCommerce or Shopify product evidence changed during the preview.' : '');
+  if (reason) return {...display,state:'held',fullProductVerified:false,linked:false,reason};
+  const {linked} = first.product;
+  return {...display,fullProductVerified:true,linked,
+    state:rows.some(row=>row.status==='correction_required') ? 'corrections_required' : linked ? 'already_linked' : 'ready'};
 }
 
 export async function previewRetainedProductLink(conn, request, {query=adminQuery,fetcher=fetch,stop=()=>false}={}) {
