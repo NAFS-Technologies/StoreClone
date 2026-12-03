@@ -1,0 +1,181 @@
+import {exportCsv} from '../../app-home/src/history-normalize.js';
+import {positiveId, sameJson} from '../../app-home/src/values.js';
+import {connection, wooRead} from '../../app-home/src/woo.js';
+
+const ORDER_FIELDS = 'id,date_modified_gmt';
+const STATUS_FIELDS = 'environment.version,environment.wp_version,settings.HPOS_enabled,settings.order_datastore';
+const HPOS_ORDER_STORE = 'Automattic\\WooCommerce\\Internal\\DataStores\\Orders\\OrdersTableDataStore';
+const WORDPRESS = new Set(['6.8.5','6.9','6.9.1','6.9.2','6.9.3','6.9.4','6.9.5','7.0','7.0.1','7.0.2','7.0.3','7.0.4','7.1']);
+const PAGE = 100, MAX_CANDIDATES = 1_000, MAX_REQUESTS = 60;
+const SECOND = 1_000, WEEK = 604_800_000, MODERN_DHAKA = Date.UTC(2010,0,2);
+const changed = () => Error('WooCommerce filtered order evidence changed during the diagnostic.');
+const timestamp = time => new Date(time).toISOString();
+const literal = time => timestamp(time).slice(0,19);
+
+function utcSeconds(value, explicit) {
+  if (typeof value !== 'string' || !(explicit
+    ? /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.000)?Z$/
+    : /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.000)?Z?$/).test(value)) return NaN;
+  const time = Date.parse(value.slice(0,19) + 'Z');
+  return Number.isFinite(time) && literal(time) === value.slice(0,19) ? time : NaN;
+}
+
+function timezoneProof(value, after) {
+  const {timezone_string:zone,gmt_offset:offset} = value ?? {};
+  const minutes = (typeof offset === 'number' || typeof offset === 'string' && /^[+-]?\d{1,2}(?:\.\d{1,2})?$/.test(offset))
+    ? Number(offset) * 60 : NaN;
+  if (Number.isInteger(minutes) && Math.abs(minutes) <= 840 && minutes % 15 === 0) {
+    const formatted = (minutes < 0 ? '-' : '+') + String(Math.floor(Math.abs(minutes) / 60)).padStart(2,'0') + ':' + String(Math.abs(minutes) % 60).padStart(2,'0');
+    if (zone === '' || zone === formatted || zone === 'UTC' && minutes === 0) return {timezone:minutes ? formatted : 'UTC', zone, minutes};
+    if (zone === 'Asia/Dhaka' && minutes === 360 && after >= MODERN_DHAKA) return {timezone:zone, zone, minutes};
+  }
+  throw Error('The diagnostic requires a verified UTC or supported fixed WordPress timezone.');
+}
+
+function dateFilter(after, before) {
+  // Woo 11.2.1 gives these strict wall-clock literals to WP_Date_Query for the GMT column.
+  return {dates_are_gmt:true, ...(after === undefined ? {} : {modified_after:literal(after)}),
+    ...(before === undefined ? {} : {modified_before:literal(before)})};
+}
+
+function countHeader(value) {
+  return typeof value === 'string' && /^(?:0|[1-9]\d*)$/.test(value) ? Number(value) : NaN;
+}
+
+async function readPage(read, filter, page = 1, size = 1) {
+  const result = await read('orders', {page, per_page:size, orderby:'id', order:'asc', _fields:ORDER_FIELDS,...filter});
+  const total = countHeader(result.total), pages = countHeader(result.pages);
+  if (!Number.isSafeInteger(total) || total > 1_000_000 || pages !== Math.ceil(total / size) ||
+      page > Math.max(1,pages) || !Array.isArray(result.body) ||
+      result.body.length !== Math.min(size,Math.max(0,total - (page - 1) * size))) {
+    throw Error('WooCommerce did not return a complete filtered order page with exact counts.');
+  }
+  let last = 0;
+  const rows = result.body.map(row => {
+    const time = utcSeconds(row?.date_modified_gmt,false);
+    if (!positiveId(row?.id) || row.id <= last || !Number.isFinite(time)) {
+      throw Error('WooCommerce did not return valid order revisions in ascending ID order.');
+    }
+    last = row.id;
+    return [row.id,time];
+  });
+  return {total,rows};
+}
+
+async function exactRows(read, expected, filter = {}, include = expected) {
+  const checks = include.map(([id]) => id).join(',');
+  const observed = await readPage(read,{...filter,include:checks},1,include.length);
+  if (observed.total !== expected.length || !sameJson(observed.rows,expected)) throw changed();
+}
+
+export async function prepareFilteredOrderWindowAuditCsv(conn, {
+  modifiedAfter, modifiedBefore, fetcher = fetch, stop = () => false, progress = () => {},
+} = {}) {
+  const after = utcSeconds(modifiedAfter,true), before = utcSeconds(modifiedBefore,true);
+  if (!Number.isFinite(after) || !Number.isFinite(before) || after >= before || before > Date.now() || before - after > WEEK) {
+    throw Error('Enter a closed whole-second UTC window of up to seven days.');
+  }
+  const source = connection(conn.url,conn.key,conn.secret);
+  const checkStop = () => { if (stop()) throw Error('WooCommerce filtered order diagnostic stopped.'); };
+  let reads = 0;
+  const request = async (url,options) => {
+    checkStop();
+    if (++reads > MAX_REQUESTS) return {ok:false,status:400};
+    const response = await fetcher(url,{...options,cache:'no-store'});
+    checkStop();
+    if (response.ok && response.headers?.has('content-range')) return {ok:false,status:206};
+    return response.ok && response.status !== 200 ? {ok:false,status:response.status} : response;
+  };
+  const woo = wooRead(source,request);
+  const read = async (...args) => {
+    checkStop();
+    try { return await woo(...args); }
+    finally { checkStop(); }
+  };
+  async function readMetadata() {
+    let status;
+    try { ({body:status} = await read('system_status',{_fields:STATUS_FIELDS})); }
+    catch { checkStop(); throw Error('The WooCommerce order datastore could not be verified.'); }
+    const sourceVersion = status?.environment?.version, wordpressVersion = status?.environment?.wp_version;
+    if (sourceVersion !== '11.2.1' || !WORDPRESS.has(wordpressVersion) || status.settings?.HPOS_enabled !== true ||
+        status.settings.order_datastore !== HPOS_ORDER_STORE) {
+      throw Error('The diagnostic requires reviewed WooCommerce and WordPress versions with the native HPOS datastore.');
+    }
+    const index = new URL(source.url + '/wp-json/');
+    index.searchParams.set('_fields','gmt_offset,timezone_string');
+    let timezone;
+    try {
+      const response = await request(index.href,{method:'GET',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
+        headers:{Accept:'application/json'},signal:AbortSignal.timeout(30_000)});
+      if (!response.ok) throw Error();
+      timezone = await response.json();
+    } catch { checkStop(); throw Error('The WordPress timezone could not be verified.'); }
+    checkStop();
+    return {sourceVersion,wordpressVersion,...timezoneProof(timezone,after)};
+  }
+
+  const olderFilter = dateFilter(undefined,after), windowFilter = dateFilter(after - SECOND,before), newerFilter = dateFilter(before - SECOND);
+  const within = time => time >= after && time < before;
+  async function readPartition() {
+    const observed = await Promise.allSettled([{},olderFilter,windowFilter,newerFilter].map(filter=>readPage(read,filter)));
+    const [all,older,window,newer] = observed.map(result=>{
+      if (result.status === 'rejected') throw result.reason;
+      return result.value;
+    });
+    if (!all.total || all.total !== older.total + window.total + newer.total ||
+        older.rows.some(([,time])=>time >= after) || window.rows.some(([,time])=>!within(time)) ||
+        newer.rows.some(([,time])=>time < before)) {
+      throw Error('WooCommerce did not corroborate the order interval with its surrounding counts.');
+    }
+    return {all,older,window,newer};
+  }
+
+  async function readCandidates(partition, phase) {
+    const total = partition.window.total;
+    if (total > MAX_CANDIDATES) throw Error('The window exceeds 1,000 candidate orders. Use a shorter interval.');
+    const rows = [];
+    for (let page = 1; page <= Math.ceil(total / PAGE); page++) {
+      const result = await readPage(read,windowFilter,page,PAGE);
+      if (result.total !== total || rows.length && result.rows[0]?.[0] <= rows.at(-1)[0] ||
+          result.rows.some(([,time])=>!within(time))) throw changed();
+      rows.push(...result.rows);
+      progress({phase,done:rows.length,total});
+    }
+    if (!sameJson(rows.slice(0,1),partition.window.rows)) throw changed();
+    return rows;
+  }
+
+  const metadata = await readMetadata(), first = await readPartition();
+  const candidates = await readCandidates(first,'source');
+  const anchors = new Map();
+  for (const {rows} of Object.values(first)) for (const row of rows) {
+    if (anchors.has(row[0]) && !sameJson(anchors.get(row[0]),row)) throw changed();
+    anchors.set(row[0],row);
+  }
+  const points = [...anchors.values()].sort((a,b)=>a[0]-b[0]);
+  await exactRows(read,points);
+  const control = points.filter(([,time])=>metadata.zone !== 'Asia/Dhaka' || time >= MODERN_DHAKA)
+    .sort((a,b)=>Math.abs(a[1]-after)-Math.abs(b[1]-after))[0];
+  if (!control) throw Error('WooCommerce did not return a suitable order for checking exact date boundaries.');
+  const time = control[1], point = [control];
+  await exactRows(read,point,dateFilter(time - SECOND));
+  await exactRows(read,[],dateFilter(time),point);
+  await exactRows(read,[],dateFilter(undefined,time),point);
+  await exactRows(read,point,dateFilter(undefined,time + SECOND));
+
+  const verified = await readCandidates(first,'verify');
+  if (!sameJson(candidates,verified)) throw changed();
+  for (let start = 0; start < candidates.length; start += PAGE) {
+    await exactRows(read,candidates.slice(start,start + PAGE));
+    progress({phase:'details',done:Math.min(start + PAGE,candidates.length),total:candidates.length});
+  }
+  const final = await readPartition(), finalMetadata = await readMetadata();
+  if (!sameJson(first,final) || !sameJson(metadata,finalMetadata)) throw changed();
+  checkStop();
+
+  const csv = exportCsv(candidates.map(([id,time])=>({source_order_id:id,modified_utc:timestamp(time)})));
+  return {state:'corroborated',count:candidates.length,sourceTotal:first.all.total,pages:Math.ceil(candidates.length / PAGE),
+    counts:{older:first.older.total,window:first.window.total,newer:first.newer.total},
+    sourceVersion:metadata.sourceVersion,wordpressVersion:metadata.wordpressVersion,timezone:metadata.timezone,
+    files:csv ? [{name:'storeclone-order-filter-diagnostic.csv',csv,rows:candidates.length}] : []};
+}

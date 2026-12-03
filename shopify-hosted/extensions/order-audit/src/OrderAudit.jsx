@@ -4,6 +4,7 @@ import {WooConnect} from '../../app-home/src/WooConnect.jsx';
 import {csvDownloadUrl} from '../../app-home/src/workspace.js';
 import {prepareImportedOrderAuditCsv, prepareImportedOrderLineCsv, prepareOrderAuditCsv, prepareOrderContactAuditCsv} from './order-audit.js';
 import {prepareOrderWindowAuditCsv} from './order-window-audit.js';
+import {prepareFilteredOrderWindowAuditCsv} from './order-filter-diagnostic.js';
 import {parseShopifyOrderReferenceIds, prepareShopifyOrderLineReferenceCsv, prepareShopifyOrderReferenceCsv} from './shopify-order-references.js';
 
 export default async () => render(<OrderAudit />, document.body);
@@ -27,7 +28,8 @@ function OrderAudit() {
   const linePreview = scope === 'lines';
   const references = scope === 'references';
   const shopifyLines = scope === 'shopify-lines';
-  const orderWindow = scope === 'window';
+  const filteredWindow = scope === 'filtered-window';
+  const orderWindow = filteredWindow || scope === 'window';
   const nativeReferences = references || shopifyLines;
   const canAudit = nativeReferences || !!connection;
   const contacts = report?.contacts;
@@ -63,7 +65,8 @@ function OrderAudit() {
     setBusy(true);
     setStatus(nativeReferences ? 'Checking Shopify order access' : orderWindow ? 'Verifying the WooCommerce order datastore' : 'Checking historical order access');
     try {
-      const prepare = orderWindow ? prepareOrderWindowAuditCsv : references ? prepareShopifyOrderReferenceCsv : contactPreview ? prepareOrderContactAuditCsv :
+      const prepare = filteredWindow ? prepareFilteredOrderWindowAuditCsv : orderWindow ? prepareOrderWindowAuditCsv :
+        references ? prepareShopifyOrderReferenceCsv : contactPreview ? prepareOrderContactAuditCsv :
         linePreview ? prepareImportedOrderLineCsv : scope === 'imported' ? prepareImportedOrderAuditCsv : prepareOrderAuditCsv;
       const options = {
         ...(orderWindow ? {modifiedAfter, modifiedBefore} : {}),
@@ -100,6 +103,7 @@ function OrderAudit() {
     <s-stack gap="base">
       <s-paragraph>{references ? 'Check Shopify order lines for selected product or variant references and matching SKUs.' :
         shopifyLines ? 'Export Shopify order line IDs, SKUs, quantities, and native product and variant references.' :
+        filteredWindow ? 'Check the WooCommerce date filter and re-read its returned order IDs. Keep the full order census for coverage verification.' :
         orderWindow ? 'Preview WooCommerce order IDs modified in a UTC window of up to seven days. This read-only check requires a supported HPOS datastore.' :
         contactPreview ? 'Preview phone and shipping recovery for previously imported orders. This is a read-only check.' :
         linePreview ? 'Compare imported line items, variant links, quantities and amounts. The CSV contains record IDs and field verdicts.' :
@@ -107,6 +111,7 @@ function OrderAudit() {
       <s-select label="Orders to audit" value={scope} disabled={busy} onChange={event => { setScope(event.currentTarget.value); clearReport(); }}>
         <s-option value="all">All historical WooCommerce orders</s-option>
         <s-option value="window">WooCommerce order change window</s-option>
+        <s-option value="filtered-window">WooCommerce date filter check</s-option>
         <s-option value="imported">Previously imported StoreClone orders</s-option>
         <s-option value="lines">Imported order line items</s-option>
         <s-option value="contacts">Order contact recovery preview</s-option>
@@ -128,7 +133,11 @@ function OrderAudit() {
       </>}
       {busy && <s-text>{status}</s-text>}
       {report && <>
-        {orderWindow ? <s-text>{report.count} modified orders verified · {report.pages} pages per pass · {report.sourceTotal} source orders · WooCommerce {report.sourceVersion} HPOS</s-text> : references ? <>
+        {filteredWindow ? <>
+          <s-text>{report.count} candidate order IDs · {report.sourceTotal} source orders · WooCommerce {report.sourceVersion} HPOS</s-text>
+          <s-text>{report.counts.older} before · {report.counts.window} in window · {report.counts.newer} after</s-text>
+          <s-banner tone="info">Compare these candidates with the full order census before using them for sync.</s-banner>
+        </> : orderWindow ? <s-text>{report.count} modified orders verified · {report.pages} pages per pass · {report.sourceTotal} source orders · WooCommerce {report.sourceVersion} HPOS</s-text> : references ? <>
           <s-text>{report.orderCount} Shopify orders checked · {report.lineCount} order lines checked · {report.matchingOrderCount} orders with matching references</s-text>
           <s-text>{report.unlinkedSkuLineCount} unlinked lines with matching SKUs · {report.otherVariantSkuLineCount} lines with matching SKUs on other variants</s-text>
         </> : shopifyLines ?
@@ -162,7 +171,7 @@ function OrderAudit() {
       </>}
     </s-stack>
     {canAudit && <s-button slot="primary-action" variant="primary" disabled={busy || references && !referenceIds.trim() || orderWindow && (!modifiedAfter.trim() || !modifiedBefore.trim())} loading={busy} onClick={audit}>
-      {orderWindow ? 'Preview order change window' : shopifyLines ? 'Audit Shopify order lines' : references ? 'Audit Shopify order references' : contactPreview ? 'Preview order contact recovery' :
+      {filteredWindow ? 'Check WooCommerce date filter' : orderWindow ? 'Preview order change window' : shopifyLines ? 'Audit Shopify order lines' : references ? 'Audit Shopify order references' : contactPreview ? 'Preview order contact recovery' :
         linePreview ? 'Audit imported order lines' : scope === 'imported' ? 'Audit previously imported orders' : 'Audit all historical orders'}
     </s-button>}
     <s-button slot="secondary-actions" onClick={() => { stop.current = true; globalThis.shopify.close(); }}>Close</s-button>
