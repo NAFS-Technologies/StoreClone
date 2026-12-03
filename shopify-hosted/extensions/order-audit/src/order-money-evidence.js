@@ -1,18 +1,18 @@
 import {cents,ORDER_TOTAL_DISCREPANCIES} from '../../app-home/src/history-normalize.js';
 import {positiveId,sameJson,utf8} from '../../app-home/src/values.js';
 import {connection,wooRead} from '../../app-home/src/woo.js';
-import {readReferenceBatch} from './order-audit.js';
+import {ORDER_STATUSES,readReferenceBatch} from './order-audit.js';
 
 const MAX_IDS=10;
 const HEADER_MONEY=['discount_total','discount_tax','shipping_total','shipping_tax','total_tax','total'];
-const FIELDS=['id','date_modified_gmt','currency','prices_include_tax',...HEADER_MONEY,
+const FIELDS=['id','date_modified_gmt','status','currency','prices_include_tax',...HEADER_MONEY,
  'line_items','shipping_lines','coupon_lines','fee_lines','refunds'].join(',');
 const COLUMNS=['source_order_id','source_modified_utc','currency','prices_include_tax','evidence_state','arithmetic_state','review_reason',
  'source_total_discrepancies','item_count','shipping_line_count','coupon_count','fee_count','refund_count','refund_evidence',
  'stored_discount','item_subtotal','item_total','recomputed_discount','discount_delta','stored_discount_tax','item_subtotal_tax',
  'coupon_discount','coupon_discount_tax','stored_shipping','shipping_line_total','shipping_delta','stored_shipping_tax',
  'item_tax','shipping_line_tax','stored_tax','recomputed_tax','tax_delta','stored_grand','recomputed_grand','grand_delta',
- 'fee_total','fee_tax','refund_summary_total'];
+ 'fee_total','fee_tax','refund_summary_total','fee_positive_count','fee_negative_count','fee_taxed_count','source_status'];
 
 const revisionPattern=/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,3}))?Z?$/;
 const missing=()=>Error('The source financial projection is incomplete.');
@@ -60,7 +60,8 @@ function projection(row){
   });
   if(!items.length)throw missing();
   return {
-   revision,currency:row.currency,includesTax:row.prices_include_tax,
+   revision,status:ORDER_STATUSES.has(row.status)?row.status:'unknown',
+   currency:row.currency,includesTax:row.prices_include_tax,
    stored:Object.fromEntries(HEADER_MONEY.map(key=>[key,cents(row[key])])),
    items,shipping:subgroup(row.shipping_lines,line=>({total:cents(line.total),tax:cents(line.total_tax)})),
    coupons:subgroup(row.coupon_lines,line=>({discount:cents(line.discount),tax:cents(line.discount_tax)})),
@@ -72,9 +73,10 @@ function projection(row){
 function summarize(id,before,after){
  if(before.reason||after.reason)return {source_order_id:id,evidence_state:'unverified',review_reason:before.reason||after.reason};
  if(!sameJson(before,after))return {source_order_id:id,evidence_state:'changed',review_reason:'source_changed'};
- const {revision,currency,includesTax,stored,items,shipping,coupons,fees,refunds}=after;
+ const {revision,status,currency,includesTax,stored,items,shipping,coupons,fees,refunds}=after;
  const subtotal=sum(items,'subtotal'),net=sum(items,'total'),itemTax=sum(items,'tax');
  const shippingNet=sum(shipping,'total'),shippingTax=sum(shipping,'tax');
+ const hasFees=fees.length>0,feeTotal=sum(fees,'total'),feeTax=sum(fees,'tax');
  const result={source_order_id:id,source_modified_utc:new Date(revision).toISOString(),currency,
   prices_include_tax:includesTax,evidence_state:'verified',arithmetic_state:'review',
   item_count:items.length,shipping_line_count:shipping.length,coupon_count:coupons.length,
@@ -84,18 +86,21 @@ function summarize(id,before,after){
   coupon_discount:amount(sum(coupons,'discount')),coupon_discount_tax:amount(sum(coupons,'tax')),
   stored_shipping:amount(stored.shipping_total),shipping_line_total:amount(shippingNet),stored_shipping_tax:amount(stored.shipping_tax),
   item_tax:amount(itemTax),shipping_line_tax:amount(shippingTax),stored_tax:amount(stored.total_tax),stored_grand:amount(stored.total),
-  fee_total:amount(sum(fees,'total')),fee_tax:amount(sum(fees,'tax')),refund_summary_total:amount(sum(refunds,'total')),
+  fee_total:amount(feeTotal),fee_tax:amount(feeTax),refund_summary_total:amount(sum(refunds,'total')),
+  fee_positive_count:fees.filter(fee=>fee.total>0).length,fee_negative_count:fees.filter(fee=>fee.total<0).length,
+  fee_taxed_count:fees.filter(fee=>fee.tax!==0).length,source_status:status,
  };
- if(fees.length)return {...result,review_reason:'unsupported_order_fees'};
- if(items.some(line=>line.subtotal<line.total))return {...result,review_reason:'unsupported_line_amounts'};
- if([...items,...shipping].some(line=>line.tax>0&&!line.total))return {...result,review_reason:'unsupported_tax_basis'};
- // Match the import arithmetic: Woo line and shipping totals exclude tax, even
- // when Woo prices were entered inclusive of tax. Use stored rounded taxes.
- const discount=subtotal-net,tax=itemTax+shippingTax,grand=net+shippingNet+tax;
+ if(!hasFees&&items.some(line=>line.subtotal<line.total))return {...result,review_reason:'unsupported_line_amounts'};
+ if(!hasFees&&[...items,...shipping].some(line=>line.tax>0&&!line.total))return {...result,review_reason:'unsupported_tax_basis'};
+ // Woo component totals exclude tax even when Woo prices were entered inclusive of tax.
+ const discount=subtotal-net;
+ const tax=itemTax+shippingTax+feeTax;
+ const grand=net+shippingNet+feeTotal+tax;
  const deltas={shipping:stored.shipping_total-shippingNet,discount:stored.discount_total-discount,
   tax:stored.total_tax-tax,grand:stored.total-grand};
  const discrepancies=Object.keys(deltas).filter(key=>deltas[key]!==0).map(key=>ORDER_TOTAL_DISCREPANCIES[key]);
- return {...result,arithmetic_state:discrepancies.length?'different':'matched',source_total_discrepancies:discrepancies.join('|'),
+ return {...result,arithmetic_state:discrepancies.length?'different':hasFees?'review':'matched',
+  review_reason:hasFees?'unsupported_order_fees':'',source_total_discrepancies:discrepancies.join('|'),
   recomputed_discount:amount(discount),discount_delta:amount(deltas.discount),shipping_delta:amount(deltas.shipping),
   recomputed_tax:amount(tax),tax_delta:amount(deltas.tax),recomputed_grand:amount(grand),grand_delta:amount(deltas.grand)};
 }

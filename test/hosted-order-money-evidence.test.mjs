@@ -77,6 +77,52 @@ test('stored rounded tax is added once and tax-inclusive pricing does not rewrit
  assert.equal(Number(row.recomputed_grand)*100,normalized.expectedTotal);
 });
 
+test('a balancing positive fee and its tax reconcile while the order stays held',async()=>{
+ const order=source(1,{status:'completed',total_tax:'25.93',total:'1116.58',
+  fee_lines:[{id:99911,name:'=Private fee title',total:'45.00',total_tax:'3.60'}]});
+ const sourceIds=[1],m=fixture(sourceIds,[order],[order]);
+ const report=await prepareExactOrderMoneyEvidenceCsv(conn,{sourceIds,fetcher:m.fetcher});
+ const [row]=csvRows(report);
+ assert.deepEqual(report.counts,{verified:1,changed:0,unverified:0,matched:0,different:0,review:1});
+ assert.deepEqual([row.arithmetic_state,row.review_reason,row.source_total_discrepancies],['review','unsupported_order_fees','']);
+ assert.deepEqual([row.fee_count,row.fee_positive_count,row.fee_negative_count,row.fee_taxed_count],['1','1','0','1']);
+ assert.deepEqual([row.fee_total,row.fee_tax,row.recomputed_tax,row.tax_delta,row.recomputed_grand,row.grand_delta],
+  ['45.00','3.60','25.93','0.00','1116.58','0.00']);
+ assert.deepEqual([row.discount_delta,row.shipping_delta],['0.00','0.00']);
+ assert.equal(row.source_status,'completed');
+ assert.doesNotMatch(report.files[0].csv,/private|sensitive|99911/i);
+});
+
+test('mixed-sign fee counts survive cancellation and negative net fees expose stored discrepancies',async()=>{
+ const positive={id:21,total:'5.00',total_tax:'0.75'};
+ const rows=[
+  source(1,{fee_lines:[positive,{id:22,total:'-5.00',total_tax:'-0.75'}]}),
+  source(2,{total_tax:'21.84',total:'1063.46',fee_lines:[positive,{id:22,total:'-9.00',total_tax:'-1.25'}]}),
+ ];
+ const sourceIds=[1,2],m=fixture(sourceIds,rows,rows);
+ const report=await prepareExactOrderMoneyEvidenceCsv(conn,{sourceIds,fetcher:m.fetcher});
+ const [balanced,different]=csvRows(report);
+ assert.deepEqual(report.counts,{verified:2,changed:0,unverified:0,matched:0,different:1,review:1});
+ assert.deepEqual([balanced.fee_count,balanced.fee_positive_count,balanced.fee_negative_count,balanced.fee_taxed_count,
+  balanced.fee_total,balanced.fee_tax],['2','1','1','2','0.00','0.00']);
+ assert.deepEqual([balanced.arithmetic_state,balanced.review_reason],['review','unsupported_order_fees']);
+ assert.deepEqual([different.arithmetic_state,different.review_reason,different.source_total_discrepancies],
+  ['different','unsupported_order_fees','tax_total_mismatch|grand_total_mismatch']);
+ assert.deepEqual([different.fee_total,different.fee_tax,different.recomputed_tax,different.tax_delta,
+  different.recomputed_grand,different.grand_delta],['-4.00','-0.50','21.83','0.01','1063.48','-0.02']);
+});
+
+test('the projected lifecycle status is allowlisted and checked across both reads',async()=>{
+ const custom=source(1,{status:'=Private custom lifecycle'}),known=source(2,{status:'processing'});
+ const sourceIds=[1,2],m=fixture(sourceIds,[custom,known],[custom,{...known,status:'completed'}]);
+ const report=await prepareExactOrderMoneyEvidenceCsv(conn,{sourceIds,fetcher:m.fetcher});
+ const [unknown,changed]=csvRows(report);
+ assert(m.requests.every(url=>new URL(url).searchParams.get('_fields').split(',').includes('status')));
+ assert.deepEqual([unknown.evidence_state,unknown.source_status],['verified','unknown']);
+ assert.deepEqual([changed.evidence_state,changed.source_status,changed.review_reason],['changed','','source_changed']);
+ assert.doesNotMatch(report.files[0].csv,/private|sensitive/i);
+});
+
 test('a changed allowlisted money component or UTC revision invalidates the evidence without exposing values',async()=>{
  const one=source(1),two=source(2),three=source(3),sourceIds=[3,2,1];
  const m=fixture(sourceIds,[one,two,three],[
@@ -123,7 +169,9 @@ test('missing money, fee lines and unsupported tax bases stay explicit; refund a
  assert.equal(unknownRefund.stored_grand,'');
  assert.equal(fee.review_reason,'unsupported_order_fees');
  assert.equal(fee.fee_total,'-5.00');
- assert.equal(fee.recomputed_grand,'');
+ assert.equal(fee.arithmetic_state,'different');
+ assert.equal(fee.recomputed_grand,'1062.98');
+ assert.equal(fee.grand_delta,'5.00');
  assert.equal(refund.refund_evidence,'source_summary_only');
  assert.equal(refund.refund_summary_total,'-15.50');
  assert.equal(refund.recomputed_grand,'1067.98');

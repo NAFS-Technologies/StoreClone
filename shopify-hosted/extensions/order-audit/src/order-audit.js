@@ -51,7 +51,7 @@ const CONTACT_REASONS = new Set(['customer_link_unverified','financial_state_unv
 const REASONS = new Set(['invalid_source', 'destination_unavailable', 'unverified_reference', 'source_order_unavailable', 'destination_reference_mismatch', 'source_changed', 'source_unrechecked', 'unverifiable_revision', 'source_dependency_changed', 'source_dependency_unverified']);
 const LINE_STATUSES = new Set([...REASONS,'matched','ambiguous_line','source_line_unverified','destination_line_unverified','source_lines_unverified','destination_lines_unverified','no_lines']);
 const VARIANT_STATUSES = new Set(['matched','missing','conflict','unverified','not_applicable']);
-const ORDER_STATUSES = new Set(['completed', 'processing', 'on-hold', 'pending', 'cancelled', 'failed', 'refunded']);
+export const ORDER_STATUSES = new Set(['completed', 'processing', 'on-hold', 'pending', 'cancelled', 'failed', 'refunded']);
 const sourceChanged = () => Object.assign(Error(translate('z4k')), {code:'SOURCE_CHANGED'});
 const AUDIT_TAG = /^scwoo-[a-f0-9]{48}$/;
 const ORDER_ID = /^gid:\/\/shopify\/Order\/[1-9]\d*$/;
