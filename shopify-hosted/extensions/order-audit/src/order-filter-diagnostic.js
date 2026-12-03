@@ -5,7 +5,7 @@ import {connection, wooRead} from '../../app-home/src/woo.js';
 const ORDER_FIELDS = 'id,date_modified_gmt';
 const STATUS_FIELDS = 'environment.version,environment.wp_version,settings.HPOS_enabled,settings.order_datastore';
 const HPOS_ORDER_STORE = 'Automattic\\WooCommerce\\Internal\\DataStores\\Orders\\OrdersTableDataStore';
-const WORDPRESS = new Set(['6.8.5','6.9','6.9.1','6.9.2','6.9.3','6.9.4','6.9.5','7.0','7.0.1','7.0.2','7.0.3','7.0.4','7.1']);
+const WORDPRESS = new Set(['6.8.5','6.9','6.9.1','6.9.2','6.9.3','6.9.4','6.9.5','7.0','7.0.1','7.0.2','7.0.3','7.0.4','7.1','7.1.5']);
 const PAGE = 100, MAX_CANDIDATES = 1_000, MAX_REQUESTS = 60;
 const SECOND = 1_000, WEEK = 604_800_000, MODERN_DHAKA = Date.UTC(2010,0,2);
 const changed = () => Error('WooCommerce filtered order evidence changed during the diagnostic.');
@@ -40,6 +40,14 @@ function dateFilter(after, before) {
 
 function countHeader(value) {
   return typeof value === 'string' && /^(?:0|[1-9]\d*)$/.test(value) ? Number(value) : NaN;
+}
+
+function metadataError(sourceVersion, wordpressVersion, {HPOS_enabled:enabled,order_datastore:datastore}) {
+  const version = value => typeof value === 'string' && /^\d{1,2}\.\d{1,2}(?:\.\d{1,3})?$/.test(value) ? value : 'unavailable';
+  const hpos = enabled === true ? 'enabled' : enabled === false ? 'disabled' : 'unverified';
+  const storage = datastore === HPOS_ORDER_STORE ? 'native' : datastore === 'WC_Order_Data_Store_CPT' ? 'legacy' : 'unverified';
+  return Error('The diagnostic requires reviewed WooCommerce and WordPress versions with the native HPOS datastore.' +
+    ` WooCommerce ${version(sourceVersion)}, WordPress ${version(wordpressVersion)}, HPOS ${hpos}, datastore ${storage}.`);
 }
 
 async function readPage(read, filter, page = 1, size = 1) {
@@ -97,9 +105,10 @@ export async function prepareFilteredOrderWindowAuditCsv(conn, {
     try { ({body:status} = await read('system_status',{_fields:STATUS_FIELDS})); }
     catch { checkStop(); throw Error('The WooCommerce order datastore could not be verified.'); }
     const sourceVersion = status?.environment?.version, wordpressVersion = status?.environment?.wp_version;
-    if (sourceVersion !== '11.2.1' || !WORDPRESS.has(wordpressVersion) || status.settings?.HPOS_enabled !== true ||
-        status.settings.order_datastore !== HPOS_ORDER_STORE) {
-      throw Error('The diagnostic requires reviewed WooCommerce and WordPress versions with the native HPOS datastore.');
+    const settings = status?.settings ?? {};
+    if (sourceVersion !== '11.2.1' || !WORDPRESS.has(wordpressVersion) ||
+        settings.HPOS_enabled !== true || settings.order_datastore !== HPOS_ORDER_STORE) {
+      throw metadataError(sourceVersion,wordpressVersion,settings);
     }
     const index = new URL(source.url + '/wp-json/');
     index.searchParams.set('_fields','gmt_offset,timezone_string');

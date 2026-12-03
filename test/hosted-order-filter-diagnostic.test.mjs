@@ -11,8 +11,8 @@ const fields = 'id,date_modified_gmt';
 const statusFields = 'environment.version,environment.wp_version,settings.HPOS_enabled,settings.order_datastore';
 const wpFields = 'gmt_offset,timezone_string';
 const datastore = 'Automattic\\WooCommerce\\Internal\\DataStores\\Orders\\OrdersTableDataStore';
-const status = (version = '11.2.1', hpos = true) => ({
-  environment:{version,wp_version:'6.9.1',home_url:'https://fixture-private.test'},
+const status = (version = '11.2.1', hpos = true, wpVersion = '6.9.1') => ({
+  environment:{version,wp_version:wpVersion,home_url:'https://fixture-private.test'},
   settings:{HPOS_enabled:hpos,order_datastore:datastore},
 });
 const wp = {gmt_offset:6,timezone_string:'Asia/Dhaka',name:'fixture-private'};
@@ -147,5 +147,38 @@ test('rejects changed WooCommerce or WordPress metadata after the proofs', async
     await assert.rejects(prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),/WooCommerce|WordPress|timezone|changed/i);
     assert.ok(run.metadata.length>2);
     assert.deepEqual(run.pages.filter(r=>r.ids&&!r.after&&!r.before).at(-1).ids,[windowRows.at(-1).id]);
+  });
+});
+
+test('accepts the exact reviewed WordPress 7.1.5 release', async () => {
+  const run = fixture(cohort,{readStatus:()=>status('11.2.1',true,'7.1.5')});
+  const report = await prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher});
+  assert.equal(report.wordpressVersion,'7.1.5');
+  assert.equal(report.count,101);
+  assert.deepEqual(resultIds(report),windowRows.map(({id})=>id));
+});
+
+test('unsupported metadata holds all order reads and exposes only sanitized diagnostics', async t => {
+  const privateValue = 'https://fixture-private.test/?key=ck_secret';
+  const scenarios = [
+    ['unreviewed WordPress patch',status('11.2.1',true,'7.1.6'),
+      'WooCommerce 11.2.1, WordPress 7.1.6, HPOS enabled, datastore native.'],
+    ['malformed values',{environment:{version:privateValue,wp_version:'7.1.5-'+privateValue},
+      settings:{HPOS_enabled:'true',order_datastore:privateValue}},
+      'WooCommerce unavailable, WordPress unavailable, HPOS unverified, datastore unverified.'],
+    ['missing metadata',{},'WooCommerce unavailable, WordPress unavailable, HPOS unverified, datastore unverified.'],
+    ['legacy datastore',{environment:{version:'11.2.1',wp_version:'7.1.5'},
+      settings:{HPOS_enabled:false,order_datastore:'WC_Order_Data_Store_CPT'}},
+      'WooCommerce 11.2.1, WordPress 7.1.5, HPOS disabled, datastore legacy.'],
+  ];
+  for (const [name,value,diagnostics] of scenarios) await t.test(name,async()=>{
+    const run = fixture(cohort,{readStatus:()=>value});
+    await assert.rejects(prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),error=>{
+      assert.ok(error.message.endsWith(' '+diagnostics),error.message);
+      assert.doesNotMatch(error.message,/fixture-private|ck_secret|WC_Order_Data_Store_CPT/);
+      return true;
+    });
+    assert.deepEqual(run.metadata,['woocommerce']);
+    assert.deepEqual(run.pages,[]);
   });
 });
