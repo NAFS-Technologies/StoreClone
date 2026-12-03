@@ -691,7 +691,7 @@ try{
          if(censusFailures!==null&&!include){
            if(opts.cache!=='no-store')throw Error('The fee census must re-read the source');
            const size=Number(params.get('per_page')), head=params.get('order')==='desc';
-           if(head?size!==1:size!==100)throw Error('Unexpected full fee census request');
+           if(head?size!==1:size!==50&&size!==100)throw Error('Unexpected full fee census request');
            if(!head&&Number(censusFailures)>0){
              sessionStorage.setItem('mock-fee-census',String(Number(censusFailures)-1));
              throw TypeError('Synthetic temporary network outage');

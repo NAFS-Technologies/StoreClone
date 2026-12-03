@@ -280,12 +280,13 @@ function resumableFeeFixture(initial, alter = () => {}) {
       const page = Number(params.page), size = Number(params.per_page);
       const ids = params.include?.split(',').map(Number);
       const kind = ids ? 'include' : params.order === 'desc' ? 'head' : 'page';
+      const logicalPage = kind==='page' ? Math.floor((page - 1)*size/100) + 1 : null;
       function reply(values = initial, headers = {}) {
         const matching = ids ? values.filter(entry=>ids.includes(entry.id)) : values;
         const body = kind==='head' ? matching.slice(-size).reverse() : matching.slice((page-1)*size,page*size);
         return Response.json(body,{headers:{'X-WP-Total':String(matching.length),'X-WP-TotalPages':String(Math.ceil(matching.length/size)),...headers}});
       }
-      const read = {phase,kind,page,size,ids,reply};
+      const read = {phase,kind,page,size,logicalPage,ids,reply};
       reads.push(read);
       return alter(read) ?? reply();
     },
@@ -299,13 +300,14 @@ test('resumes both full fee footprint passes at the same pinned cohort after tem
   initial[400].fee_lines = [{id:80001,name:'synthetic private fee'}];
   const appended = [...initial,{...row(1533,inside),fee_lines:[]}];
   const phases = ['source','verify'];
-  const checkpoints = Object.fromEntries(phases.map(phase=>[phase,{
+  const checkpoints = Object.fromEntries(phases.map((phase,index)=>[phase,{
+    failedPage:3+index,
     prefix:Promise.withResolvers(),offered:Promise.withResolvers(),answer:Promise.withResolvers(),
   }]));
   let values=initial, settled=false;
-  const run = resumableFeeFixture(initial, ({phase,kind,page,reply}) => {
+  const run = resumableFeeFixture(initial, ({phase,kind,page,size,reply}) => {
     const checkpoint = checkpoints[phase];
-    if (kind==='page' && page===3 && !checkpoint.resumed) return checkpoint.prefix.promise.then(()=>{
+    if (kind==='page' && size===100 && page===checkpoint.failedPage && !checkpoint.resumed) return checkpoint.prefix.promise.then(()=>{
       if (phase==='source') throw TypeError('Synthetic lost network');
       return retryableResponse();
     });
@@ -315,7 +317,7 @@ test('resumes both full fee footprint passes at the same pinned cohort after tem
     fetcher:run.fetcher,
     progress(value) {
       run.onProgress(value);
-      if (value.done===200) checkpoints[value.phase].prefix.resolve();
+      if (value.done===(checkpoints[value.phase].failedPage - 1)*100) checkpoints[value.phase].prefix.resolve();
     },
     onRetry(details) {
       const checkpoint = checkpoints[details.phase];
@@ -328,7 +330,7 @@ test('resumes both full fee footprint passes at the same pinned cohort after tem
     for (const phase of phases) {
       const checkpoint = checkpoints[phase];
       const details = await Promise.race([checkpoint.offered.promise,outcome]);
-      assert.deepEqual(details,{phase,page:3,done:200,total:510});
+      assert.deepEqual(details,{phase,page:checkpoint.failedPage,done:(checkpoint.failedPage - 1)*100,total:510});
       assert.equal(settled,false,'A paused audit cannot expose an export');
       checkpoint.resumeIndex=run.reads.length;
       checkpoint.resumed=true;
@@ -344,13 +346,13 @@ test('resumes both full fee footprint passes at the same pinned cohort after tem
     assert.doesNotMatch(report.files[0].csv,/"1533"|synthetic private fee|80001/);
     assert.equal(run.reads.filter(read=>read.kind==='head').length,1);
     for (const phase of phases) {
-      const resumed = run.reads.slice(checkpoints[phase].resumeIndex).filter(read=>read.phase===phase);
-      assert.equal(resumed[0].kind,'page');
-      assert.equal(resumed[0].page,2,'Reread the complete last committed boundary page first');
-      assert.equal(resumed[0].size,100);
-      assert.equal(resumed.filter(read=>read.kind==='page' && read.page===2).length,1);
-      assert.ok(resumed.some(read=>read.kind==='page' && read.page===3));
-      assert.ok(resumed.every(read=>read.kind!=='page' || read.page>=2));
+      const {resumeIndex,failedPage}=checkpoints[phase];
+      const resumed = run.reads.slice(resumeIndex).filter(read=>read.phase===phase);
+      const boundaryReads=phase==='source'?[[2,100]]:[[5,50],[6,50]];
+      assert.deepEqual(resumed.slice(0,boundaryReads.length).map(({page,size})=>[page,size]),boundaryReads);
+      assert.deepEqual(resumed.filter(read=>read.logicalPage===failedPage).map(({page,size})=>[page,size]),
+        [[failedPage*2-1,50],[failedPage*2,50]]);
+      assert.ok(resumed.every(read=>read.kind!=='page' || read.logicalPage>=failedPage-1));
       assert.deepEqual(run.progress.filter(event=>event.phase===phase).map(event=>event.done),[100,200,300,400,500,510]);
     }
   } finally {
@@ -445,9 +447,10 @@ test('preserves conflicting fee evidence from drained pages after a clean retry'
     assert.doesNotMatch(report.files[0].csv,/84001|84002|84003|2026-/);
     assert.equal(run.reads.filter(read=>read.kind==='head').length,1);
     const resumedPhase = run.reads.filter(read=>read.phase===failingPhase && read.kind==='page');
-    for (const [page,expected] of [[1,1],[2,2],[3,5],[4,2]]) {
-      assert.equal(resumedPhase.filter(read=>read.page===page).length,expected);
+    for (const [page,expected] of [[1,1],[2,2],[3,4],[4,2]]) {
+      assert.equal(resumedPhase.filter(read=>read.page===page && read.size===100).length,expected);
     }
+    assert.deepEqual(resumedPhase.filter(read=>read.size===50).map(({page})=>page),[5,6]);
     for (const phase of ['source','verify']) {
       assert.deepEqual(run.progress.filter(event=>event.phase===phase).map(event=>event.done),[100,200,300,400,410]);
     }
@@ -544,4 +547,72 @@ test('retains ordinary transient transport retries for selected fees and exact w
   const window = await prepareExactOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher,onRetry});
   assert.equal(window.count,1);
   assert.deepEqual(run.reads.map(({head,page})=>[head,page]),[[true,1],[true,1],[false,1],[false,1]]);
+});
+
+test('splits a transient retry boundary and reads only the needed half of the pinned 42-row tail', {timeout:15_000}, async()=>{
+  const initial=feeRows(242);
+  initial.at(-1).fee_lines=[{id:81500}];
+  const appended=[...initial,...Array.from({length:12},(_,index)=>({...row(729+index*3,inside),fee_lines:[]}))];
+  const offers=[];
+  let resumeIndex=-1;
+  const run=resumableFeeFixture(initial,({phase,kind,page,size,reply})=>{
+    if (kind==='page' && size===100 && phase==='source' && (page===3 || page===2 && offers.length)) {
+      return retryableResponse();
+    }
+    return reply(offers.length?appended:initial);
+  });
+  const report=await prepareOrderFeeFootprintCsv(conn,{
+    fetcher:run.fetcher,progress:run.onProgress,
+    onRetry:async details=>{offers.push(details);resumeIndex=run.reads.length;return true;},
+  });
+  assert.deepEqual(offers,[{phase:'source',page:3,done:200,total:242}]);
+  assert.deepEqual(run.reads.slice(resumeIndex).filter(read=>read.phase==='source').map(({page,size})=>[page,size]),
+    [[2,100],[2,100],[2,100],[2,100],[3,50],[4,50],[5,50]]);
+  assert.deepEqual(run.reads.filter(read=>read.phase==='verify' && read.size===50).map(({page})=>page).sort((a,b)=>a-b),[3,4,5]);
+  assert.equal(run.reads.filter(read=>read.kind==='head').length,1);
+  assert.equal(report.sourceTotal,242);
+  assert.equal(report.sourceUpperId,726);
+  assert.deepEqual(report.counts,{present:1,absent:241,unverified:0});
+  assert.match(report.files[0].csv,/"726","present"\r\n$/);
+  assert.doesNotMatch(report.files[0].csv,/"729"|81500/);
+});
+
+test('holds count shrinkage, a duplicated split seam, or a shifted verify ID', {concurrency:3, timeout:10_000}, async t=>{
+  const cases=[
+    ['shrinking split total','source',3,initial=>initial.slice(0,-1)],
+    ['duplicated split seam','source',4,initial=>initial.map((entry,index)=>index===150?{...entry,id:initial[149].id}:entry)],
+    ['shifted verification ID','verify',4,initial=>initial.map((entry,index)=>index===159?{...entry,id:entry.id+1}:entry)],
+  ];
+  await Promise.all(cases.map(([label,targetPhase,targetPage,alter])=>t.test(label,async()=>{
+    const initial=feeRows(211), shifted=alter(initial), offers=[];
+    let shiftedReads=0;
+    const run=resumableFeeFixture(initial,({phase,kind,page,size,reply})=>{
+      if (kind==='page' && phase==='source' && page===2 && size===100) return retryableResponse();
+      if (kind==='page' && phase===targetPhase && page===targetPage && size===50) { shiftedReads++;return reply(shifted); }
+    });
+    await assert.rejects(prepareOrderFeeFootprintCsv(conn,{
+      fetcher:run.fetcher,progress:run.onProgress,onRetry:async details=>{offers.push(details);return true;},
+    }),/IDs or revisions changed/);
+    assert.deepEqual(offers,[{phase:'source',page:2,done:100,total:211}]);
+    assert.equal(shiftedReads,1);
+    assert.equal(run.reads.filter(read=>read.kind==='head').length,1);
+  })));
+});
+
+test('preserves conflicting first-half evidence when the second half also needs a Retry', {timeout:15_000}, async()=>{
+  const initial=feeRows(211), conflicting=initial.map((entry,index)=>index===110?{...entry,fee_lines:[{id:81234}]}:entry);
+  const offers=[];
+  const run=resumableFeeFixture(initial,({phase,kind,page,size,reply})=>{
+    if (kind!=='page' || phase!=='source') return;
+    if (size===100 && page===2 || size===50 && page===4 && offers.length===1) return retryableResponse();
+    if (size===50 && page===3 && offers.length===1) return reply(conflicting);
+  });
+  const report=await prepareOrderFeeFootprintCsv(conn,{
+    fetcher:run.fetcher,progress:run.onProgress,onRetry:async details=>{offers.push(details);return true;},
+  });
+  assert.deepEqual(offers,Array.from({length:2},()=>({phase:'source',page:2,done:100,total:211})));
+  assert.equal(run.reads.filter(read=>read.kind==='head').length,1);
+  assert.deepEqual(report.counts,{present:0,absent:210,unverified:1});
+  assert.match(report.files[0].csv,/"330","absent"\r\n"333","unverified"\r\n"336","absent"/);
+  assert.doesNotMatch(report.files[0].csv,/81234/);
 });

@@ -3,6 +3,7 @@ import {positiveId, sameJson} from '../../app-home/src/values.js';
 import {connection, wooRead} from '../../app-home/src/woo.js';
 
 const PAGE = 100;
+const SPLIT_PAGE = PAGE / 2;
 const FIELDS = 'id,date_modified_gmt';
 // WooCommerce only hydrates fee items when the top-level field is requested.
 const FEE_FIELDS = FIELDS + ',fee_lines';
@@ -101,12 +102,14 @@ async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false
   if (sourceTotal && (!positiveId(sourceUpperId) || sourceTotal > sourceUpperId || !Number.isFinite(upperTime))) {
     throw Error('WooCommerce did not return a valid starting order ID and revision.');
   }
-  const pages = Math.ceil(sourceTotal / PAGE), cohort = [];
+  const pages = Math.ceil(sourceTotal / PAGE), cohort = [], splitPages = new Set();
   const headFeeProjection = scanFees && sourceTotal ? feeProjection(head.body[0]) : null;
 
-  async function pinnedPage(page) {
-    const {body,total} = await readPage(page,PAGE,'asc');
-    const expected = Math.min(PAGE,sourceTotal - (page - 1)*PAGE);
+  async function pinnedFragment(page, size = PAGE, offset = 0) {
+    const start = (page - 1)*PAGE + offset;
+    // Native page numbers depend on the requested size; the logical position never changes.
+    const {body,total} = await readPage(start / size + 1,size,'asc');
+    const expected = Math.min(size,sourceTotal - start);
     if (total < sourceTotal || body.length < expected) throw changed();
     const rows = [];
     let previous = 0;
@@ -123,6 +126,18 @@ async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false
     return rows;
   }
 
+  async function splitPinnedPage(page, observe) {
+    const rows = [];
+    const expected = Math.min(PAGE,sourceTotal - (page - 1)*PAGE);
+    for (let offset=0; offset<expected; offset+=SPLIT_PAGE) {
+      const fragment = await pinnedFragment(page,SPLIT_PAGE,offset);
+      if (offset && rows.at(-1)[0] >= fragment[0][0]) throw changed();
+      observe(fragment,offset);
+      rows.push(...fragment);
+    }
+    return rows;
+  }
+
   async function scan(phase) {
     const pending = [], drained = new Map();
     let page = 1, next = 1, active = 0, halted = false, scanned = 0, lastId = 0, lastTime, lastCommitted;
@@ -131,26 +146,46 @@ async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false
     }
     async function request(index) {
       active++;
-      try { return [true,await pinnedPage(index)]; }
+      try {
+        const rows = splitPages.has(index) ? await splitPinnedPage(index,(fragment,offset)=>rememberRows(index,fragment,offset)) :
+          await pinnedFragment(index);
+        return [true,rows];
+      }
       catch (error) { halted = true; return [false,error]; }
       finally {
         active--;
         if (index !== page) refill();
       }
     }
-    function rememberPage(index, rows) {
-      const previous = drained.get(index), start = (index - 1)*PAGE;
-      const uncertain = previous?.uncertain ?? new Set();
-      for (const [offset,row] of rows.entries()) {
-        const [id] = row, earlier = previous?.rows[offset];
-        const source = phase === 'verify' ? cohort[start+offset] : undefined;
-        if (previous && earlier?.[0] !== id || phase === 'verify' && source?.[0] !== id) throw changed();
+    function rememberRows(index, rows, offset = 0) {
+      const previous = drained.get(index) ?? {rows:[],uncertain:new Set()};
+      const start = (index - 1)*PAGE;
+      for (const [relative,row] of rows.entries()) {
+        const ordinal = offset + relative, [id] = row, earlier = previous.rows[ordinal];
+        const source = phase === 'verify' ? cohort[start+ordinal] : undefined;
+        if (earlier && earlier[0] !== id || phase === 'verify' && source?.[0] !== id) throw changed();
         if (earlier && feeState(earlier,row) === 'unverified' ||
-            source && feeState(source,row) === 'unverified') uncertain.add(id);
+            source && feeState(source,row) === 'unverified') previous.uncertain.add(id);
+        previous.rows[ordinal] ??= row;
       }
-      // Keep the first projection and any disagreement within the bounded lookahead.
-      drained.set(index,{rows:previous?.rows ?? rows,uncertain});
-      return uncertain;
+      // Preserve even a successful first half when the second half loses its response.
+      drained.set(index,previous);
+      return previous.uncertain;
+    }
+    async function verifyRetryBoundary() {
+      if (!lastCommitted) return;
+      const boundary = page - 1;
+      function compare(fragment, offset = 0) {
+        if (!sameJson(lastCommitted.slice(offset,offset + fragment.length),fragment)) throw changed();
+      }
+      if (!splitPages.has(boundary)) {
+        try { compare(await pinnedFragment(boundary)); return; }
+        catch (error) {
+          if (!(error instanceof RecoverableFeeRead)) throw error;
+          splitPages.add(boundary);
+        }
+      }
+      await splitPinnedPage(boundary,compare);
     }
     async function resume() {
       halted = true;
@@ -159,14 +194,14 @@ async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false
       // A later request can already have disproved the cohort while the cursor's GET failed.
       let observedId = lastId;
       for (const [offset,[ok,value]] of queued.entries()) {
-        if (!ok) {
-          if (!(value instanceof RecoverableFeeRead)) throw value;
-          continue;
-        }
         const index = page + offset;
-        if (value[0][0] <= observedId || index === pages && value.at(-1)[0] !== sourceUpperId) throw changed();
-        rememberPage(index,value);
-        observedId = value.at(-1)[0];
+        if (!ok && !(value instanceof RecoverableFeeRead)) throw value;
+        const rows = ok ? value : drained.get(index)?.rows;
+        if (!rows?.length) continue;
+        const isCompleteTail = index === pages && rows.length === sourceTotal - (index - 1)*PAGE;
+        if (rows[0][0] <= observedId || isCompleteTail && rows.at(-1)[0] !== sourceUpperId) throw changed();
+        if (ok) rememberRows(index,rows);
+        observedId = rows.at(-1)[0];
       }
       pending.length = 0;
       for (;;) {
@@ -174,12 +209,13 @@ async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false
         if (await onRetry({phase,page,done:scanned,total:sourceTotal}) !== true) throw stopped();
         checkStop();
         try {
-          if (lastCommitted && !sameJson(lastCommitted,await pinnedPage(page-1))) throw changed();
+          await verifyRetryBoundary();
           break;
         } catch (error) {
           if (!(error instanceof RecoverableFeeRead)) throw error;
         }
       }
+      splitPages.add(page);
       next = page;
       halted = false;
     }
@@ -193,7 +229,7 @@ async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false
           await resume();
           continue;
         }
-        const uncertain = drained.has(page) ? rememberPage(page,value) : null;
+        const uncertain = drained.has(page) ? rememberRows(page,value) : null;
         for (const row of value) {
           const [id,time] = row;
           if (id <= lastId) throw changed();
