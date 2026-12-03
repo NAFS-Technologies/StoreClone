@@ -5,6 +5,15 @@ export const sourceMetafield=value=>({namespace:'$app',key:'storeclone_source_id
 export const list=value=>Array.isArray(value)?value:[];
 export const text=value=>typeof value==='string'?value.trim():'';
 export const boundedText=(value,limit=255)=>text(value).slice(0,limit);
+const titleEntities={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' ',hellip:'…',mdash:'—',ndash:'–',lsquo:'‘',rsquo:'’',ldquo:'“',rdquo:'”'};
+export function decodeTitleEntities(value) {
+  return value.replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi,(entity,code)=>{
+    code=code.toLowerCase();
+    if(code[0]!=='#')return Object.hasOwn(titleEntities,code)?titleEntities[code]:entity;
+    const point=Number(code.startsWith('#x')?'0'+code.slice(1):code.slice(1));
+    return point>=32&&point<=0x10ffff&&(point<0xd800||point>0xdfff)?String.fromCodePoint(point):entity;
+  });
+}
 export const sameJson=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 export const positiveId=value=>Number.isSafeInteger(value)&&value>0;
 const encoder=new TextEncoder();

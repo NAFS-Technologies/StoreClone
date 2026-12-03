@@ -1,19 +1,10 @@
 import {normalizedCatalogTitle} from './catalog.js';
 import {translate} from './i18n.js';
+import {decodeTitleEntities} from './values.js';
 
 const PAGES = 'query WooReconcilePages($after:String){pages(first:250,after:$after){nodes{id handle title metafield(namespace:"$app",key:"storeclone_source_identity"){value}} pageInfo{hasNextPage endCursor}}}';
 const POSTS = 'query WooReconcileArticles($after:String){articles(first:250,after:$after){nodes{id handle title blog{id} metafield(namespace:"$app",key:"storeclone_source_identity"){value}} pageInfo{hasNextPage endCursor}}}';
 const CONTENT = 'query WooReconcileContent($id:ID!){node(id:$id){id __typename ... on Page{handle title body isPublished} ... on Article{handle title body summary isPublished blog{id}} ... on HasMetafields{metafield(namespace:"$app",key:"storeclone_source_identity"){value}}}}';
-const titleEntities={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' ',hellip:'…',mdash:'—',ndash:'–',lsquo:'‘',rsquo:'’',ldquo:'“',rdquo:'”'};
-
-function decodeTitleEntities(value) {
-  return value.replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi,(entity,code)=>{
-    code=code.toLowerCase();
-    if(code[0]!=='#')return Object.hasOwn(titleEntities,code)?titleEntities[code]:entity;
-    const point=Number(code.startsWith('#x')?'0'+code.slice(1):code.slice(1));
-    return point>=32&&point<=0x10ffff&&(point<0xd800||point>0xdfff)?String.fromCodePoint(point):entity;
-  });
-}
 
 export function wordpressTitle(value) {
   return decodeTitleEntities(String(value||'').replace(/<[^>]*>/g,'')).trim().slice(0,255);

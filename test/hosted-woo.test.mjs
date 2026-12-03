@@ -13,6 +13,20 @@ test('hosted WooCommerce direct REST preview maps product, category, stock and s
  assert.deepEqual(plan.collections.map(c=>c.handle),['skin','brand-brand']);
  assert.equal(JSON.stringify(plan).includes(conn.secret),false);
 });
+test('WooCommerce import decodes the brand vendor once without changing identity or other fields',async()=>{
+ const brands=['Bath &amp; Body','Bath & Body','Bath &amp;amp; Body'];
+ const rows=brands.map((name,index)=>({...item,id:index+1,slug:'cleanser-'+index,name:'Cleanser &amp; Toner '+index,sku:'CL-'+index,brands:[{id:5,name,slug:'brand'}]}));
+ const fetch=async(url,options)=>new URL(url).pathname.endsWith('/products')
+  ?Response.json(rows,{headers:{'X-WP-Total':'3','X-WP-TotalPages':'1'}}):fetcher(url,options);
+ const plan=await prepareWooImport(conn,{},dest,fetch);
+ assert.deepEqual(plan.products.map(row=>[row.sourceId,row.handle,row.input.title,row.input.vendor]),[
+  ['woo:1','cleanser-0','Cleanser &amp; Toner 0','Bath & Body'],
+  ['woo:2','cleanser-1','Cleanser &amp; Toner 1','Bath & Body'],
+  ['woo:3','cleanser-2','Cleanser &amp; Toner 2','Bath &amp; Body'],
+ ]);
+ assert.ok(plan.collections.some(row=>row.sourceId==='woo:brand:5'&&row.handle==='brand-brand'));
+ assert.ok((await prepareWooImport(conn,{fields:{vendor:false}},dest,fetch)).products.every(row=>!Object.hasOwn(row.input,'vendor')));
+});
 test('WooCommerce catalog preview holds negative tracked quantity only with Shopify stock sync',async()=>{
  const rows=[-1,0,7].map((quantity,i)=>({...item,id:i+1,slug:'stock-'+i,name:'Stock '+i,sku:'STOCK-'+i,stock_quantity:quantity}));
  const fetch=async(url,options)=>new URL(url).pathname.endsWith('/products')?

@@ -45,8 +45,8 @@ function fixture({productReply}={}) {
    return {metafieldsSet:{metafields:[journal],userErrors:[]}};
   }
   if(operation==='CutoverScalars'){
-   const {id,title}=vars.product;
-   products.find(product=>product.id===id).title=title;
+   const {id,...fields}=vars.product;
+   Object.assign(products.find(product=>product.id===id),fields);
    writes.push(vars.product);
    return {productUpdate:{product:{id},userErrors:[]}};
   }
@@ -101,6 +101,26 @@ test('loads exactly the approved WooCommerce IDs, preserves labels and changes o
  assert.deepEqual(run.writes,[{id:gid('Product',88),title:'Changed 88'}]);
  assert.deepEqual(run.reads,['87,88','87,88']);
  assert.equal(run.pending,null);
+});
+
+test('mapped vendor updates decode one entity pass and replay without another write',async()=>{
+ const run=fixture(),ids=[87,88,89];
+ const sourceVendors=['Bath &amp; Body','Bath & Body','Bath &amp;amp; Body'];
+ const nativeVendors=['Bath &amp; Body','Bath & Body','Bath &amp; Body'];
+ for(const [i,row] of run.source.entries()){
+  row.brands=[{id:5,name:sourceVendors[i],slug:'bath-body'}];
+  run.products[i].vendor=nativeVendors[i];
+ }
+ const preview=()=>run.preview(ids,{options:{exactProductIds:ids,updateFields:{vendor:true}}});
+ const plan=await preview();
+ assert.deepEqual(plan.records.map(row=>row.payload.scalar),[{vendor:'Bath & Body'},{},{}]);
+ await run.apply(plan);
+ assert.deepEqual(run.writes,[{id:gid('Product',87),vendor:'Bath & Body'}]);
+ assert.deepEqual(run.products.map(row=>row.title),ids.map(id=>'Existing '+id));
+ const replay=await preview();
+ assert.ok(replay.records.every(row=>row.payload.changeCount===0));
+ await run.apply(replay);
+ assert.equal(run.writes.length,1);
 });
 
 test('rejects exact mode on invalid inputs or wider page, demo, date, and entity scopes',async()=>{

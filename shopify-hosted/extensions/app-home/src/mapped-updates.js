@@ -1,4 +1,4 @@
-import {batches,list,text,sameJson as same} from './values.js';
+import {batches,decodeTitleEntities,list,text,sameJson as same} from './values.js';
 import {translate} from './i18n.js';
 import {publicHttps,descriptionHtml,normalizedCatalogTitle} from './catalog.js';
 import {sourceSeo,metadata} from './fidelity.js';
@@ -31,7 +31,7 @@ export function skuOwnerConflict(sku,matches,expectedId){
 export const normalizedProductTitle=value=>normalizedCatalogTitle(value).replace(/[–—]/g,'-');
 export function scalarPatch(p){
  const seo=sourceSeo(p);
- return {title:p.name,descriptionHtml:descriptionHtml(p.description||p.short_description),vendor:text(list(p.brands)[0]?.name),productType:text(list(p.categories)[0]?.name),...(seo?{seo}:{})};
+ return {title:p.name,descriptionHtml:descriptionHtml(p.description||p.short_description),vendor:decodeTitleEntities(text(list(p.brands)[0]?.name)),productType:text(list(p.categories)[0]?.name),...(seo?{seo}:{})};
 }
 const PRODUCT='query CutoverProduct($id:ID!){product(id:$id){id handle status updatedAt title descriptionHtml vendor productType options{id name} media(first:1){nodes{id}} seo{title description} metafield(namespace:"$app",key:"storeclone_source_identity"){value} variants(first:250){nodes{id sku barcode price compareAtPrice inventoryPolicy selectedOptions{name value} inventoryItem{id tracked requiresShipping unitCost{amount}}} pageInfo{hasNextPage}}}}';
 const LEVEL='query CutoverStock($ids:[ID!]!,$location:ID!){nodes(ids:$ids){... on InventoryItem{id tracked inventoryLevel(locationId:$location){quantities(names:["available"]){name quantity}}}}}';

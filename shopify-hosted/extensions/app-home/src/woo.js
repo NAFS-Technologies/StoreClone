@@ -2,7 +2,7 @@ import {translate} from './i18n.js';
 import {wooDuplicateMatch,wooSourceConflicts} from './admin.js';
 import {sourceSeo,shippingMetadata,metadata,plainDescription} from './fidelity.js';
 import {publicHttps,toProduct,selectProducts,descriptionHtml} from './catalog.js';
-import {list as arr,positiveId as isId,sleep,sourceIdentity} from './values.js';
+import {decodeTitleEntities,list as arr,positiveId as isId,sleep,sourceIdentity} from './values.js';
 
 const PAGE=100,MAX=50000;
 const str=x=>typeof x==='string'?x:'';
@@ -101,7 +101,7 @@ function normalized(p,vars,fx,location){
     const out={price,compare_at_price:compareAtPrice,sku:v.sku,barcode:v.global_unique_id,featured_image:v.image?.id?{id:v.image.id}:undefined};
     options.forEach((name,i)=>out['option'+(i+1)]=name);return out;
   });
-  return {product:{handle:safeSlug(p.slug,p.id),title:p.name,body_html:p.description||p.short_description,product_type:arr(p.categories)[0]?.name||'',vendor:arr(p.brands)[0]?.name||'',tags:uniq(arr(p.tags).map(t=>t.name)),options:attrs.map(a=>({name:a.name})),variants:mapped,images},stock};
+  return {product:{handle:safeSlug(p.slug,p.id),title:p.name,body_html:p.description||p.short_description,product_type:arr(p.categories)[0]?.name||'',vendor:decodeTitleEntities(str(arr(p.brands)[0]?.name)),tags:uniq(arr(p.tags).map(t=>t.name)),options:attrs.map(a=>({name:a.name})),variants:mapped,images},stock};
 }
 
 // Google for WooCommerce's documented attribute IDs, not arbitrary plugin state.

@@ -1,7 +1,7 @@
 import {descriptionHtml} from '../../app-home/src/catalog.js';
 import {sourceSeo} from '../../app-home/src/fidelity.js';
 import {normalizedProductTitle} from '../../app-home/src/mapped-updates.js';
-import {list, sameJson, text} from '../../app-home/src/values.js';
+import {decodeTitleEntities, list, sameJson, text} from '../../app-home/src/values.js';
 
 const NA = 'not_applicable';
 const UNKNOWN = 'unverified';
@@ -157,7 +157,7 @@ function productFields(source, target, shop) {
   const {raw = {}, expected} = source;
   const incomplete = incompleteVariants(source);
   const seo = expected?.seo ?? sourceSeo(raw);
-  const vendor = expected?.vendor ?? (Array.isArray(raw.brands) ? text(raw.brands[0]?.name) : undefined);
+  const vendor = expected?.vendor ?? (Array.isArray(raw.brands) ? decodeTitleEntities(text(raw.brands[0]?.name)) : undefined);
   const tags = expected?.tags ?? (Array.isArray(raw.tags) ? raw.tags.map(row => text(row.name)).filter(Boolean) : undefined);
   const targetStatus = {publish: 'ACTIVE', draft: 'DRAFT', pending: 'DRAFT', private: 'DRAFT'}[raw.status];
   const meta = key => expected ? metadata(expected.metafields, target.metafields, key) : incomplete ? UNKNOWN : UNSUPPORTED;

@@ -75,6 +75,27 @@ function destination(products, currencyCode = 'BDT') {
 const source = (products, currency = 'BDT', fx = 1) => ({origin, currency, fx, products});
 const findVariant = (rows, sourceId) => rows.find(row => row.record === 'variant' && row.source_variant_id === sourceId);
 
+test('WooCommerce vendor audit flags encoded Shopify storage and decodes the source once', () => {
+  const expected = sourceProduct([variant(11, 'Pink', 'ROSE-1')]);
+  expected.raw.brands = [{name: 'Bath &amp; Body'}];
+  delete expected.expected.vendor;
+  const current = {...nativeProduct(101, [nativeVariant(111, 'Pink', 'ROSE-1')]), vendor: 'Bath &amp; Body'};
+  const compare = () => compareCatalogAudit(source([expected]), destination([current]))[0];
+  assert.equal(compare().vendor_match, 'different');
+  current.metafield = null;
+  assert.equal(compare().vendor_match, 'provisional_different');
+  current.metafield = marker(1);
+  current.vendor = 'Bath & Body';
+  assert.equal(compare().vendor_match, 'matched');
+  expected.raw.brands[0].name = 'Bath & Body';
+  assert.equal(compare().vendor_match, 'matched');
+  expected.raw.brands[0].name = 'Bath &amp;amp; Body';
+  current.vendor = 'Bath &amp; Body';
+  assert.equal(compare().vendor_match, 'matched');
+  expected.expected.vendor = 'Bath &amp; Body';
+  assert.equal(compare().vendor_match, 'matched');
+});
+
 test('compares verified Online Store assignment independently of product status and URLs', () => {
   const expected = sourceProduct([variant(11, 'Pink', 'ROSE-1')]);
   const native = {...nativeProduct(101, [nativeVariant(111, 'Pink', 'ROSE-1')]), publishedOnlineStore: false, status: 'DRAFT'};
