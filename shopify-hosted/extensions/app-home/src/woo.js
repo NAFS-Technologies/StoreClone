@@ -32,7 +32,7 @@ export function wooRead(conn,fetcher=fetch){
     for(let attempt=0;attempt<4;attempt++){
       if(attempt)await sleep(300*2**(attempt-1));
       let response;
-      try{response=await fetcher(url.href,{method:'GET',headers:{Authorization:basic,Accept:'application/json'},credentials:'omit',redirect:'error',signal:AbortSignal.timeout(30000)})}
+      try{response=await fetcher(url.href,{method:'GET',cache:'no-store',headers:{Authorization:basic,Accept:'application/json'},credentials:'omit',redirect:'error',signal:AbortSignal.timeout(30000)})}
       catch{if(attempt===3)throw Error(translate('z79'));continue}
       if(!response.ok){
         if(attempt<3&&[429,502,503,504].includes(response.status))continue;

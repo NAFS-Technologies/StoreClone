@@ -187,7 +187,7 @@ function exactProductSelection(entity,page,demo,options,windowProof){
 }
 function freshExactProducts(fetcher){
  return async(url,options)=>{
-  const response=await fetcher(url,{...options,cache:'no-store'});
+  const response=await fetcher(url,options);
   return response.ok&&(response.status!==200||response.headers?.get('content-range')!=null)?{ok:false,status:400}:response;
  };
 }
