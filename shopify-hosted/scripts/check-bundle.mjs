@@ -126,14 +126,18 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
  assert.equal(config.match(/^\s*module\s*=\s*"([^"]+)"/m)?.[1],'./src/'+entry,title+' has an unexpected entry module');
  const dist=new URL('dist/',root),filename=handle+'.js';
  const outfile=fileURLToPath(new URL(filename,dist));
+ const appHome=handle==='app-home';
+ const initializer=appHome?'init':'(...args)=>init(...args)';
  // Register the same Remote DOM target and preserve the Admin runtime syntax.
  const result=await build({
-  stdin:{contents:'import init from "./'+entry+'";shopify.extend("'+target+'",(...args)=>init(...args));',resolveDir:fileURLToPath(sourceRoot),sourcefile:handle+'-entry.js'},
+  stdin:{contents:'import init from "./'+entry+'";shopify.extend("'+target+'",'+initializer+');',resolveDir:fileURLToPath(sourceRoot),sourcefile:handle+'-entry.js'},
   define:{STORECLONE_PRODUCTION:'true',STORECLONE_AUDIT_ONLY:String(Boolean(auditOnly||allowedMutations)),
-   STORECLONE_APP_HOME:String(handle==='app-home'),
+   STORECLONE_APP_HOME:String(appHome),
    STORECLONE_TARGETED_PRODUCT_LINKS:String(handle==='targeted-product-links'),
    STORECLONE_SINGLE_PAGE:String(handle==='additional-data-action')},
-  outfile,bundle:true,write:false,format:'iife',platform:'browser',jsx:'automatic',jsxImportSource:'preact',target:'es2022',minify:true,metafile:true,sourcemap:'external',logLevel:'warning'
+  outfile,bundle:true,write:false,format:'iife',
+  ...(appHome?{alias:{'preact/jsx-runtime':fileURLToPath(new URL('scripts/preact-shared-jsx.mjs',base))}}:{}),
+  platform:'browser',jsx:'automatic',jsxImportSource:'preact',target:'es2022',minify:true,metafile:true,sourcemap:'external',logLevel:'warning'
  });
  // Chain the source maps through both optimizer passes.
  const documents=compactGraphql(result.outputFiles.find(file=>file.path===outfile).text);

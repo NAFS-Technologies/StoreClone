@@ -17,18 +17,26 @@ export async function readWooWindow(read,path,bounds,pageCheck,stop=()=>false){
  if(after>=before)throw changed();
  const rows=[];
  let total,pages=1,last=0;
+ const checkStop=()=>{if(stop())throw Error(translate('y1t'))};
  // Filter the complete GMT census locally so adjacent windows share no gaps.
- for(let page=1;page<=pages;page++){
-  if(stop())throw Error(translate('y1t'));
-  const response=await read(path,{page,per_page:PAGE,orderby:'id',order:'asc',_fields:'id,date_modified_gmt'});
-  const counts=pageCheck(response,page,PAGE);
-  if(total!==undefined&&total!==counts.total)throw changed();
-  ({total,pages}=counts);
-  for(const {id,date_modified_gmt} of response.body){
-   if(id<=last)throw changed();
-   last=id;
-   const time=utcTime(date_modified_gmt);
-   if(time>=after&&time<before)rows.push([id,time]);
+ // The first page sets the range. Drain each batch before consuming it in order.
+ for(let page=1;page<=pages;){
+  const pending=Array.from({length:Math.min(4,pages-page+1)},async(_,offset)=>{
+   checkStop();
+   return read(path,{page:page+offset,per_page:PAGE,orderby:'id',order:'asc',_fields:'id,date_modified_gmt'});
+  });
+  for(const result of await Promise.allSettled(pending)){
+   checkStop();
+   if(result.status==='rejected')throw result.reason;
+   const response=result.value,counts=pageCheck(response,page++,PAGE);
+   if(total!==undefined&&total!==counts.total)throw changed();
+   ({total,pages}=counts);
+   for(const {id,date_modified_gmt} of response.body){
+    if(id<=last)throw changed();
+    last=id;
+    const time=utcTime(date_modified_gmt);
+    if(time>=after&&time<before)rows.push([id,time]);
+   }
   }
  }
  return {rows,fingerprint:await fingerprint([WOO_WINDOW_VERSION,rows])};

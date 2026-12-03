@@ -124,6 +124,48 @@ test('adjacent UTC order windows select an exact midnight update once',async()=>
  }
  assert.deepEqual(requested,[42]);
 });
+test('WooCommerce order window pages are bounded and consumed in ascending ID order',async t=>{
+ const conn=connection(origin,'ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
+ const bounds={modified_after:start,modified_before:later},sourceCount=501;
+ const failures={
+  'count drift':/Source page changed/,
+  'repeated boundary ID':/Source page changed/,
+  'failed page':/500/,
+  'stopped wave':/Scan stopped/,
+ };
+ for(const scenario of ['out-of-order responses',...Object.keys(failures)])await t.test(scenario,async()=>{
+  const requested=[],completed=[];
+  let active=0,peak=0,stopped=false;
+  const fetcher=async url=>{
+   const {pathname,searchParams:params}=new URL(url),page=Number(params.get('page'));
+   assert.match(pathname,/\/orders$/);
+   assert.deepEqual(Object.fromEntries(params),{page:String(page),per_page:'100',orderby:'id',order:'asc',_fields:'id,date_modified_gmt'});
+   requested.push(page);
+   peak=Math.max(peak,++active);
+   if(page===2)await new Promise(resolve=>setImmediate(resolve));
+   else await Promise.resolve();
+   active--;
+   completed.push(page);
+   if(page===2&&scenario==='stopped wave')stopped=true;
+   if(page===2&&scenario==='failed page')return Response.json(null,{status:500});
+   const count=page===3&&scenario==='count drift'?sourceCount+1:sourceCount;
+   const offset=(page-1)*100,first=offset+(page===3&&scenario==='repeated boundary ID'?0:1);
+   const rows=Array.from({length:Math.min(100,count-offset)},(_,i)=>({id:first+i,date_modified_gmt:end.slice(0,19)}));
+   return Response.json(rows,{headers:{'x-wp-total':String(count),'x-wp-totalpages':String(Math.ceil(count/100))}});
+  };
+  const proof=sourceWindow(conn,'orders',fetcher,bounds,()=>stopped);
+  if(failures[scenario]){
+   await assert.rejects(proof,failures[scenario]);
+   assert.deepEqual(requested,[1,2,3,4,5]);
+   assert.deepEqual(completed,[1,3,4,5,2]);
+  }else{
+   assert.deepEqual((await proof).rows,Array.from({length:sourceCount},(_,i)=>[i+1,Date.parse(end)]));
+   assert.deepEqual(requested,[1,2,3,4,5,6]);
+   assert.deepEqual(completed,[1,3,4,5,2,6]);
+  }
+  assert.equal(peak,4);
+ });
+});
 test('normalize known Bangladesh numbers without guessing the country',()=>{
  for(const p of ['01712345678','+8801712345678','8801712345678','008801712345678','01712-345678'])assert.equal(normalizedPhone(p,'BD'),'+8801712345678');
  assert.equal(normalizedPhone('01712345678','US'),undefined);

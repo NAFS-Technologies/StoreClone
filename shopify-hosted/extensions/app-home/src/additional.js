@@ -880,6 +880,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
  }
  const decode={c:'created',s:'skipped',r:'review'};
  const results=cursor?[...cursor.outcomes].map((code,i)=>({position:plan.records[i].position,status:decode[code]})):[];
+ const emit=result=>{results.push(result);progress([...results])};
  const advance=status=>cursor?{...cursor,outcomes:cursor.outcomes+({created:'c',skipped:'s',review:'r'}[status])}:lock.cursor;
  const collectionMerge=standaloneAdditional&&plan.entity==='collection_merge';
  const recheck=collectionMerge?'z4h':{orders:'zx',pages:'z1i',posts:'z1i',customers:'z73',media:'z1b',...(productLinkScope?{product_links:'z62'}:{})}[plan.entity];
@@ -927,12 +928,12 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
    }catch(e){
     if(!attempted&&status==='review')throw e;
     // Preserve pending claim, do not advance durable cursor or retry.
-    results.push({position:row.position,status:'review'});progress([...results]);break;
+    emit({position:row.position,status:'review'});break;
    }
-   results.push({position:row.position,status,...(created?.id?{id:created.id}:{}),...(reason?{reason}:{})});progress([...results]);continue;
+   emit({position:row.position,status,...(created?.id?{id:created.id}:{}),...(reason?{reason}:{})});continue;
   }
   if(cursor){const next=advance(status);lock=await writeLock(query,lock,null,lock.recent,next);cursor=next}
-  results.push({position:row.position,status,...([CUSTOMER_REVIEW,translate('z73'),translate('bd2')].includes(row.issue)?{reason:row.issue}:{})});progress([...results]);
+  emit({position:row.position,status,...([CUSTOMER_REVIEW,translate('z73'),translate('bd2')].includes(row.issue)?{reason:row.issue}:{})});
  }
  return results;
 }
