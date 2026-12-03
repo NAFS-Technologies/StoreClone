@@ -189,6 +189,8 @@ try{
     combinesWith:{orderDiscounts:false,productDiscounts:false,shippingDiscounts:false},
     customerGets:{items:{__typename:'AllDiscountItems'},value:{__typename:'DiscountPercentage',percentage:0.07}}
    }}));
+   discounts.push({id:'gid://shopify/DiscountCodeNode/303',discount:{...discounts[0].discount,
+    tags:['scwoo-'+'0'.repeat(48)],codes:closedPage([{code:'synthetic-unlinked-coupon'}])}});
    const isLinkFixture=()=>additionalAction;
    const isCollectionFixture=()=>isLinkFixture()&&sessionStorage.getItem('mock-collection-preview')==='yes';
    const isOrderAuditFixture=()=>orderPage||isLinkFixture()&&sessionStorage.getItem('mock-order-audit')==='yes';
@@ -1805,7 +1807,7 @@ try{
  await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
  await action('Continue to data selection');
  await action('Audit all discounts');
- await page.getByText('2 WooCommerce coupons · 2 Shopify discounts',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('2 WooCommerce coupons · 3 Shopify discounts',{exact:true}).waitFor({state:'attached'});
  await page.getByText('1 matched · 0 missing · 1 need review',{exact:true}).waitFor({state:'attached'});
  await page.getByText('0 missing coupons pass scheduled-import configuration and scope checks.',{exact:true}).waitFor({state:'attached'});
  const discountsDownload=page.locator('s-button[download="storeclone-discount-audit-1.csv"]').filter({hasText:'Download discount audit CSV'});
@@ -1821,6 +1823,11 @@ try{
  const discountsCsv=decodeURIComponent((await discountsDownload.getAttribute('href')).split(',').slice(1).join(','));
  for(const {code} of discountCases)assert.ok(!discountsCsv.toLowerCase().includes(code));
  assert.doesNotMatch(discountsCsv,/DiscountCodeNode|scwoo-/);
+ await page.getByText('Shopify discount ownership records to review · 1',{exact:true}).waitFor({state:'attached'});
+ const ownershipDownload=page.locator('s-button[download="storeclone-discount-ownership-1.csv"]').filter({hasText:'Download Shopify ownership CSV'});
+ assert.deepEqual(await csvRows(ownershipDownload),[{shopify_discount_gid:'gid://shopify/DiscountCodeNode/303',reason:'source_absent'}]);
+ const ownershipCsv=decodeURIComponent((await ownershipDownload.getAttribute('href')).split(',').slice(1).join(','));
+ assert.doesNotMatch(ownershipCsv,/synthetic-unlinked-coupon|scwoo-/);
  assert.deepEqual(await page.evaluate(()=>window.__discountReads),['DiscountAuditShop','DiscountAuditDestination','DiscountAuditShop']);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await action('Close');

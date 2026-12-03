@@ -182,8 +182,8 @@ function minimumMatch(source,actual,currency,sourceCurrency){
  }catch{return 'unverified';}
 }
 
-function identityFor(row,tag,native,uniqueCode){
- const key=codeKey(row.code),tagged=native.tags.get(tag),coded=native.codes.get(key);
+function identityFor(key,tag,native,uniqueCode){
+ const tagged=native.tags.get(tag),coded=native.codes.get(key);
  if(tagged===null||coded===null||!uniqueCode||native.noncanonicalOwners.has(tag))return {identity:'conflict',id:null};
  if(tagged){
   const discount=native.rows.get(tagged);
@@ -197,6 +197,41 @@ function identityFor(row,tag,native,uniqueCode){
   return couponOwnerTags(discount.tags).length?{identity:'conflict',id:null}:{identity:'legacy',id:coded};
  }
  return {identity:key?'unmapped':'unverified',id:null};
+}
+
+function destinationOwnershipRows(native,sourceOwners,codeCounts,sourceCodeIds,linked){
+ const rows=[];
+ for(const [id,discount] of native.rows){
+  if(!CODE_ID.test(id)||linked.has(id))continue;
+  const owners=couponOwnerTags(discount.tags);
+  if(!owners.length)continue;
+  const [tag]=owners,sourceCode=sourceOwners.get(tag);
+  const manyCodes=discount.codes.nodes.length>1||discount.codes.pageInfo.hasNextPage;
+  let reason;
+  if(owners.length!==1)reason='owner_marker_ambiguous';
+  else if(!SOURCE_TAG.test(tag))reason='owner_marker_noncanonical';
+  else if(native.tags.get(tag)===null||native.noncanonicalOwners.has(tag)||sourceCode===null)reason='owner_marker_ambiguous';
+  else if(!sourceOwners.has(tag)){
+   const ambiguous=manyCodes||discount.codes.nodes.some(({code})=>{
+    const key=codeKey(code);
+    return codeCounts.has(key)&&(codeCounts.get(key)>1||native.codes.get(key)===null);
+   });
+   reason=ambiguous?'code_ambiguous':sourceCodeIds.has(id)?'owner_marker_mismatch':'source_absent';
+  }else if(!sourceCode)reason='source_code_unverified';
+  else if(codeCounts.get(sourceCode)>1||native.codes.get(sourceCode)===null||manyCodes)reason='code_ambiguous';
+  else reason='code_mismatch';
+  rows.push({shopify_discount_gid:id,reason});
+ }
+ return rows;
+}
+
+function csvFiles(rows,name){
+ const files=[];
+ for(let offset=0;offset<rows.length;offset+=2000){
+  const page=rows.slice(offset,offset+2000),csv=exportCsv(page);
+  files.push({name:name+'-'+(files.length+1)+'.csv',rows:page.length,bytes:utf8(csv).length,csv});
+ }
+ return files;
 }
 
 async function compare(row,id,native,scope,currency,sourceCurrency,query){
@@ -240,11 +275,15 @@ export async function prepareDiscountAuditCsv(conn,{query=adminQuery,fetcher=fet
   if(code)codeCounts.set(code,(codeCounts.get(code)||0)+1);
  }
  const counts={source:source.length,destination:native.rows.size,matched:0,missing:0,review:0,legacy:0,conflict:0,unsupported:0,missingScheduledCandidates:0};
- const rows=[];
+ const rows=[],sourceOwners=new Map(),sourceCodeIds=new Set(),linked=new Set();
  for(const row of source){
   checkStop(stop);
   const hash=await fingerprint([conn.url,'coupons',row.id]),tag='scwoo-'+hash.slice(0,48);
-  const {identity,id}=identityFor(row,tag,native,(codeCounts.get(codeKey(row.code))||0)<=1);
+  const code=codeKey(row.code),uniqueCode=(codeCounts.get(code)||0)<=1,coded=native.codes.get(code);
+  sourceOwners.set(tag,sourceOwners.has(tag)?null:code);
+  if(uniqueCode&&coded)sourceCodeIds.add(coded);
+  const {identity,id}=identityFor(code,tag,native,uniqueCode);
+  if(identity==='matched')linked.add(id);
   const support=sourceSupport(row,shop.currencyCode,sourceCurrency);
   const scope=expectedScope(row,mapping,conn.url);
   const fields=await compare(row,id,native,scope,shop.currencyCode,sourceCurrency,query);
@@ -262,10 +301,7 @@ export async function prepareDiscountAuditCsv(conn,{query=adminQuery,fetcher=fet
  const current=await verifiedShop(query);
  if(current.id!==shop.id||current.myshopifyDomain!==shop.myshopifyDomain||current.currencyCode!==shop.currencyCode)throw incomplete();
  checkStop(stop);
- const files=[];
- for(let offset=0;offset<rows.length;offset+=2000){
-  const page=rows.slice(offset,offset+2000),csv=exportCsv(page);
-  files.push({name:'storeclone-discount-audit-'+(files.length+1)+'.csv',rows:page.length,bytes:utf8(csv).length,csv});
- }
- return {shop,counts,files};
+ const ownership=destinationOwnershipRows(native,sourceOwners,codeCounts,sourceCodeIds,linked);
+ return {shop,counts,files:csvFiles(rows,'storeclone-discount-audit'),
+  destinationOwnership:{unmatched:ownership.length,files:csvFiles(ownership,'storeclone-discount-ownership')}};
 }

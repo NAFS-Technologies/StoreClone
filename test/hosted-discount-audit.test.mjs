@@ -100,7 +100,12 @@ test('discount audit proves exact identity, records independent field drift and 
  assert.equal(expired.source_support,'unsupported');
  assert.equal(expired.amount_match,'matched');
  assert.equal(expired.original_expiry_match,'matched');
- assert.doesNotMatch(JSON.stringify(result),/fixture-code|private@example|fixture-secret|DiscountCodeNode\//i);
+ assert.doesNotMatch(JSON.stringify(result),/fixture-code|private@example|fixture-secret|scwoo-/i);
+ assert.doesNotMatch(JSON.stringify(result.files),/DiscountCodeNode\//i);
+ assert.deepEqual(reportRows(result.destinationOwnership),[
+  {shopify_discount_gid:codeId(4),reason:'owner_marker_mismatch'},
+  {shopify_discount_gid:codeId(5),reason:'code_mismatch'},
+ ]);
 });
 
 test('discount audit resolves codes beyond a Shopify redeem-code page and holds duplicate identities',async()=>{
@@ -114,6 +119,9 @@ test('discount audit resolves codes beyond a Shopify redeem-code page and holds 
  const result=await prepareDiscountAuditCsv(conn,{query:queryFor(actual,{lookup:{[rows[0].code]:codeId(1)}}),fetcher:sourceFetcher(rows)});
  assert.deepEqual(result.counts,{source:5,destination:4,matched:0,missing:0,review:5,legacy:1,conflict:4,unsupported:0,missingScheduledCandidates:0});
  assert.equal(reportRows(result)[0].identity_match,'legacy');
+ assert.deepEqual(reportRows(result.destinationOwnership),[2,3,5].map(id=>({
+  shopify_discount_gid:codeId(id),reason:'owner_marker_ambiguous',
+ })));
 });
 
 test('discount audit verifies all Woo and Shopify pages, fails closed on a gap, and stops before export',async()=>{
@@ -220,4 +228,68 @@ test('discount audit holds noncanonical and multiple owner markers away from new
  assert.equal(result.counts.missingScheduledCandidates,0);
  assert.equal(result.counts.conflict,4);
  assert.equal(result.counts.legacy,0);
+ assert.deepEqual(reportRows(result.destinationOwnership).map(row=>[row.shopify_discount_gid,row.reason]),[
+  [codeId(1),'owner_marker_noncanonical'],[codeId(2),'owner_marker_noncanonical'],
+  [codeId(3),'owner_marker_ambiguous'],[codeId(5),'owner_marker_noncanonical'],
+ ]);
+});
+
+test('the destination ownership file reports observed source absence and code ambiguity with no added reads',async()=>{
+ const rows=[
+  source(1,{email_restrictions:['private@example.test']}),
+  source(2,{code:'Repeated'}),source(3,{code:'REPEATED'}),
+  source(4,{code:undefined}),
+ ];
+ const actual=[
+  native(11,rows[0],[await tag(1)]),
+  native(12,rows[1],[await tag(2)]),
+  native(13,source(44),[await tag(4)]),
+  native(14,source(55),[await tag(55)]),
+  native(15,source(66),[]),
+  {id:'gid://shopify/DiscountAutomaticNode/1',discount:{__typename:'DiscountAutomaticBasic'}},
+ ];
+ const nativeReads=[],wooReads=[], query=queryFor(actual),fetcher=sourceFetcher(rows);
+ const report=await prepareDiscountAuditCsv(conn,{
+  query:(document,vars)=>{nativeReads.push(document.split('(')[0].split('{')[0]);return query(document,vars);},
+  fetcher:(url,options)=>{wooReads.push(new URL(url).pathname);return fetcher(url,options);},
+ });
+ assert.deepEqual(nativeReads,['query DiscountAuditShop','query DiscountAuditDestination','query DiscountAuditShop']);
+ assert.deepEqual(wooReads,[
+  '/wp-json/wc/v3/coupons','/wp-json/wc/v3/settings/general/woocommerce_currency',
+ ]);
+ assert.equal(report.destinationOwnership.unmatched,3);
+ assert.equal(report.destinationOwnership.files[0].name,'storeclone-discount-ownership-1.csv');
+ assert.deepEqual(reportRows(report.destinationOwnership),[
+  {shopify_discount_gid:codeId(12),reason:'code_ambiguous'},
+  {shopify_discount_gid:codeId(13),reason:'source_code_unverified'},
+  {shopify_discount_gid:codeId(14),reason:'source_absent'},
+ ]);
+ assert.equal(report.files[0].name,'storeclone-discount-audit-1.csv');
+ assert.equal(report.files[0].csv.split('\r\n')[0],[
+  'source_coupon_hash','match','identity_match','source_support','source_scope_mapping','amount_match','scope_match',
+  'buyer_match','minimum_match','combinations_match','usage_limit_match','per_buyer_limit_match','recorded_usage_match',
+  'schedule_match','original_expiry_match','native_expiry_match',
+ ].join(','));
+ assert.equal(reportRows(report)[0].identity_match,'matched');
+ assert.equal(reportRows(report)[0].match,'review');
+ assert.doesNotMatch(JSON.stringify(report),/fixture-code|repeated|private@example|fixture-secret|scwoo-/i);
+});
+
+test('a hidden redeem code with duplicate source codes takes precedence over marker absence',async()=>{
+ const rows=[source(1,{code:'Repeated'}),source(2,{code:'REPEATED'})];
+ const actual=[native(11,source(99),[await tag(99)],{codes:codes(['first','second'],true)})];
+ const query=queryFor(actual,{lookup:{repeated:codeId(11)}});
+ let lookupReads=0;
+ const report=await prepareDiscountAuditCsv(conn,{
+  query:(document,variables)=>{
+   if(document.startsWith('query DiscountAuditCodes')){
+    lookupReads++;
+    assert.equal(variables.c0,'repeated');
+   }
+   return query(document,variables);
+  },fetcher:sourceFetcher(rows),
+ });
+ assert.equal(lookupReads,1);
+ assert.deepEqual(reportRows(report.destinationOwnership),[{shopify_discount_gid:codeId(11),reason:'code_ambiguous'}]);
+ assert.doesNotMatch(JSON.stringify(report),/repeated|scwoo-/i);
 });

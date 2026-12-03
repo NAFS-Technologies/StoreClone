@@ -12,12 +12,16 @@ function DiscountAudit() {
   const [connection, setConnection] = useState(null);
   const [report, setReport] = useState(null);
   const [part, setPart] = useState(0);
+  const [ownershipPart, setOwnershipPart] = useState(0);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const active = useRef(true), stop = useRef(false), running = useRef(false);
   const file = report?.files[part];
+  const ownership = report?.destinationOwnership;
+  const ownershipFile = ownership?.files[ownershipPart];
   const href = useMemo(() => file ? csvDownloadUrl(file.csv) : '', [file]);
+  const ownershipHref = useMemo(() => ownershipFile ? csvDownloadUrl(ownershipFile.csv) : '', [ownershipFile]);
 
   useEffect(() => {
     active.current = true;
@@ -32,6 +36,7 @@ function DiscountAudit() {
     setError('');
     setReport(null);
     setPart(0);
+    setOwnershipPart(0);
     setStatus('Reading WooCommerce coupons');
     try {
       const result = await prepareDiscountAuditCsv(connection, {
@@ -69,6 +74,14 @@ function DiscountAudit() {
               {report.files.map((row, index) => <s-option key={row.name} value={String(index)}>File {index + 1} · {row.rows} coupons</s-option>)}
             </s-select>}
             <s-button href={href} download={file.name}>Download discount audit CSV</s-button>
+          </>}
+          <s-text>Shopify discount ownership records to review · {ownership.unmatched}</s-text>
+          {ownershipFile && <>
+            <s-text>Source absence refers to the connected WooCommerce coupon scan.</s-text>
+            {ownership.files.length > 1 && <s-select label="Shopify discount ownership CSV file" value={String(ownershipPart)} onChange={event => setOwnershipPart(Number(event.currentTarget.value))}>
+              {ownership.files.map((row, index) => <s-option key={row.name} value={String(index)}>File {index + 1} · {row.rows} discounts</s-option>)}
+            </s-select>}
+            <s-button href={ownershipHref} download={ownershipFile.name}>Download Shopify ownership CSV</s-button>
           </>}
         </>}
       </>}
