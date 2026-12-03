@@ -122,7 +122,7 @@ function OrderAudit() {
         filteredWindow ? 'Check the WooCommerce date filter and re-read its returned order IDs. Keep the full order census for coverage verification.' :
         censusWindow ? 'Check all starting WooCommerce order IDs and re-read their modification times for the UTC window. Keep this dialog open until both passes finish.' :
         orderWindow ? 'Preview WooCommerce order IDs modified in a UTC window of up to seven days. This read-only check requires a supported HPOS datastore.' :
-        exactSourceOrders ? 'Compare specific WooCommerce orders against Shopify. The CSV contains order IDs and field verdicts.' :
+        exactSourceOrders ? 'Compare specific WooCommerce orders against Shopify. The CSV contains field verdicts and import prechecks for missing orders.' :
         contactPreview ? 'Preview phone and shipping recovery for previously imported orders. This is a read-only check.' :
         linePreview ? 'Compare imported line items, variant links, quantities and amounts. The CSV contains record IDs and field verdicts.' :
         'Compare historical WooCommerce orders with this Shopify store. Keep this dialog open until the field audit is ready.'}</s-paragraph>

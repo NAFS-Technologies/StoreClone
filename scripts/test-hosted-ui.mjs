@@ -698,6 +698,13 @@ try{
           shipping:{...present.billing,address_1:'Private shipping fixture road'}}:present;
          return new Response(JSON.stringify([detail]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
        }
+       if(!fields&&['74','73,74'].includes(include)){
+         const detail={...absent,total_tax:'0.00',shipping_total:'0.00',discount_total:'0.00',
+          line_items:[{id:130,product_id:0,variation_id:0,name:'Fixture guest item',quantity:1,total:'5.00',subtotal:'5.00',total_tax:'0.00'}]};
+         const rows=include==='74'?[detail]:[present,detail];
+         if(params.get('per_page')!==String(rows.length))throw Error('Unexpected exact preflight request size');
+         return Response.json(rows,{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':'1'}});
+       }
        if(fields!=='id,date_modified_gmt,number,date_created_gmt,total,currency,status'||
           (include?include!=='73,74'||params.get('per_page')!=='2':params.get('per_page')!=='100'))throw Error('Unexpected indexed order detail request');
        if(!include)orderDetailReads=0;
@@ -1578,8 +1585,13 @@ try{
  const exactOrderFields=await csvRows(exactFieldsDownload);
  assert.deepEqual(exactOrderFields.map(row=>[row.source_order_id,row.match]),[['73','review'],['74','missing']]);
  assert.equal(exactOrderFields[0].catalog_mapping_match,'matched');
+ assert.equal(exactOrderFields[1].source_normalization_preflight,'passed');
+ assert.equal(exactOrderFields[1].customer_link_preflight,'guest');
+ assert.equal(exactOrderFields[1].catalog_link_preflight,'not_applicable');
  assert.doesNotMatch(JSON.stringify(exactOrderFields),/Private fixture|fixture-buyer@example\.com|12025550197/);
- assert.ok((await page.evaluate(start=>window.__orderSourceReads.slice(start),beforeExactFields)).every(read=>['73,74','73'].includes(read.include)));
+ const exactSourceReads=await page.evaluate(start=>window.__orderSourceReads.slice(start),beforeExactFields);
+ assert.ok(exactSourceReads.every(read=>['73,74','73','74'].includes(read.include)));
+ assert.ok(exactSourceReads.some(read=>read.include==='74'&&read.fields===null));
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);

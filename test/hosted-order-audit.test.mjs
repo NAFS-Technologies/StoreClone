@@ -105,13 +105,71 @@ test('exact source order audit projects only the selected Woo IDs and verifies n
   assert.deepEqual(result.coverage,{details:1,indexedMissing:1,sourceVerified:2,sourceChanged:0,sourceUnrechecked:0,complete:true});
   assert.equal(indexPages,2);
   assert.deepEqual(woo.requests.map(({include,fields})=>[include,fields]),[
-    [[4,12],projectedFields],[[4],null],[[4,12],projectedFields],[[4],null],
+    [[4,12],projectedFields],[[4],null],[[12],null],[[4,12],projectedFields],[[4,12],null],
   ]);
   assert.match(result.files[0].name,/^storeclone-exact-source-order-audit-1\.csv$/);
   assert.deepEqual(readCsv(result.files).map(row=>[row.source_order_id,row.match,row.buyer_email_match,row.billing_address_match]),[
     ['4','matched','matched','matched'],['12','missing','',''],
   ]);
   assert.doesNotMatch(result.files[0].csv,/buyer@example\.com|Private buyer road|1712345678/);
+});
+
+test('exact missing orders preflight actual links while keeping identity and unsupported data independent', async () => {
+  const line = {name:'Exact item',sku:'SKU-59',product_id:58,variation_id:59,quantity:1,total:'5.00',subtotal:'5.00',total_tax:'0.00'};
+  const guestLine = {...line,product_id:0,variation_id:0};
+  const drafts = [4,8,12,16].map(id=>({...order(id),billing:{},line_items:[guestLine],total_tax:'0.00',discount_total:'0.00',shipping_total:'0.00'}));
+  Object.assign(drafts[0],{customer_id:7,line_items:[line],billing:{...order(4).billing,first_name:'Private',last_name:'Buyer',city:'Dhaka',country:'BD'}});
+  drafts[2].refunds=[{id:21,total:'-1.00'}];
+  Object.assign(drafts[3],{discount_total:'1.00',line_items:[{...guestLine,subtotal:'6.00'}],coupon_lines:[{code:'Private coupon code',discount:'1.00'}]});
+  const customerId = 'gid://shopify/Customer/70', productId = 'gid://shopify/Product/58', variantId = 'gid://shopify/ProductVariant/59';
+  const customerTag = 'scwoo-'+(await fingerprint([conn.url,'customers',7])).slice(0,48);
+  const marker = {value:JSON.stringify([conn.url,'woo:58'])}, list = nodes => ({nodes,pageInfo:{hasNextPage:false}});
+  const customer = {id:customerId,firstName:'Private',lastName:'Buyer',tags:[customerTag],addressesV2:list([])};
+  const query = async (document,variables) => {
+    assert.match(document,/^query /);
+    switch (document.match(/^query (\w+)/)[1]) {
+      case 'HistoryPermissions': return native().query(document);
+      case 'ProductHandles': return {products:list([{id:productId,handle:'exact-item',metafield:marker}])};
+      case 'HistoryVariants':
+        assert.equal(variables.id,productId);
+        return {product:{id:productId,metafield:marker,variants:list([{id:variantId,sku:line.sku,
+          selectedOptions:[{name:'Finish',value:'Matte'}],inventoryItem:{requiresShipping:true}}])}};
+      case 'HistoryCustomer':
+        assert.ok(variables.q.includes(customerTag));
+        return {customers:list([customer])};
+      case 'MergeCustomer':
+        assert.equal(variables.id,customerId);
+        return {customer};
+      default: assert.fail('Unexpected audit operation '+document);
+    }
+  };
+  const loadIdentity=async()=>({hasCandidate:()=>false,verify:async()=>{}});
+  const fields = ['source_normalization_preflight','catalog_link_preflight','customer_link_preflight','refund_preflight','discount_preflight'];
+  for (const drift of [false,true]) {
+    const woo = source(drafts);
+    let variations = 0;
+    const fetcher = (url,options) => {
+      if (!new URL(url).pathname.endsWith('/products/58/variations')) return woo.fetcher(url,options);
+      assert.equal(options.method,'GET');
+      const option = ++variations > 1 && drift ? 'Changed' : 'Matte';
+      return Response.json([{id:59,sku:line.sku,virtual:false,attributes:[{name:'Finish',option}]}],
+        {headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+    };
+    const value = await prepareExactSourceOrderAuditCsv(conn,{sourceIds:[4,8,12,16],fetcher,query,loadIdentity});
+    assert.equal(value.coverage.complete,true);
+    assert.equal(value.counts.missing,4);
+    assert.equal(variations,2);
+    const records = readCsv(value.files);
+    assert.deepEqual(records.map(record=>fields.map(key=>record[key])),[
+      drift ? Array(5).fill('unverified') : Array(5).fill('passed'),
+      ['passed','not_applicable','guest','passed','passed'],
+      ['review','unverified','unverified','review','unverified'],
+      ['passed','not_applicable','guest','passed','review'],
+    ]);
+    assert.ok(records.every(row=>row.match==='missing'));
+    assert.deepEqual(woo.requests.map(({include})=>include),Array.from({length:4},()=>[4,8,12,16]));
+    assert.doesNotMatch(value.files[0].csv,/Private|buyer@example\.com|1712345678|gid:\/\//);
+  }
 });
 
 test('exact source order audit requires valid IDs, complete source projections and a verifiable destination index', async () => {
@@ -171,6 +229,7 @@ test('read-only order audit pins every source ID, exports fixed verdicts, and ex
   assert.ok(result.files.length > 1);
   assert.ok(result.files.every(file => file.bytes === Buffer.byteLength(file.csv) && file.bytes <= 4096));
   const records = readCsv(result.files);
+  assert.equal(records[0].source_normalization_preflight,undefined);
   assert.deepEqual(records.map(row => Number(row.source_order_id)), orders.map(row => row.id));
   assert.equal(records[0].source_order_hash, await fingerprint([conn.url,'orders',4]));
   assert.equal(records[0].order_summary_match, 'matched');

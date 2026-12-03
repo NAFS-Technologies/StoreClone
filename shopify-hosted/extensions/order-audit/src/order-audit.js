@@ -1,4 +1,4 @@
-import {createHistoricalOrderReviewer, pageCheck, verifyAccess} from '../../app-home/src/additional.js';
+import {createHistoricalOrderReviewer, pageCheck, preflightMissingHistoricalOrders, verifyAccess} from '../../app-home/src/additional.js';
 import {adminQuery} from '../../app-home/src/admin.js';
 import {translate} from '../../app-home/src/i18n.js';
 import {fingerprint, positiveId} from '../../app-home/src/values.js';
@@ -30,6 +30,8 @@ const CATALOG_ISSUES = new Set([
   'shipping_requirement_conflict', 'legacy_sku_unverified',
 ]);
 const COLUMNS = ['source_order_id', 'source_order_hash', 'match', 'review_reason', ...FIELDS, ...CATALOG_COLUMNS];
+const PREFLIGHT_COLUMNS = ['source_normalization_preflight','catalog_link_preflight','customer_link_preflight','refund_preflight','discount_preflight'];
+const PREFLIGHT_VERDICTS = new Set(['passed','review','guest','not_applicable']);
 const LINE_AMOUNT_COLUMNS = [
   'woo_original_subtotal','woo_discount','woo_net_total',
   'shopify_original_subtotal','shopify_discount_allocation','shopify_net_total',
@@ -141,9 +143,9 @@ async function auditContext(conn, {query, fetcher, reviewPage, expectedDomain, s
   const shop = await verifyAccess(readOnlyQuery, 'orders_audit');
   if (!shop.myshopifyDomain || !shop.currencyCode || expectedDomain && expectedDomain !== shop.myshopifyDomain) throw Error(translate('z6h'));
   const compare = reviewPage ?? createHistoricalOrderReviewer(readOnlyQuery);
-  const reviewer = async ({read, ...options}) => {
+  const withSourceProof = (inspect, invalidate) => async ({read, ...options}) => {
     const dependencies = [];
-    const records = await compare({...options, read: async (...args) => {
+    const records = await inspect({...options, read: async (...args) => {
       const result = await read(...args);
       dependencies.push([args, await fingerprint(result)]);
       return result;
@@ -161,16 +163,15 @@ async function auditContext(conn, {query, fetcher, reviewPage, expectedDomain, s
         if (!unverified.has(id) || reason === 'source_dependency_changed') unverified.set(id, reason);
       }
     }
-    return records.map(record => unverified.has(record.id)
-      ? {id:record.id, destinationId:record.destinationId, match:'review', reason:unverified.get(record.id)}
-      : record);
+    return records.map(record => unverified.has(record.id) ? invalidate(record,unverified.get(record.id)) : record);
   };
+  const reviewer = withSourceProof(compare,(record,reason)=>({id:record.id,destinationId:record.destinationId,match:'review',reason}));
   const verifyShop = async () => {
     const current = await verifyAccess(readOnlyQuery, 'orders_audit');
     if (current.myshopifyDomain !== shop.myshopifyDomain || current.currencyCode !== shop.currencyCode) throw Error(translate('z6h'));
     checkStop();
   };
-  return {checkStop,read,readOnlyQuery,shop,reviewer,verifyShop};
+  return {checkStop,read,readOnlyQuery,shop,reviewer,verifyShop,withSourceProof};
 }
 
 function csvOutput(maxBytes, name, extra = [], columns = COLUMNS) {
@@ -194,7 +195,7 @@ function csvOutput(maxBytes, name, extra = [], columns = COLUMNS) {
   return {append,files,flush};
 }
 
-function appendVerdict(output, counts, identity, record, modified) {
+function appendVerdict(output, counts, identity, record, modified, extra = []) {
   const fields = FIELDS.map(key => modified === null || !record[key] ? '' : VERDICTS.has(record[key]) ? record[key] : 'review');
   const matchedFields = fields.every(value => !value || value === 'matched');
   const reason = modified === null ? 'unverifiable_revision' : REASONS.has(record.reason) ? record.reason : '';
@@ -202,7 +203,7 @@ function appendVerdict(output, counts, identity, record, modified) {
   const issue = !reason && record.catalog_mapping_match === 'review' && CATALOG_ISSUES.has(record.catalog_mapping_issue)
     ? record.catalog_mapping_issue : '';
   const sourceIds = CATALOG_COLUMNS.slice(1).map(key => issue && positiveId(record[key]) ? record[key] : '');
-  output.append([...identity, match, reason, ...fields, issue, ...sourceIds]);
+  output.append([...identity, match, reason, ...fields, issue, ...sourceIds,...extra]);
   counts[match]++;
   counts.audited++;
 }
@@ -254,6 +255,34 @@ async function compareDetails(read, reviewer, selected, context) {
       ? {id:record.id, match:'review', reason:'destination_reference_mismatch'} : record;
     evidence.proof=proofs[i];
   }
+}
+
+const verifiedMissingCandidate = evidence => !evidence.reason && evidence.markerOwner === undefined &&
+  (!evidence.record || evidence.record.match === 'missing' && !evidence.record.reason);
+
+async function compareMissingPreflight(read, inspect, source, evidence, context) {
+  const selected = new Map(source.flatMap((sourceRow,index)=>verifiedMissingCandidate(evidence[index])
+    ? [[sourceRow.id,{sourceRow,evidence:evidence[index]}]] : []));
+  if (!selected.size) return;
+  let rows;
+  try { rows = await readReferenceBatch(read,[...selected.keys()]); }
+  catch { context.checkStop(); return; }
+  const comparable = [];
+  for (const row of rows) {
+    const item = selected.get(row.id);
+    const proof = await fingerprint(row);
+    if (!sameOrder(item.sourceRow,project(row)) || item.evidence.proof && item.evidence.proof !== proof) {
+      item.evidence.reason='source_changed';
+      continue;
+    }
+    item.evidence.proof=proof;
+    comparable.push(row);
+  }
+  if (!comparable.length) return;
+  const results = await inspect({rows:comparable,read,...context});
+  context.checkStop();
+  if (results.length !== comparable.length || results.some((result,index)=>result.id !== comparable[index].id)) throw sourceChanged();
+  for (const result of results) selected.get(result.id).evidence.preflight=result;
 }
 
 async function recheckBatch(read, source, evidence, offset, checkStop) {
@@ -308,8 +337,9 @@ async function prepareSourceOrderAuditCsv(conn, {
   loadIdentity = loadShopifyOrderIndex,
   progress = () => {}, stop = () => false, maxBytes = FILE_BYTES,
 } = {}, sourceIds) {
-  const output = csvOutput(maxBytes,sourceIds ? 'storeclone-exact-source-order-audit' : 'storeclone-order-audit');
-  const {checkStop,read,readOnlyQuery,shop,reviewer,verifyShop} = await auditContext(conn,{query,fetcher,reviewPage,expectedDomain,stop});
+  const output = sourceIds ? csvOutput(maxBytes,'storeclone-exact-source-order-audit',[],[...COLUMNS,...PREFLIGHT_COLUMNS]) :
+    csvOutput(maxBytes,'storeclone-order-audit');
+  const {checkStop,read,readOnlyQuery,shop,reviewer,verifyShop,withSourceProof} = await auditContext(conn,{query,fetcher,reviewPage,expectedDomain,stop});
   const sourceProgress = (done,total) => progress({phase:'source',done,total});
   let source;
   if (sourceIds) {
@@ -358,6 +388,10 @@ async function prepareSourceOrderAuditCsv(conn, {
     }
     progress({phase:'audit',done:evidence.length,total:source.length});
   }
+  if (sourceIds) {
+    const inspect = withSourceProof(preflightMissingHistoricalOrders,record=>({id:record.id}));
+    await compareMissingPreflight(read,inspect,source,evidence,{query:readOnlyQuery,shop,stop,origin:conn.url,checkStop});
+  }
   // Recheck only starting source IDs. New orders cannot shift a pinned page or enter this report.
   const span=PAGE*CENSUS_CONCURRENCY;
   for (let start=0; start<source.length; start+=span) {
@@ -381,7 +415,12 @@ async function prepareSourceOrderAuditCsv(conn, {
       if (row.record) coverage.details++;
       else coverage.indexedMissing++;
     }
-    appendVerdict(output,counts,[id,row.hash],reason?{match:'review',reason}:row.record||{match:'missing'},reason?undefined:modified);
+    const preflight = sourceIds ? PREFLIGHT_COLUMNS.map(key=>{
+      if (reason || !verifiedMissingCandidate(row)) return '';
+      const value = row.preflight?.[key];
+      return PREFLIGHT_VERDICTS.has(value) ? value : 'unverified';
+    }) : [];
+    appendVerdict(output,counts,[id,row.hash],reason?{match:'review',reason}:row.record||{match:'missing'},reason?undefined:modified,preflight);
   }
   coverage.complete=coverage.sourceVerified===source.length;
   output.flush();

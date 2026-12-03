@@ -401,6 +401,42 @@ export function createHistoricalOrderReviewer(query){
   return verdicts;
  };
 }
+
+export async function preflightMissingHistoricalOrders({rows,origin,shop,read,query,stop}){
+ const checkStop=()=>{if(stop())throw Error(translate('y1t'));};
+ const attempt=async work=>{
+  checkStop();
+  try{return await work();}catch{checkStop();return undefined;}
+ };
+ const prepared=[];
+ for(const row of rows){
+  const tag='scwoo-'+(await fingerprint([origin,'orders',row.id])).slice(0,48);
+  // Use the ordinary historical import settings, with experimental terminal handling disabled.
+  const payload=await attempt(()=>normalizeHistorical(row,tag,shop.currencyCode,read,false));
+  prepared.push({row,payload,catalog:payload?.lineItems.some(line=>line.sourceProductId||line.sourceVariationId)});
+ }
+ const catalogRows=prepared.filter(item=>item.catalog).map(({row})=>row);
+ const mapping=catalogRows.length?await attempt(async()=>orderProductMappings(origin,catalogRows,await readOrderCatalog(query),read,stop)):undefined;
+ const verdicts=[];
+ for(const {row,payload,catalog} of prepared){
+  checkStop();
+  const verdict={id:row.id,source_normalization_preflight:payload?'passed':'review'};
+  if(row.status==='refunded'||list(row.refunds).length)verdict.refund_preflight='review';
+  if(payload){
+   verdict.refund_preflight=payload.expectedRefund?'review':'passed';
+   verdict.discount_preflight=(payload.expectedDiscount||payload.couponCodes?.length)&&!payload.input.discountCode?'review':'passed';
+   const customer=await attempt(()=>historicalCustomer(payload,origin,query));
+   verdict.customer_link_preflight=customer?customer.id?'passed':'guest':'review';
+   if(!catalog)verdict.catalog_link_preflight='not_applicable';
+   else if(mapping){
+    const lines=await attempt(()=>historicalLines({origin,mapping},payload.lineItems,query));
+    verdict.catalog_link_preflight=lines?'passed':'review';
+   }
+  }
+  verdicts.push(verdict);
+ }
+ return verdicts;
+}
 async function normalizeHistorical(r,tag,currency,read,terminal){
  const refundDetails=terminal&&list(r.refunds).length?await wooPages(read,'orders/'+r.id+'/refunds',{cap:250}):[];
  return normalizeOrder(r,tag,currency,{terminal,refundDetails});
