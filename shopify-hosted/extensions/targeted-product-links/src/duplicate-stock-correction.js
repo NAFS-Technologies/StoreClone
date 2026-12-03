@@ -129,7 +129,7 @@ async function observe(conn, input, options, sharedParent) {
     throw Error('Both Shopify variants must have zero stock at every level, and the retained copy must already be unavailable.');
   }
   const reads = [sourceStock(conn,input,sku,options,sharedParent),skuOwners(scope,sku,[retained,duplicate],options)];
-  const [source] = await (sharedParent ? drainReads(reads) : Promise.all(reads));
+  const [source] = await drainReads(reads);
   if (retained.product.handle!==source.handle || shopifyVariantOptionKey(retained)!==source.optionKey ||
       (retained.product.metafield!==null && catalogSourceMarker(retained.product)!==wooProductKey(conn.url,source.productId)) ||
       duplicate.product.metafield!==null) {
