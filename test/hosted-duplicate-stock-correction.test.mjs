@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
-import {applyDuplicateStockCorrection, applyRetainedProductLink, parseDuplicateStockRequest, previewDuplicateStockCorrection, previewRetainedProductGroup, previewRetainedProductLink} from '../shopify-hosted/extensions/targeted-product-links/src/duplicate-stock-correction.js';
+import {applyDuplicateStockCorrection, applyRetainedProductGroup, applyRetainedProductLink, parseDuplicateStockRequest, previewDuplicateStockCorrection, previewRetainedProductGroup, previewRetainedProductLink} from '../shopify-hosted/extensions/targeted-product-links/src/duplicate-stock-correction.js';
 
 const conn=connection('https://fixture.example.com','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
 const gid=(type,id)=>`gid://shopify/${type}/${id}`;
@@ -221,7 +221,7 @@ test('rechecks the global source marker and reconciles a lost conditional write 
   assert.equal(writes.length,1);
 });
 
-function groupedFixture({corrected=false,linked=false}={}) {
+function groupedFixture({corrected=false,linked=false,mutation='ok'}={}) {
   const scope={shop,currentAppInstallation:{id:installId,accessScopes:[{handle:'write_inventory'},{handle:'write_products'}]}};
   const parent={id:87,parent_id:0,type:'variable',name:'Fixture',slug:'fixture',status:'publish',
     attributes:[{id:9,name:'Color',variation:true}],variations:[871,872],manage_stock:false,backorders:'no'};
@@ -243,16 +243,29 @@ function groupedFixture({corrected=false,linked=false}={}) {
   const reads=[], writes=[], wooReads=[];
   const state={retainedProduct,duplicateProduct,parent,source,retained,duplicates,competitors:[],
     sourceOwnerParent:parent.id,missingParent:false,barcodeSearchHasOwner:true,
-    secondaryInstallation:null,productReads:0,observe:()=>{}};
+    secondaryInstallation:null,productReads:0,currency:'BDT',updatedAt:'2026-12-01T16:41:24Z',observe:()=>{},afterLink:()=>{}};
   let scopeReads=0;
   const installationScope=id=>({...scope,currentAppInstallation:{...scope.currentAppInstallation,id}});
   const owner=variant=>({id:variant.id,sku:variant.sku,product:{id:variant.product.id}});
-  const query=async(document,variables)=>{
+  const query=async(document,variables,options)=>{
     const [,kind,name]=/^(query|mutation) (\w+)/.exec(document) ?? [];
-    if (kind==='mutation') writes.push(name);
-    assert.equal(kind,'query','Grouped proof must not write');
+    if (kind==='mutation') {
+      assert.equal(name,'StoreCloneLinkSource');
+      const value=JSON.stringify([conn.url,'woo:87']);
+      assert.deepEqual(variables.fields,[{ownerId:retainedProduct.id,namespace:'$app',key:'storeclone_source_identity',type:'json',value,compareDigest:null}]);
+      assert.deepEqual(options,{retryThrottles:false});
+      assert.equal(retainedProduct.metafield,null);
+      writes.push(name);
+      if (mutation==='uncertain') throw Error('Unknown mutation outcome');
+      retainedProduct.metafield={value};
+      state.updatedAt='2026-12-01T16:42:24Z';
+      state.afterLink();
+      if (mutation==='lost_response') throw Error('Response was lost');
+      return {metafieldsSet:{metafields:[{value}],userErrors:[]}};
+    }
+    assert.equal(kind,'query');
     reads.push(name);
-    state.observe(name,variables);
+    await state.observe(name,variables);
     if (name==='StoreCloneDuplicateTrackingScope') {
       const secondPair=scopeReads++%2===1;
       return structuredClone(installationScope(secondPair && state.secondaryInstallation || installId));
@@ -272,7 +285,7 @@ function groupedFixture({corrected=false,linked=false}={}) {
     if (name==='CutoverProduct') {
       state.productReads++;
       assert.deepEqual(variables,{id:retainedProduct.id});
-      return structuredClone({product:{...retainedProduct,title:parent.name,updatedAt:'2026-12-01T16:41:24Z',
+      return structuredClone({product:{...retainedProduct,title:parent.name,updatedAt:state.updatedAt,
         options:[{id:gid('ProductOption',9),name:'Color'}],variants:graphPage(retained)}});
     }
     if (name==='StoreCloneRetainedLinkBarcodes') {
@@ -296,7 +309,7 @@ function groupedFixture({corrected=false,linked=false}={}) {
     wooReads.push({pathname,include:searchParams.get('include'),cache:options.cache});
     reads.push(pathname);
     state.observe(pathname,searchParams);
-    if (pathname.endsWith('/settings/general/woocommerce_currency')) return Response.json({value:'BDT'});
+    if (pathname.endsWith('/settings/general/woocommerce_currency')) return Response.json({value:state.currency});
     let body;
     if (pathname.endsWith('/products/87/variations')) body=source;
     else {
@@ -316,7 +329,8 @@ function groupedFixture({corrected=false,linked=false}={}) {
     return Response.json(body,{headers:{'x-wp-total':String(body.length),'x-wp-totalpages':body.length?'1':'0'}});
   };
   return {state,requests,reads,writes,wooReads,
-    preview:(inputs=requests,options={})=>previewRetainedProductGroup(conn,inputs,{query,fetcher,...options})};
+    preview:(inputs=requests,options={})=>previewRetainedProductGroup(conn,inputs,{query,fetcher,...options}),
+    apply:(preview,options={})=>applyRetainedProductGroup(preview,conn,{query,fetcher,confirmed:true,...options})};
 }
 
 test('proves both duplicate SKU siblings in one read-only retained product group',async t=>{
@@ -439,4 +453,89 @@ test('rechecks grouped source bytes and handles a changed Shopify SKU owner duri
     assert.equal(report.fullProductVerified,false);
     assert.deepEqual(f.writes,[]);
   });
+});
+
+test('saves only the marker for one issued complete group and replays without writing',async()=>{
+  const f=groupedFixture({corrected:true});
+  const approved=await f.preview();
+  assert.equal(approved.state,'ready');
+  const calls=f.reads.length;
+  await assert.rejects(f.apply(structuredClone(approved)),/current retained product group/);
+  await assert.rejects(f.apply(approved,{confirmed:false}),/current retained product group/);
+  assert.equal(f.reads.length,calls);
+  assert.deepEqual(await f.apply(approved),{status:'linked'});
+  assert.deepEqual(f.writes,['StoreCloneLinkSource']);
+  assert.deepEqual(f.state.retainedProduct.metafield,{value:JSON.stringify([conn.url,'woo:87'])});
+  assert.equal(f.state.duplicateProduct.metafield,null);
+  assert.deepEqual(await f.apply(approved),{status:'already_linked'});
+  const replay=await f.preview();
+  assert.equal(replay.state,'already_linked');
+  assert.deepEqual(await f.apply(replay),{status:'already_linked'});
+  assert.deepEqual(f.writes,['StoreCloneLinkSource']);
+  assert.ok(f.wooReads.every(row=>row.cache==='no-store'));
+});
+
+test('a pending group cannot gain authority by editing the report or by correcting stock after preview',async()=>{
+  const f=groupedFixture(), approved=await f.preview();
+  assert.equal(approved.state,'corrections_required');
+  for(const variant of f.state.duplicates){variant.inventoryItem.tracked=true;variant.availableForSale=false;}
+  approved.state='ready';
+  await assert.rejects(f.apply(approved),/current retained product group/);
+  assert.deepEqual(f.writes,[]);
+  assert.equal((await f.preview()).state,'ready');
+});
+
+test('group confirmation holds changed Woo revision, currency, stock, or ownership before any marker write',async t=>{
+  for(const [label,change] of [
+    ['Woo variation price',f=>{f.state.source[1].price='8.75';}],
+    ['Woo currency',f=>{f.state.currency='USD';}],
+    ['duplicate tracking',f=>{f.state.duplicates[1].inventoryItem.tracked=false;f.state.duplicates[1].availableForSale=true;}],
+    ['extra marker owner',f=>{f.state.duplicateProduct.metafield={value:JSON.stringify([conn.url,'woo:87'])};}],
+    ['new SKU owner',f=>{f.state.competitors.push(stockVariant(5,true,{sku:f.state.source[1].sku,
+      product:{id:gid('Product',5),handle:'late-owner',status:'UNLISTED',metafield:null}}));}],
+    ['new installation',f=>{f.state.secondaryInstallation=gid('AppInstallation',9);}],
+  ])await t.test(label,async()=>{
+    const f=groupedFixture({corrected:true}), approved=await f.preview();
+    change(f);
+    await assert.rejects(f.apply(approved),/differs from the preview|installation changed/);
+    assert.deepEqual(f.writes,[]);
+    assert.equal(f.state.retainedProduct.metafield,null);
+  });
+});
+
+test('reconciles lost group responses only through exact post-write proof and invalidates unverified plans',async t=>{
+  for(const [label,mutation,drift] of [
+    ['lost with exact marker','lost_response',false],['lost with other state change','lost_response',true],['unknown without marker','uncertain',false],
+  ])await t.test(label,async()=>{
+    const f=groupedFixture({corrected:true,mutation}), approved=await f.preview();
+    if(drift)f.state.afterLink=()=>{f.state.source[1].price='8.75';};
+    if(mutation==='lost_response'&&!drift){
+      assert.deepEqual(await f.apply(approved),{status:'linked'});
+      assert.deepEqual(await f.apply(approved),{status:'already_linked'});
+    }else{
+      await assert.rejects(f.apply(approved),/link could not be verified/);
+      await assert.rejects(f.apply(approved),/current retained product group/);
+    }
+    assert.deepEqual(f.writes,['StoreCloneLinkSource']);
+  });
+});
+
+test('two issued groups for the same Shopify product cannot dispatch concurrently',async()=>{
+  const f=groupedFixture({corrected:true}), first=await f.preview(), second=await f.preview([...f.requests].reverse());
+  const entered=Promise.withResolvers(), release=Promise.withResolvers();
+  f.state.observe=async name=>{
+    if(name==='StoreCloneDuplicateTrackingScope'){
+      entered.resolve();
+      await release.promise;
+    }
+  };
+  const writing=f.apply(first);
+  try {
+    await entered.promise;
+    await assert.rejects(f.apply(second),/already being verified/);
+    assert.deepEqual(f.writes,[]);
+  }finally{release.resolve();}
+  assert.deepEqual(await writing,{status:'linked'});
+  assert.deepEqual(await f.apply(second),{status:'already_linked'});
+  assert.deepEqual(f.writes,['StoreCloneLinkSource']);
 });

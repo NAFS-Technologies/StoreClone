@@ -96,6 +96,8 @@ Shopify can change a customer's default address when an order is created with an
 
 For existing Shopify products that lack a StoreClone source ID, use **Products → More actions → StoreClone link products by Woo ID**. Preview exact IDs or a source page. StoreClone requires matching titles, complete variant options and unique Shopify SKUs before recording the link. Open **Products → More actions → StoreClone Additional data** and choose **Update explicitly mapped products** for a separate preview of price, stock and other field changes.
 
+When several SKUs on one retained Shopify product each have a verified zero-stock duplicate, use **Verify retained products**. Enter all duplicate variant pairs for the product. After tracking corrections pass verification, select one retained product and confirm its source link.
+
 In **StoreClone Additional data**, choose **Add collection members** to preview one WooCommerce category in its mapped Shopify collection. Enter the category slug, such as `bronzer`. The preview shows existing matches, proposed additions, unmapped products and unmatched Shopify members. Link unresolved products first, then confirm the proposed additions.
 
 Collection additions and scoped WooCommerce coupons recheck the selected Shopify records' source links under the migration claim. Changed or missing links go to review. Coupon confirmation also rechecks the WooCommerce coupon page and its currency.

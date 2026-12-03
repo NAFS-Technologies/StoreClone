@@ -30,6 +30,7 @@ const SCOPE_CHANGED = 'The Shopify destination or StoreClone installation change
 const SELLING_STATUSES = new Set(['ACTIVE', 'UNLISTED']);
 const previews = new WeakMap();
 const linkPreviews = new WeakMap();
+const groupLinkPreviews = new WeakMap();
 const pending = new Set();
 
 export function parseDuplicateStockRequest(wooProductId, retainedVariantId, duplicateVariantId) {
@@ -354,10 +355,9 @@ async function observeRetainedGroup(conn,input,options,offset,progress,baseline)
   return {pairs,...(baseline ? rechecked : await groupProductEvidence(conn,pairs,source,options))};
 }
 
-export async function previewRetainedProductGroup(conn, requests, {
+async function inspectRetainedProductGroup(conn, input, {
   query=adminQuery,fetcher=fetch,stop=()=>false,progress=()=>{},acceptScope,
 }={}) {
-  const input = groupInput(requests);
   let scope, scopeChanged = false;
   const checkScope = () => { if (scopeChanged) throw Error(SCOPE_CHANGED); };
   const scopedQuery = async (...args) => {
@@ -400,10 +400,58 @@ export async function previewRetainedProductGroup(conn, requests, {
   const reason = first.reason || last.reason || (stable.length!==input.length ||
     first.sourceProof!==last.sourceProof || !sameJson(first.product,last.product)
       ? 'The WooCommerce or Shopify product evidence changed during the preview.' : '');
-  if (reason) return {...display,state:'held',fullProductVerified:false,linked:false,reason};
+  if (reason) return {preview:{...display,state:'held',fullProductVerified:false,linked:false,reason}};
   const {linked} = first.product;
-  return {...display,fullProductVerified:true,linked,
-    state:rows.some(row=>row.status==='correction_required') ? 'corrections_required' : linked ? 'already_linked' : 'ready'};
+  const corrected = rows.every(row=>row.status==='already_corrected');
+  return {preview:{...display,fullProductVerified:true,linked,
+    state:corrected ? linked ? 'already_linked' : 'ready' : 'corrections_required'},evidence:corrected ? first : null};
+}
+
+export async function previewRetainedProductGroup(conn, requests, options={}) {
+  const input = groupInput(requests);
+  const {preview,evidence} = await inspectRetainedProductGroup(conn,input,options);
+  if (evidence) groupLinkPreviews.set(preview,{origin:conn.url,input,before:evidence});
+  return preview;
+}
+
+function sameLinkedGroup(before, after, sourceKey) {
+  if (!after?.product.linked || after.sourceProof!==before.sourceProof) return false;
+  if (before.product.linked) return sameJson(before,after);
+  const expected = before.pairs.map(pair=>({...pair,retained:{...pair.retained,
+    product:{...pair.retained.product,metafield:{value:sourceKey}}}}));
+  const {updatedAt:beforeUpdated,...structureBefore} = before.product.payload;
+  const {updatedAt:afterUpdated,...structureAfter} = after.product.payload;
+  return Boolean(beforeUpdated && afterUpdated) && sameJson(expected,after.pairs) && sameJson(structureBefore,structureAfter);
+}
+
+export async function applyRetainedProductGroup(preview, conn, {confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false}={}) {
+  const plan = groupLinkPreviews.get(preview);
+  if (confirmed!==true || !plan || plan.origin!==conn?.url) throw Error('Confirm the current retained product group first.');
+  const {input,before} = plan;
+  const [owner] = before.pairs;
+  const productId = owner.retained.product.id;
+  const sourceKey = wooProductKey(conn.url,input[0].wooProductId);
+  const lock = owner.scope.shop.id+':'+productId;
+  if (pending.has(lock)) throw Error('This Shopify product link is already being verified.');
+  pending.add(lock);
+  try {
+    const {evidence:current} = await inspectRetainedProductGroup(conn,input,{query,fetcher,stop});
+    if (sameLinkedGroup(before,current,sourceKey)) return {status:'already_linked'};
+    if (before.product.linked || !sameJson(before,current)) throw Error('The source link or Shopify product differs from the preview. Preview again.');
+    checkStop(stop);
+    try {
+      await linkSourceIdentity((document,variables)=>query(document,variables,{retryThrottles:false}),productId,sourceKey);
+    } catch { /* Reconcile the exact marker after an uncertain response. */ }
+    let after;
+    try { ({evidence:after} = await inspectRetainedProductGroup(conn,input,{query,fetcher,stop:()=>false})); } catch {}
+    if (!sameLinkedGroup(before,after,sourceKey)) {
+      groupLinkPreviews.delete(preview);
+      throw Error('The retained product link could not be verified. Run a fresh preview before continuing.');
+    }
+    return {status:'linked'};
+  } finally {
+    pending.delete(lock);
+  }
 }
 
 export async function previewRetainedProductLink(conn, request, {query=adminQuery,fetcher=fetch,stop=()=>false}={}) {

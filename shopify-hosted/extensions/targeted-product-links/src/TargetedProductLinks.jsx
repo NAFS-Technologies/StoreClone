@@ -6,6 +6,7 @@ import {csvDownloadUrl} from '../../app-home/src/workspace.js';
 import {DuplicateStockCorrection} from './DuplicateStockCorrection.jsx';
 import {LinkedStockRepair} from './LinkedStockRepair.jsx';
 import {applyDuplicateStockBatch,parseDuplicateStockBatch,previewDuplicateStockBatch,previewRetainedProductBatch} from './duplicate-stock-batch.js';
+import {applyRetainedProductGroup} from './duplicate-stock-correction.js';
 import {applyProductLinks,parseProductLinkIds,parseProductLinkPage,previewProductLinks,productLinkReviewText} from './targeted-product-links.js';
 
 export default async()=>render(<TargetedProductLinks/>,document.body);
@@ -43,6 +44,8 @@ function TargetedProductLinks(){
  const stockBatch=task==='stock-batch';
  const selectedStockPairs=stockBatch&&batchReport&&selected.size>0;
  const retainedBatch=task==='retain-batch';
+ const selectedRetained=retainedBatch&&batchReport?.products.find(product=>
+  product.state==='ready'&&selected.has(product.wooProductId));
  const batch=stockBatch||retainedBatch;
 
  useEffect(()=>{
@@ -132,9 +135,18 @@ function TargetedProductLinks(){
   });
  }
 
+ function saveRetainedGroup(){
+  if(!selectedRetained||!confirmed)return;
+  return run('apply',async options=>{
+   reset();
+   const result=await applyRetainedProductGroup(selectedRetained,connection,{...options,confirmed:true});
+   if(active.current)setBatchResult({...result,product:selectedRetained});
+  });
+ }
+
  function choose(id,include){
   setSelected(current=>{
-   const next=new Set(current);
+   const next=new Set(retainedBatch?[]:current);
    if(include)next.add(id);
    else next.delete(id);
    return next;
@@ -163,7 +175,7 @@ function TargetedProductLinks(){
      <s-option value="retain-batch">Verify retained products</s-option>
      <s-option value="retain">Link retained product after correction</s-option>
     </s-select>
-    {retainedBatch&&<s-paragraph>Verify the retained product’s source identity and variant options. See which duplicate variants still need tracking.</s-paragraph>}
+    {retainedBatch&&<s-paragraph>Check the retained product and its variants. After all duplicate stock corrections are verified, you can save one source link.</s-paragraph>}
     {batch&&<s-text-area label="Duplicate stock variant pairs" value={batchInput} rows={5} disabled={!!busy} error={inputError}
      details="Enter up to 25 lines with the WooCommerce product ID, retained Shopify variant ID and duplicate Shopify variant ID, in that order. Separate the three IDs with commas."
      onInput={event=>{setBatchInput(event.currentTarget.value);reset();}}/>}
@@ -184,7 +196,7 @@ function TargetedProductLinks(){
     </>}
     </>}
     {busy&&<s-stack direction="inline" gap="small" alignItems="center">
-     <s-spinner accessibilityLabel={stockBatch&&busy==='apply'?'Enabling duplicate stock tracking':batch?'Checking variant pairs':busy==='preview'?'Preparing product preview':'Saving product links'}/>
+     <s-spinner accessibilityLabel={busy==='apply'?(stockBatch?'Enabling duplicate stock tracking':'Saving product links'):batch?'Checking variant pairs':'Preparing product preview'}/>
      <s-text>{progress}</s-text>
      <s-button disabled={stop.current} onClick={()=>{stop.current=true;setProgress('Stopping…')}}>{stockBatch&&busy==='apply'?'Stop after current pair':'Stop'}</s-button>
     </s-stack>}
@@ -225,11 +237,16 @@ function TargetedProductLinks(){
       return <s-stack key={product.wooProductId} gap="small">
       <s-text type="strong">WooCommerce product {product.wooProductId}{product.retained?` · Shopify product ${product.retained.id.split('/').at(-1)}`:''}</s-text>
       {product.fullProductVerified&&<s-text>{pending} {pending===1?'tracking correction':'tracking corrections'} pending{product.linked?' · Source link already saved':''}</s-text>}
+      {product.state==='ready'&&<s-checkbox label={`Select retained product for WooCommerce product ${product.wooProductId}`}
+       checked={selected.has(product.wooProductId)} disabled={!!busy}
+       onChange={event=>choose(product.wooProductId,event.currentTarget.checked)}/>}
       {product.reason&&<s-text>{product.reason}</s-text>}
       {product.rows.map(row=><s-text key={row.duplicateVariantId}>
        {row.sku?`${row.sku} · `:''}Duplicate Shopify variant {row.duplicateVariantId.split('/').at(-1)} · {row.status==='already_corrected'?'Tracking enabled':row.status==='correction_required'?'Tracking correction pending':'Held'}{row.reason?` · ${row.reason}`:''}
       </s-text>)}
      </s-stack>})}
+     {selectedRetained&&<s-checkbox label="I confirm saving the selected WooCommerce source link" checked={confirmed}
+      disabled={!!busy} onChange={event=>setConfirmed(event.currentTarget.checked)}/>}
      <s-button href={csvDownloadUrl(exportCsv(batchReport.products.flatMap(product=>product.rows.map(row=>({
       woo_product_id:product.wooProductId,retained_product_id:product.retained?.id??'',
       retained_variant_id:row.retainedVariantId,duplicate_variant_id:row.duplicateVariantId,sku:row.sku??'',
@@ -237,6 +254,10 @@ function TargetedProductLinks(){
       reason:row.reason??product.reason??'',
      })))))} download="storeclone-retained-product-preview.csv">Download retained product preview CSV</s-button>
     </>}
+    {retainedBatch&&batchResult&&<s-banner tone="success"
+     heading={batchResult.status==='linked'?'Retained product linked':'Source link already saved'}>
+     WooCommerce product {batchResult.product.wooProductId} · Shopify product {batchResult.product.retained.id.split('/').at(-1)}
+    </s-banner>}
     {task==='link'&&<>
     {plan&&<>
      <s-text>Destination {plan.shop.myshopifyDomain}</s-text>
@@ -289,6 +310,8 @@ function TargetedProductLinks(){
   {connection&&linkedRepair&&<LinkedStockRepair connection={connection} running={running} stop={stop} onBusyChange={setCorrectionBusy}/>}
   {connection&&batch&&(selectedStockPairs?<s-button slot="primary-action" variant="primary" disabled={!!busy||!confirmed}
    onClick={applyStockBatch}>Enable tracking on selected duplicates</s-button>:
+   selectedRetained?<s-button slot="primary-action" variant="primary" disabled={!!busy||!confirmed}
+    onClick={saveRetainedGroup}>Save retained product link</s-button>:
    <s-button slot="primary-action" variant="primary" loading={!!busy}
     disabled={!!busy||!batchInput.trim()} onClick={previewBatch}>{retainedBatch?'Verify retained products':'Preview stock pairs'}</s-button>)}
   {connection&&task==='link'&&(plan&&ready.length?<s-button slot="primary-action" variant="primary" onClick={apply}
@@ -296,6 +319,6 @@ function TargetedProductLinks(){
    <s-button slot="primary-action" variant="primary" disabled={!!busy} loading={!!busy} onClick={preview}>
     {busy==='apply'?'Saving product links':'Preview product links'}
    </s-button>)}
-  <s-button slot="secondary-actions" disabled={stockBatch&&busy==='apply'} onClick={()=>{stop.current=true;globalThis.shopify.close()}}>Close</s-button>
+  <s-button slot="secondary-actions" disabled={batch&&busy==='apply'} onClick={()=>{stop.current=true;globalThis.shopify.close()}}>Close</s-button>
  </s-admin-action>;
 }

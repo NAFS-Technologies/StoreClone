@@ -134,15 +134,23 @@ try{
    const auditShop={...shop,id:'gid://shopify/Shop/1'},catalogStamp='2026-11-29T08:00:00Z';
    const warehouse='gid://shopify/Location/44',inventoryItem='gid://shopify/InventoryItem/87';
    const correctionSku='CORRECT-90',correctionInstall='gid://shopify/AppInstallation/90';
+   const retainedGroupsFixture=targetedLinkAction&&sessionStorage.getItem('mock-retained-groups')==='yes';
    const correctionProduct={id:90,parent_id:0,type:'simple',status:'publish',name:'Stock correction fixture',slug:'stock-correction-primary',sku:correctionSku,
     price:'9.00',regular_price:'10.00',virtual:false,manage_stock:true,stock_quantity:0,stock_status:'outofstock',backorders:'no'};
-   const correctionVariants=[90,91].map((id,index)=>({id:'gid://shopify/ProductVariant/'+id,sku:correctionSku,
-    availableForSale:!!index,inventoryQuantity:0,inventoryPolicy:'DENY',selectedOptions:[{name:'Title',value:'Default Title'}],
-    product:{id:'gid://shopify/Product/'+id,handle:index?'stock-correction-duplicate':correctionProduct.slug,status:'ACTIVE',metafield:null},
-    inventoryItem:{id:'gid://shopify/InventoryItem/'+id,sku:correctionSku,tracked:!index,requiresShipping:true,trackedEditable:{locked:false},
+   const buildCorrectionVariants=source=>[source.id,source.id+1].map((id,index)=>({id:'gid://shopify/ProductVariant/'+id,sku:source.sku,
+    availableForSale:!!index&&!retainedGroupsFixture,inventoryQuantity:0,inventoryPolicy:'DENY',selectedOptions:[{name:'Title',value:'Default Title'}],
+    product:{id:'gid://shopify/Product/'+id,handle:index?source.slug+'-duplicate':source.slug,status:'ACTIVE',metafield:null},
+    inventoryItem:{id:'gid://shopify/InventoryItem/'+id,sku:source.sku,tracked:!index||retainedGroupsFixture,requiresShipping:true,trackedEditable:{locked:false},
      inventoryLevels:{nodes:[{id:'gid://shopify/InventoryLevel/44?inventory_item_id='+id,isActive:true,location:{id:warehouse,isActive:true},
       quantities:['available','committed','damaged','incoming','on_hand','quality_control','reserved','safety_stock'].map(name=>({name,quantity:0}))}],
       pageInfo:{hasNextPage:false,endCursor:null}}}}));
+   const correctionVariants=buildCorrectionVariants(correctionProduct);
+   const correctionGroups=[{source:correctionProduct,variants:correctionVariants}];
+   if(retainedGroupsFixture){
+     const source={...correctionProduct,id:92,name:'Second stock correction fixture',slug:'stock-correction-second',sku:'CORRECT-92'};
+     correctionGroups.push({source,variants:buildCorrectionVariants(source)});
+   }
+   const findCorrectionGroup=(ids)=>correctionGroups.find(({variants})=>JSON.stringify(ids)===JSON.stringify(variants.map(row=>row.id)));
    const exactCount=count=>({count,precision:'EXACT'}),exactOne=exactCount(1);
    const closedPage=nodes=>({nodes,pageInfo:{hasNextPage:false}}),emptyPage=closedPage([]);
    const auditCategory={id:3,name:'Audit category',slug:'audit-category',description:'',image:null,count:1};
@@ -533,7 +541,7 @@ try{
         pageInfo:{hasNextPage:false}
        }};
        else if(query.startsWith('query ProductHandles'))data={products:{nodes:isCollectionFixture()?collectionProducts:isOrderAuditFixture()?[orderCatalogProduct]:
-        targetedLinkAction?[legacy,...correctionVariants.map(row=>row.product)]:isLinkFixture()?[legacy]:[],pageInfo:{hasNextPage:false}}};
+        targetedLinkAction?[legacy,...correctionGroups.flatMap(({variants})=>variants.map(row=>row.product))]:isLinkFixture()?[legacy]:[],pageInfo:{hasNextPage:false}}};
        else if(query.startsWith('query CollectionHandles'))data={collections:{nodes:isCollectionFixture()?[oneCollection]:[],pageInfo:{hasNextPage:false}}};
        else if(query.startsWith('query MappedCollectionMembers'))data={collection:{...oneCollection,products:{nodes:collectionMembers,pageInfo:{hasNextPage:false}}}};
        else if(query.startsWith('query StoreCloneCollectionMembers')){
@@ -549,9 +557,9 @@ try{
          collectionMembers.push({id:selections[0].productId});writes.push({updated:id});
          data={collectionUpdate:{collection:{id},job:null,userErrors:[]}};
        }
-       else if(targetedLinkAction&&query.startsWith('query CutoverProduct')&&variables.id===correctionVariants[0].product.id){
-         const retained=correctionVariants[0];
-         data={product:{...retained.product,title:correctionProduct.name,updatedAt:catalogStamp,variants:closedPage([retained])}};
+       else if(targetedLinkAction&&query.startsWith('query CutoverProduct')&&correctionGroups.some(({variants})=>variants[0].product.id===variables.id)){
+         const {source,variants:[retained]}=correctionGroups.find(({variants})=>variants[0].product.id===variables.id);
+         data={product:{...retained.product,title:source.name,updatedAt:catalogStamp,variants:closedPage([retained])}};
        }
        else if(query.startsWith('query CutoverProduct')){
          if(exactMappedPreview&&variables.id!==legacy.id)throw Error('Unexpected mapped product detail');
@@ -596,20 +604,23 @@ try{
           location:{id:warehouse,name:'Audit warehouse',isActive:true}};
        }
        else if(targetedLinkAction&&query.startsWith('query StoreCloneDuplicateTrackingOwners')){
-         if(variables.q!=='sku:"'+correctionSku+'"')throw Error('Unexpected duplicate SKU search');
+         const group=correctionGroups.find(({source})=>variables.q==='sku:"'+source.sku+'"');
+         if(!group)throw Error('Unexpected duplicate SKU search');
          data={shop:{id:auditShop.id,myshopifyDomain:auditShop.myshopifyDomain},currentAppInstallation:{id:correctionInstall},
-          productVariants:closedPage(correctionVariants.map(({id,sku,product})=>({id,sku,product:{id:product.id}})))};
+          productVariants:closedPage(group.variants.map(({id,sku,product})=>({id,sku,product:{id:product.id}})))};
        }
        else if(targetedLinkAction&&query.startsWith('query StoreCloneStockTrackingEvidence')){
          const exact=variables.ids.length===1&&variables.ids[0]===correctionVariants[1].id;
-         if(!exact&&JSON.stringify(variables.ids)!==JSON.stringify(correctionVariants.map(row=>row.id)))throw Error('Unexpected duplicate evidence target');
+         const variants=exact?[correctionVariants[1]]:findCorrectionGroup(variables.ids)?.variants;
+         if(!variants)throw Error('Unexpected duplicate evidence target');
          if(exact)linkedStockReads.push(variables.ids[0]);
-         data={shop:{id:auditShop.id,myshopifyDomain:auditShop.myshopifyDomain},nodes:exact?[correctionVariants[1]]:correctionVariants};
+         data={shop:{id:auditShop.id,myshopifyDomain:auditShop.myshopifyDomain},nodes:variants};
        }
        else if(targetedLinkAction&&query.startsWith('query StoreCloneRetainedLinkBarcodes')){
-         if(JSON.stringify(variables.ids)!==JSON.stringify(correctionVariants.map(row=>row.id)))throw Error('Unexpected retained barcode check');
+         const group=findCorrectionGroup(variables.ids);
+         if(!group)throw Error('Unexpected retained barcode check');
          data={shop:{id:auditShop.id,myshopifyDomain:auditShop.myshopifyDomain},currentAppInstallation:{id:correctionInstall},
-          nodes:correctionVariants.map(({id,sku})=>({id,sku,barcode:null,barcodes:closedPage([])}))};
+          nodes:group.variants.map(({id,sku})=>({id,sku,barcode:null,barcodes:closedPage([])}))};
        }
        else if(targetedLinkAction&&query.startsWith('mutation StoreCloneEnableDuplicateTracking')){
          const duplicate=correctionVariants[1];
@@ -620,8 +631,9 @@ try{
          writes.push({tracking:variables.id});
          data={inventoryItemUpdate:{inventoryItem:{id:variables.id,tracked:true},userErrors:[]}};
        }
-       else if(targetedLinkAction&&query.startsWith('mutation StoreCloneLinkSource')&&variables.fields[0]?.ownerId===correctionVariants[0].product.id){
-         const retained=correctionVariants[0],duplicate=correctionVariants[1],value=JSON.stringify(['https://source.example.com','woo:90']);
+       else if(targetedLinkAction&&query.startsWith('mutation StoreCloneLinkSource')&&correctionGroups.some(({variants})=>variants[0].product.id===variables.fields[0]?.ownerId)){
+         const {source,variants:[retained,duplicate]}=correctionGroups.find(({variants})=>variants[0].product.id===variables.fields[0].ownerId);
+         const value=JSON.stringify(['https://source.example.com','woo:'+source.id]);
          const expected={ownerId:retained.product.id,namespace:'$app',key:'storeclone_source_identity',type:'json',value,compareDigest:null};
          if(JSON.stringify(variables.fields)!==JSON.stringify([expected])||retained.product.metafield||!duplicate.inventoryItem.tracked)
            throw Error('Unexpected retained source link');
@@ -882,12 +894,13 @@ try{
        }
        if(targetedLinkAction){
          const {pathname,searchParams,origin}=new URL(url),include=searchParams.get('include');
-         if((include==='90'||searchParams.get('sku')===correctionSku)&&origin==='https://source.example.com'&&
+         const matchedSource=correctionGroups.find(({source})=>include===String(source.id)||searchParams.get('sku')===source.sku)?.source;
+         if(matchedSource&&origin==='https://source.example.com'&&
             pathname==='/wp-json/wc/v3/products'&&opts.method==='GET'&&opts.credentials==='omit'&&opts.redirect==='error'){
-           if(linkedStockReads.length&&opts.cache==='no-store')linkedStockReads.push(include?'woo:'+include:'sku:'+correctionSku);
-           if(include==='90')return Response.json([correctionProduct],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+           if(linkedStockReads.length&&opts.cache==='no-store')linkedStockReads.push(include?'woo:'+include:'sku:'+matchedSource.sku);
+           if(include)return Response.json([matchedSource],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
            if(searchParams.get('context')!=='edit'||searchParams.get('status')!=='any')throw Error('Incomplete source SKU lookup');
-           return Response.json([{id:90,parent_id:0,sku:correctionSku}],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+           return Response.json([{id:matchedSource.id,parent_id:0,sku:matchedSource.sku}],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
          }
          if(origin!=='https://source.example.com'||pathname!=='/wp-json/wc/v3/products'||opts.method!=='GET'||opts.credentials!=='omit'||opts.redirect!=='error'||
             (include!==null&&include!=='87,89')||searchParams.get('page')!=='1'||searchParams.get('per_page')!=='100'||searchParams.get('orderby')!=='id'||searchParams.get('order')!=='asc')
@@ -1384,6 +1397,7 @@ try{
  assert.deepEqual(retainedBatchCsv,[{woo_product_id:'90',retained_product_id:'gid://shopify/Product/90',
   retained_variant_id:'gid://shopify/ProductVariant/90',duplicate_variant_id:'gid://shopify/ProductVariant/91',
   sku:'CORRECT-90',product_status:'corrections_required',full_product_verified:'true',tracking_status:'correction_required',reason:''}]);
+ assert.equal(await retainedBatchPanel.locator('s-checkbox[label="Select retained product for WooCommerce product 90"]').count(),0);
  assert.equal(await retainedBatchPanel.getByText('Save retained product link',{exact:true}).count(),0);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{linked:expectedProductId}]);
  await field('Task','correct');
@@ -1490,6 +1504,50 @@ try{
  assert.equal(await linkedConfirm.count(),0);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{tracking:'gid://shopify/InventoryItem/91'}]);
  assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.mutations.map(row=>row.name)),['StoreCloneEnableDuplicateTracking']);
+ await page.evaluate(()=>sessionStorage.setItem('mock-retained-groups','yes'));
+ await page.reload();await heading('Link WooCommerce products by ID');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await field('Task','retain-batch');
+ await field('Duplicate stock variant pairs','90,90,91\n92,92,93');
+ await action('Verify retained products');
+ await retainedBatchPanel.getByText('2 verified · 0 need review',{exact:true}).waitFor({state:'attached'});
+ const chooseFirstGroup='Select retained product for WooCommerce product 90';
+ const chooseSecondGroup='Select retained product for WooCommerce product 92';
+ const firstGroup=retainedBatchPanel.locator('s-checkbox[label="'+chooseFirstGroup+'"]');
+ const secondGroup=retainedBatchPanel.locator('s-checkbox[label="'+chooseSecondGroup+'"]');
+ const groupConfirmLabel='I confirm saving the selected WooCommerce source link';
+ const groupConfirm=retainedBatchPanel.locator('s-checkbox[label="'+groupConfirmLabel+'"]');
+ const saveRetainedGroup=retainedBatchPanel.getByText('Save retained product link',{exact:true});
+ assert.equal(await firstGroup.evaluate(el=>el.checked),false);
+ assert.equal(await secondGroup.evaluate(el=>el.checked),false);
+ assert.equal(await groupConfirm.count(),0);
+ assert.equal(await saveRetainedGroup.count(),0);
+ await field(chooseFirstGroup,true);
+ assert.equal(await saveRetainedGroup.evaluate(el=>el.disabled),true);
+ await field(groupConfirmLabel,true);
+ assert.equal(await saveRetainedGroup.evaluate(el=>el.disabled),false);
+ await field(chooseSecondGroup,true);
+ assert.equal(await firstGroup.evaluate(el=>el.checked),false);
+ assert.equal(await secondGroup.evaluate(el=>el.checked),true);
+ assert.equal(await groupConfirm.evaluate(el=>el.checked),false);
+ assert.equal(await saveRetainedGroup.evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.mutations),[]);
+ await field(groupConfirmLabel,true);
+ await action('Save retained product link');
+ await retainedBatchPanel.locator('s-banner[heading="Retained product linked"]').waitFor({state:'attached'});
+ assert.equal(await firstGroup.count(),0);
+ assert.equal(await secondGroup.count(),0);
+ assert.equal(await groupConfirm.count(),0);
+ assert.equal(await saveRetainedGroup.count(),0);
+ const groupedProductId='gid://shopify/Product/92';
+ const groupedProductMarker=JSON.stringify(['https://source.example.com','woo:92']);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[{linked:groupedProductId}]);
+ assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.mutations),[{name:'StoreCloneLinkSource',fields:[{
+  ownerId:groupedProductId,namespace:'$app',key:'storeclone_source_identity',type:'json',compareDigest:null,value:groupedProductMarker,
+ }]}]);
+ await page.evaluate(()=>sessionStorage.removeItem('mock-retained-groups'));
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);
  await page.goto(base+'/catalog-audit');
