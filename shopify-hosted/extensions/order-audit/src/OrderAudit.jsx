@@ -151,7 +151,8 @@ function OrderAudit() {
           cause.code === 'SOURCE_CHANGED' ? 'WooCommerce orders changed during verification. The full report could not be verified.' :
           contactPreview ? 'The order contact recovery preview could not finish. Try again.' :
           cause.message || 'The order audit could not finish.',
-        witnessFile: filteredWindow && cause.code === 'FILTER_PARTITION_UNCORROBORATED' ? cause.witnessFile : undefined,
+        witnessFile: (filteredWindow && cause.code === 'FILTER_PARTITION_UNCORROBORATED' ||
+          censusWindow && cause.code === 'ORDER_CENSUS_DRIFT') ? cause.witnessFile : undefined,
       });
     } finally {
       running.current = false;
@@ -224,6 +225,7 @@ function OrderAudit() {
         </> : censusWindow ? <>
           <s-text>{report.count} modified {report.count === 1 ? 'order' : 'orders'} verified · {report.sourceTotal} starting {report.sourceTotal === 1 ? 'order' : 'orders'} rechecked</s-text>
           <s-text>Highest starting WooCommerce order ID {report.sourceUpperId}</s-text>
+          {report.outsideWindowRevisionChanges > 0 && <s-text>Outside the window, {report.outsideWindowRevisionChanges} starting {report.outsideWindowRevisionChanges === 1 ? 'order had a changed revision' : 'orders had changed revisions'}. The observed timestamps stayed on the same side of the window.</s-text>}
         </> : orderWindow ? <s-text>{report.count} modified orders verified · {report.pages} pages per pass · {report.sourceTotal} source orders · WooCommerce {report.sourceVersion} HPOS</s-text> : references ? <>
           <s-text>{report.orderCount} Shopify orders checked · {report.lineCount} order lines checked · {report.matchingOrderCount} orders with matching references</s-text>
           <s-text>{report.unlinkedSkuLineCount} unlinked lines with matching SKUs · {report.otherVariantSkuLineCount} lines with matching SKUs on other variants</s-text>
@@ -254,7 +256,7 @@ function OrderAudit() {
         {report?.files.length > 1 && <s-select label={feeFootprint ? 'Order fee CSV file' : nativeReferences ? 'Order reference CSV file' : linePreview ? 'Order line CSV file' : 'Order audit CSV file'} value={String(part)} onChange={event => setPart(Number(event.currentTarget.value))}>
           {report.files.map((row, index) => <s-option key={row.name} value={String(index)}>File {index + 1} · {row.rows} {nativeReferences || linePreview ? 'order lines' : 'orders'}</s-option>)}
         </s-select>}
-        <s-button href={href} download={file.name}>{witnessFile ? 'Download date filter mismatch CSV' : exactMoney ? 'Download order totals CSV' : feeFootprint ? 'Download order fee CSV' : orderWindow ? 'Download order window CSV' : shopifyLines ? 'Download Shopify order line references CSV' : references ? 'Download order reference CSV' : linePreview ? 'Download order line CSV' : 'Download order audit CSV'}</s-button>
+        <s-button href={href} download={file.name}>{witnessFile ? (censusWindow ? 'Download census mismatch CSV' : 'Download date filter mismatch CSV') : exactMoney ? 'Download order totals CSV' : feeFootprint ? 'Download order fee CSV' : orderWindow ? 'Download order window CSV' : shopifyLines ? 'Download Shopify order line references CSV' : references ? 'Download order reference CSV' : linePreview ? 'Download order line CSV' : 'Download order audit CSV'}</s-button>
       </>}
     </s-stack>
     {canAudit && <s-button slot="primary-action" variant="primary" disabled={busy && !pausedRead || references && !referenceIds.trim() || sourceIdScope && !sourceOrderIds.trim() || orderWindow && (!modifiedAfter.trim() || !modifiedBefore.trim())} loading={busy && !pausedRead} onClick={pausedRead ? retryRead : audit}>

@@ -942,7 +942,9 @@ try{
            sessionStorage.setItem('mock-order-window',String(Number(windowCensusFailures)-1));
            throw TypeError('Synthetic temporary network outage');
          }
-         const sorted=head?[absent,present]:[present,absent];
+         if(!head&&windowCensusFailures==='drift')sessionStorage.setItem('mock-order-window','drift-recheck');
+         const first=windowCensusFailures==='drift-recheck'?{...present,date_modified_gmt:'2020-01-02T12:00:00.500'}:present;
+         const sorted=head?[absent,present]:[first,absent];
          const rows=sorted.slice(0,size).map(({id,date_modified_gmt})=>({id,date_modified_gmt}));
          return Response.json(rows,{headers:{'X-WP-Total':String(sorted.length),'X-WP-TotalPages':String(Math.ceil(sorted.length/size))}});
        }
@@ -2162,12 +2164,28 @@ try{
  const exactCensusReads=await page.evaluate(start=>window.__orderSourceReads.slice(start),beforeExactCensus);
  assert.deepEqual(exactCensusReads,Array(7).fill({fields:'id,date_modified_gmt',include:null}));
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.evaluate(()=>sessionStorage.setItem('mock-order-window','drift'));
+ await action('Audit exact order IDs');
+ const censusMismatchDownload=page.locator('s-button[download="storeclone-order-census-drift.csv"]').filter({hasText:'Download census mismatch CSV'});
+ await censusMismatchDownload.waitFor({state:'attached'});
+ assert.equal(await exactWindowDownload.count(),0);
+ const [{starting_count,observed_count,...censusMismatch},...extraMismatches]=await csvRows(censusMismatchDownload);
+ assert.deepEqual(extraMismatches,[]);
+ assert.deepEqual(censusMismatch,{
+  reason:'in_window_revision_changed',phase:'verify',ordinal:'1',
+  reference_order_id:'73',observed_order_id:'73',
+  reference_modified_utc:'2020-01-02T12:00:00.000Z',observed_modified_utc:'2020-01-02T12:00:00.500Z',
+ });
+ assert.match(starting_count,/^\d*$/);
+ assert.match(observed_count,/^\d*$/);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await page.evaluate(()=>{
   sessionStorage.removeItem('mock-order-window');
   sessionStorage.removeItem('mock-order-contact-preview');
   sessionStorage.setItem('mock-order-filter','yes');
  });
  await field('Orders to audit','filtered-window');
+ await censusMismatchDownload.waitFor({state:'detached'});
  await field('Modified from (UTC, inclusive)','2020-01-02T12:00:00.001Z');
  await field('Modified before (UTC, exclusive)','2020-01-02T12:00:01.500Z');
  await action('Check WooCommerce date filter');

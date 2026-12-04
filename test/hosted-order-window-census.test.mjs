@@ -58,6 +58,46 @@ test('pins the sparse ascending ID cohort, verifies all revisions and excludes h
   assert.deepEqual(progress,['source','verify'].flatMap(phase=>[100,200,230].map(done=>({phase,done,total:230}))));
 });
 
+test('accepts and counts distinct orders whose revisions stay outside the closed window', async () => {
+  const initial = records(210,beforeWindow);
+  initial[1] = row(6,start);
+  initial[2] = row(9,end);
+  initial[209] = row(630,end);
+  const revised = initial.map((entry,index)=>index===0 ? row(3,'2026-01-01T23:55:00') :
+    index===2 || index===209 ? row(entry.id,'2026-01-02T00:16:00') : entry);
+  const run = fixture(initial,({pass,reply})=>pass===1 ? reply(revised) : undefined);
+  const report = await prepareExactOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher});
+  assert.equal(report.outsideWindowRevisionChanges,3);
+  assert.equal(report.count,1);
+  assert.match(report.files[0].csv,/"6","2026-01-02T00:00:00.000Z"/);
+});
+
+function driftWitness(error, reason, phase, ordinal, ...evidence) {
+  assert.equal(error.code,'ORDER_CENSUS_DRIFT');
+  assert.equal(error.files,undefined);
+  const {name,rows,csv} = error.witnessFile;
+  assert.equal(name,'storeclone-order-census-drift.csv');
+  assert.equal(rows,1);
+  assert.ok(csv.includes([reason,phase,ordinal,...evidence].map(value=>`"${value}"`).join(',')),csv);
+  assert.doesNotMatch(csv,/fixture-private|@example|ck_|cs_/i);
+  return true;
+}
+
+test('witnesses membership crossings and changed in-window revisions without releasing result rows', async t => {
+  for (const [initialTime,revisedTime,reason] of [
+    [beforeWindow,start,'window_membership_changed'],
+    [inside,end,'window_membership_changed'],
+    [beforeWindow,end,'window_membership_changed'],
+    [start,inside,'in_window_revision_changed'],
+  ]) await t.test(`${initialTime} to ${revisedTime}`,async()=>{
+    const initial = [row(3,initialTime),row(6,beforeWindow)];
+    const revised = [row(3,revisedTime),initial[1]];
+    const run = fixture(initial,({pass,reply})=>pass===2 ? reply(revised) : undefined);
+    await assert.rejects(prepareExactOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),error=>
+      driftWitness(error,reason,'verify',1,3,3,new Date(initialTime+'Z').toISOString(),new Date(revisedTime+'Z').toISOString()));
+  });
+});
+
 test('rejects incomplete pages, invalid revisions and same-count cohort drift', async t => {
   const initial = records(210,beforeWindow);
   const edited = (index,value) => initial.map((entry,i)=>i===index?value:entry);
@@ -66,10 +106,14 @@ test('rejects incomplete pages, invalid revisions and same-count cohort drift', 
     ['missing count',({head})=>head?Response.json([initial.at(-1)]):undefined,/complete order page/],
     ['partial HTTP response',({head})=>head?new Response(null,{status:206}):undefined,/206/],
     ['duplicated ID across pages',({pass,page,reply})=>pass===1&&page===2?reply(edited(100,initial[99])):undefined,/changed/],
-    ['replacement preserving count and maximum',({pass,page,reply})=>pass===2&&page===1?reply(edited(0,row(4,beforeWindow))):undefined,/changed/],
-    ['noncandidate revision change',({pass,page,reply})=>pass===2&&page===1?reply(edited(0,row(3,'2026-01-01T23:55:00'))):undefined,/changed/],
-    ['revision at highest starting ID changed',({head,reply})=>head?reply(edited(209,row(630,start))):undefined,/changed/],
-    ['invalid calendar date',({pass,page,reply})=>pass===1&&page===1?reply(edited(0,row(3,'2026-02-31T00:00:00'))):undefined,/invalid order revision/],
+    ['replacement preserving count and maximum',({pass,page,reply})=>pass===2&&page===1?reply(edited(0,row(4,beforeWindow))):undefined,
+      error=>driftWitness(error,'order_id_changed','verify',1,3,4)],
+    ['revision at highest starting ID changed',({head,reply})=>head?reply(edited(209,row(630,start))):undefined,
+      error=>driftWitness(error,'window_membership_changed','source',210,630,630)],
+    ['invalid calendar date',({pass,page,reply})=>pass===1&&page===1?reply(edited(0,row(3,'2026-02-31T00:00:00'))):undefined,
+      error=>driftWitness(error,'invalid_revision','source',1,'',3,'','')],
+    ['count shrinkage',({pass,page,reply})=>pass===2&&page===1?reply(initial.slice(1)):undefined,
+      error=>driftWitness(error,'starting_count_shrank','verify',1,'','','','',210,209)],
     ['extra ID below pinned ceiling',({pass,reply})=>pass===1?reply([row(2,start),...initial]):undefined,/changed/],
   ]) await t.test(label,async()=>{
     const run = fixture(initial,alter);
@@ -295,17 +339,17 @@ function resumableCensusFixture(initial, alter = () => {}, fields = feeFields) {
 
 const retryableResponse = () => new Response(null,{status:503});
 
-test('resumes the exact census from a verified boundary and rejects drained revision drift', {concurrency:4,timeout:12_000}, async t => {
-  await Promise.all(['source','verify'].flatMap(failingPhase=>[false,true].map(drift=>
-    t.test(`${failingPhase} ${drift ? 'revision drift' : 'clean retry'}`,async()=>{
+test('resumes the exact census and checks drained revisions before and after Retry', {concurrency:6,timeout:12_000}, async t => {
+  await Promise.all(['source','verify'].flatMap(failingPhase=>['stable','older','crossed'].map(caseName=>
+    t.test(`${failingPhase} ${caseName}`,async()=>{
       const initial = records(410,beforeWindow);
       initial[0] = row(3,inside);
-      const revised = initial.map((entry,index)=>index===300 ? row(entry.id,inside) : entry);
+      const revised = initial.map((entry,index)=>index===300 ? row(entry.id,caseName==='older' ? '2026-01-01T23:55:00' : inside) : entry);
       const prefix = Promise.withResolvers(), offers = [];
       const run = resumableCensusFixture(initial,({phase,kind,page,size,reply})=>{
         if (phase!==failingPhase || kind!=='page' || size!==100 || offers.length) return;
         if (page===3) return prefix.promise.then(retryableResponse);
-        if (page===4 && drift) return reply(revised);
+        if (page===4 && caseName!=='stable') return reply(revised);
       },'id,date_modified_gmt');
       const result = prepareExactOrderWindowAuditCsv(conn,{
         ...range,fetcher:run.fetcher,
@@ -316,8 +360,8 @@ test('resumes the exact census from a verified boundary and rejects drained revi
         onRetry:async details=>{offers.push(details);return true;},
       });
       const expectedOffer = {phase:failingPhase,page:3,done:200,total:410};
-      if (drift) {
-        await assert.rejects(result,/IDs or revisions changed/);
+      if (caseName==='crossed') {
+        await assert.rejects(result,error=>driftWitness(error,'window_membership_changed',failingPhase,301,903,903));
         assert.deepEqual(offers,failingPhase==='source' ? [expectedOffer] : []);
         return;
       }
@@ -326,10 +370,43 @@ test('resumes the exact census from a verified boundary and rejects drained revi
       assert.equal(report.sourceTotal,410);
       assert.equal(report.sourceUpperId,1230);
       assert.equal(report.count,1);
+      assert.equal(report.outsideWindowRevisionChanges,caseName==='older' ? 1 : undefined);
       assert.match(report.files[0].csv,/"3","2026-01-02T00:11:12.345Z"/);
       assert.equal(run.reads.filter(read=>read.kind==='head').length,1);
       assert.deepEqual(run.reads.filter(read=>read.phase===failingPhase && read.size===50).map(read=>read.page),[5,6]);
     }))));
+});
+
+test('checks committed boundaries and retains the first half of an interrupted split', {concurrency:3,timeout:12_000}, async t => {
+  await Promise.all(['same side','boundary changed','split changed'].map(outcome=>t.test(outcome,async()=>{
+    const initial = records(211,beforeWindow);
+    initial[1] = row(6,start);
+    const revised = initial.slice();
+    revised[0] = row(3,'2026-01-01T23:55:00');
+    if (outcome==='boundary changed') revised[1] = row(6,inside);
+    revised[100] = row(303,outcome==='split changed' ? inside : '2026-01-01T23:55:00');
+    const offers = [];
+    const run = resumableCensusFixture(initial,({phase,kind,page,size,reply})=>{
+      if (phase!=='source' || kind!=='page') return;
+      if (size===100 && page===2 && !offers.length || size===50 && page===4 && offers.length===1) return retryableResponse();
+      if (size===100 && page===1 && offers.length || size===50 && page===3 && offers.length===1) return reply(revised);
+    },'id,date_modified_gmt');
+    const result = prepareExactOrderWindowAuditCsv(conn,{
+      ...range,fetcher:run.fetcher,progress:run.onProgress,onRetry:async details=>{offers.push(details);return true;},
+    });
+    if (outcome==='boundary changed') {
+      await assert.rejects(result,error=>driftWitness(error,'in_window_revision_changed','source',2,6,6));
+      assert.equal(offers.length,1);
+    } else if (outcome==='split changed') {
+      await assert.rejects(result,error=>driftWitness(error,'window_membership_changed','source',101,303,303));
+      assert.equal(offers.length,2);
+    } else {
+      const report = await result;
+      assert.equal(report.outsideWindowRevisionChanges,2);
+      assert.equal(report.count,1);
+      assert.equal(offers.length,2);
+    }
+  })));
 });
 
 test('resumes both full fee footprint passes at the same pinned cohort after temporary loss', {timeout:15_000}, async () => {

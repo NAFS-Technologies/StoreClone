@@ -25,6 +25,19 @@ function utcTime(value) {
   return Number.isFinite(time) && new Date(time).toISOString() === canonical ? time : NaN;
 }
 
+function censusDrift(reason, phase, ordinal, [referenceId, referenceTime] = [], [observedId, observedTime] = [], startingCount, observedCount) {
+  const iso = time => Number.isFinite(time) ? new Date(time).toISOString() : '';
+  const csv = exportCsv([{
+    reason,phase,ordinal,
+    reference_order_id:positiveId(referenceId) ? referenceId : '',
+    observed_order_id:positiveId(observedId) ? observedId : '',
+    reference_modified_utc:iso(referenceTime),observed_modified_utc:iso(observedTime),
+    starting_count:startingCount,observed_count:observedCount,
+  }]);
+  const error = reason === 'invalid_revision' ? Error('WooCommerce returned an invalid order revision.') : changed();
+  return Object.assign(error,{code:'ORDER_CENSUS_DRIFT',witnessFile:{name:'storeclone-order-census-drift.csv',csv,rows:1}});
+}
+
 function orderReader(conn, fetcher, stop, fields, recover = false) {
   const source = connection(conn.url, conn.key, conn.secret);
   const checkStop = () => { if (stop()) throw stopped(); };
@@ -95,43 +108,67 @@ function feeState([,startingTime,startingFees], [,time,fees]) {
   return fees ? 'present' : 'absent';
 }
 
-async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false, onRetry) {
+async function readPinnedCohort({readPage,checkStop}, progress, onRetry, window) {
+  const scanFees = !window, outsideChanges = window && new Set();
+  const drift = (phase, reason, ...evidence) => scanFees ? changed() : censusDrift(reason,phase,...evidence);
   const head = await readPage(1,1,'desc');
   const sourceTotal = head.total, sourceUpperId = head.body[0]?.id ?? 0;
   const upperTime = utcTime(head.body[0]?.date_modified_gmt);
-  if (sourceTotal && (!positiveId(sourceUpperId) || sourceTotal > sourceUpperId || !Number.isFinite(upperTime))) {
-    throw Error('WooCommerce did not return a valid starting order ID and revision.');
+  const validUpperId = positiveId(sourceUpperId) && sourceTotal <= sourceUpperId;
+  if (sourceTotal && (!validUpperId || !Number.isFinite(upperTime))) {
+    const reason = validUpperId ? 'invalid_revision' : 'invalid_starting_order_id';
+    throw scanFees ? Error('WooCommerce did not return a valid starting order ID and revision.') :
+      drift('head',reason,sourceTotal,undefined,[sourceUpperId,upperTime]);
   }
   const pages = Math.ceil(sourceTotal / PAGE), cohort = [], splitPages = new Set();
   const headFeeProjection = scanFees && sourceTotal ? feeProjection(head.body[0]) : null;
+  const side = time => time < window.after ? -1 : time >= window.before ? 1 : 0;
 
-  async function pinnedFragment(page, size = PAGE, offset = 0) {
+  function compareWindow(phase, ordinal, reference, observed) {
+    if (reference?.[0] !== observed[0]) throw drift(phase,'order_id_changed',ordinal,reference,observed);
+    if (reference[1] === observed[1]) return;
+    const section = side(reference[1]);
+    if (section !== side(observed[1])) throw drift(phase,'window_membership_changed',ordinal,reference,observed);
+    if (!section) throw drift(phase,'in_window_revision_changed',ordinal,reference,observed);
+    outsideChanges.add(observed[0]);
+  }
+
+  async function pinnedFragment(phase, page, size = PAGE, offset = 0) {
     const start = (page - 1)*PAGE + offset;
     // Native page numbers depend on the requested size; the logical position never changes.
     const {body,total} = await readPage(start / size + 1,size,'asc');
     const expected = Math.min(size,sourceTotal - start);
-    if (total < sourceTotal || body.length < expected) throw changed();
+    if (total < sourceTotal || body.length < expected) {
+      throw drift(phase,'starting_count_shrank',start+1,undefined,undefined,sourceTotal,total);
+    }
     const rows = [];
     let previous = 0;
     for (const [index,row] of body.entries()) {
-      const id = row?.id;
-      if (!positiveId(id) || id <= previous || (id <= sourceUpperId) !== (index < expected)) throw changed();
+      const id = row?.id, ordinal = start + index + 1;
+      if (!positiveId(id)) throw drift(phase,'invalid_order_id',ordinal);
+      if (id <= previous) throw drift(phase,'order_rank_changed',ordinal,[previous],[id]);
+      if ((id <= sourceUpperId) !== (index < expected)) throw drift(phase,'order_rank_changed',ordinal,[sourceUpperId],[id]);
       previous = id;
       if (index < expected) {
         const projection = scanFees ? feeProjection(row) : [id,utcTime(row.date_modified_gmt)];
-        if (!scanFees && !Number.isFinite(projection[1])) throw Error('WooCommerce returned an invalid order revision.');
+        if (!scanFees) {
+          if (!Number.isFinite(projection[1])) throw drift(phase,'invalid_revision',ordinal,undefined,projection);
+          if (ordinal === sourceTotal) compareWindow(phase,ordinal,[sourceUpperId,upperTime],projection);
+        }
         rows.push(projection);
       }
     }
     return rows;
   }
 
-  async function splitPinnedPage(page, observe) {
+  async function splitPinnedPage(phase, page, observe) {
     const rows = [];
     const expected = Math.min(PAGE,sourceTotal - (page - 1)*PAGE);
     for (let offset=0; offset<expected; offset+=SPLIT_PAGE) {
-      const fragment = await pinnedFragment(page,SPLIT_PAGE,offset);
-      if (offset && rows.at(-1)[0] >= fragment[0][0]) throw changed();
+      const fragment = await pinnedFragment(phase,page,SPLIT_PAGE,offset);
+      if (offset && rows.at(-1)[0] >= fragment[0][0]) {
+        throw drift(phase,'order_rank_changed',(page-1)*PAGE+offset+1,rows.at(-1),fragment[0]);
+      }
       observe(fragment,offset);
       rows.push(...fragment);
     }
@@ -140,15 +177,15 @@ async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false
 
   async function scan(phase) {
     const pending = [], drained = new Map();
-    let page = 1, next = 1, active = 0, halted = false, scanned = 0, lastId = 0, lastTime, lastCommitted;
+    let page = 1, next = 1, active = 0, halted = false, scanned = 0, lastId = 0, lastCommitted;
     function refill() {
       while (!halted && next <= pages && active < 4 && pending.length < 8) pending.push(request(next++));
     }
     async function request(index) {
       active++;
       try {
-        const rows = splitPages.has(index) ? await splitPinnedPage(index,(fragment,offset)=>rememberRows(index,fragment,offset)) :
-          await pinnedFragment(index);
+        const rows = splitPages.has(index) ? await splitPinnedPage(phase,index,(fragment,offset)=>rememberRows(index,fragment,offset)) :
+          await pinnedFragment(phase,index);
         return [true,rows];
       }
       catch (error) { halted = true; return [false,error]; }
@@ -163,11 +200,14 @@ async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false
       for (const [relative,row] of rows.entries()) {
         const ordinal = offset + relative, [id] = row, earlier = previous.rows[ordinal];
         const source = phase === 'verify' ? cohort[start+ordinal] : undefined;
-        if (earlier && earlier[0] !== id || phase === 'verify' && source?.[0] !== id) throw changed();
-        if (!scanFees) {
-          if (earlier && earlier[1] !== row[1] || source && source[1] !== row[1]) throw changed();
-        } else if (earlier && feeState(earlier,row) === 'unverified' ||
-            source && feeState(source,row) === 'unverified') previous.uncertain.add(id);
+        if (scanFees) {
+          if (earlier && earlier[0] !== id || phase === 'verify' && source?.[0] !== id) throw changed();
+          if (earlier && feeState(earlier,row) === 'unverified' ||
+              source && feeState(source,row) === 'unverified') previous.uncertain.add(id);
+        } else {
+          if (earlier) compareWindow(phase,start+ordinal+1,earlier,row);
+          if (phase === 'verify') compareWindow(phase,start+ordinal+1,source,row);
+        }
         previous.rows[ordinal] ??= row;
       }
       // Preserve even a successful first half when the second half loses its response.
@@ -178,16 +218,21 @@ async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false
       if (!lastCommitted) return;
       const boundary = page - 1;
       function compare(fragment, offset = 0) {
-        if (!sameJson(lastCommitted.slice(offset,offset + fragment.length),fragment)) throw changed();
+        if (scanFees) {
+          if (!sameJson(lastCommitted.slice(offset,offset + fragment.length),fragment)) throw changed();
+        } else for (const [relative,row] of fragment.entries()) {
+          const index = offset + relative;
+          compareWindow(phase,(boundary-1)*PAGE+index+1,lastCommitted[index],row);
+        }
       }
       if (!splitPages.has(boundary)) {
-        try { compare(await pinnedFragment(boundary)); return; }
+        try { compare(await pinnedFragment(phase,boundary)); return; }
         catch (error) {
           if (!(error instanceof RecoverableOrderRead)) throw error;
           splitPages.add(boundary);
         }
       }
-      await splitPinnedPage(boundary,compare);
+      await splitPinnedPage(phase,boundary,compare);
     }
     async function resume() {
       halted = true;
@@ -201,7 +246,10 @@ async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false
         const rows = ok ? value : drained.get(index)?.rows;
         if (!rows?.length) continue;
         const isCompleteTail = index === pages && rows.length === sourceTotal - (index - 1)*PAGE;
-        if (rows[0][0] <= observedId || isCompleteTail && rows.at(-1)[0] !== sourceUpperId) throw changed();
+        if (rows[0][0] <= observedId) throw drift(phase,'order_rank_changed',(index-1)*PAGE+1,[observedId],rows[0]);
+        if (isCompleteTail && rows.at(-1)[0] !== sourceUpperId) {
+          throw drift(phase,'order_id_changed',sourceTotal,[sourceUpperId,upperTime],rows.at(-1));
+        }
         if (ok) rememberRows(index,rows);
         observedId = rows.at(-1)[0];
       }
@@ -233,25 +281,27 @@ async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false
         }
         const uncertain = drained.has(page) ? rememberRows(page,value) : null;
         for (const row of value) {
-          const [id,time] = row;
-          if (id <= lastId) throw changed();
+          const [id] = row;
+          if (id <= lastId) throw drift(phase,'order_rank_changed',scanned+1,[lastId],row);
           if (phase === 'source') cohort.push(uncertain?.has(id) ? [...row,true] : row);
           else {
             const first = cohort[scanned];
-            if (first?.[0] !== id || !scanFees && first[1] !== time) throw changed();
             if (scanFees) {
+              if (first?.[0] !== id) throw changed();
               const conflicting = uncertain?.has(id) || first[3] ||
                 id === sourceUpperId && feeState(headFeeProjection,row) === 'unverified';
               cohort[scanned] = [id,conflicting ? 'unverified' : feeState(first,row)];
-            }
+            } else compareWindow(phase,scanned+1,first,row);
           }
           lastId = id;
-          lastTime = time;
           scanned++;
         }
         pending.shift();
         drained.delete(page);
-        if (page === pages && (scanned !== sourceTotal || lastId !== sourceUpperId || !scanFees && lastTime !== upperTime)) throw changed();
+        if (page === pages) {
+          if (scanned !== sourceTotal) throw drift(phase,'starting_count_changed',scanned,undefined,undefined,sourceTotal,scanned);
+          if (lastId !== sourceUpperId) throw drift(phase,'order_id_changed',sourceTotal,[sourceUpperId,upperTime],value.at(-1));
+        }
         if (onRetry) lastCommitted = value;
         progress({phase,done:scanned,total:sourceTotal});
         page++;
@@ -266,7 +316,7 @@ async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false
   await scan('source');
   await scan('verify');
   checkStop();
-  return {cohort,sourceTotal,pages,sourceUpperId};
+  return {cohort,sourceTotal,pages,sourceUpperId,...(outsideChanges?.size ? {outsideWindowRevisionChanges:outsideChanges.size} : {})};
 }
 
 function writeCensusCsv(records, filename) {
@@ -296,7 +346,7 @@ export async function prepareExactOrderWindowAuditCsv(conn, {
   }
   const retry = typeof onRetry === 'function' ? onRetry : undefined;
   const reader = orderReader(conn,fetcher,stop,FIELDS,Boolean(retry));
-  const {cohort,...scope} = await readPinnedCohort(reader,progress,false,retry);
+  const {cohort,...scope} = await readPinnedCohort(reader,progress,retry,{after,before});
   function* records() {
     for (const [id,time] of cohort) if (time >= after && time < before) {
       yield {source_order_id:id,modified_utc:new Date(time).toISOString()};
@@ -334,7 +384,7 @@ export async function prepareOrderFeeFootprintCsv(conn, {
   }
   const retry = !ids && typeof onRetry === 'function' ? onRetry : undefined;
   const reader = orderReader(conn,fetcher,stop,FEE_FIELDS,Boolean(retry));
-  const {cohort,...scope} = ids ? await readSelectedFeeCohort(reader,ids,progress) : await readPinnedCohort(reader,progress,true,retry);
+  const {cohort,...scope} = ids ? await readSelectedFeeCohort(reader,ids,progress) : await readPinnedCohort(reader,progress,retry);
   const counts = {present:0,absent:0,unverified:0};
   function* records() {
     for (const [id,state] of cohort) {
