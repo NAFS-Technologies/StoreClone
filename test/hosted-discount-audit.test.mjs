@@ -130,6 +130,77 @@ test('selected discounts reject partial and non-200 responses even when the coho
  }
 });
 
+test('a selected Shopify discount privately resolves one Woo coupon and verifies its numeric ID',async()=>{
+ const {parseShopifyDiscountAuditId}=discountAudit;
+ assert.equal(parseShopifyDiscountAuditId('17'),codeId(17));
+ assert.equal(parseShopifyDiscountAuditId(codeId(17)),codeId(17));
+ for(const invalid of ['','0','1,2','latest','gid://shopify/DiscountAutomaticNode/17']){
+  assert.throws(()=>parseShopifyDiscountAuditId(invalid),/Shopify discount ID/);
+ }
+ const row=source(7,{date_expires_gmt:'2090-02-01T17:28:05',email_restrictions:['private@example.test']});
+ const actual=[native(17,row,[await tag(7),'storeclone-original-expiry-2090-02-01'])];
+ const requests=[],paths=[],sourceRead=exactSourceFetcher([{body:[row]}],requests);
+ const report=await prepareDiscountAuditCsv(conn,{
+  shopifyDiscountId:'17',query:queryFor(actual),fetcher:(raw,options)=>{
+   const url=new URL(raw);
+   assert.equal(url.origin,conn.url);
+   assert.equal(options.credentials,'omit');
+   paths.push(url.pathname);
+   return sourceRead(raw,options);
+  },
+ });
+ assert.deepEqual(requests.map(({code,include,per_page})=>({code,include,per_page})),[
+  {code:row.code,include:undefined,per_page:'1'},{code:undefined,include:'7',per_page:'1'},
+ ]);
+ assert.deepEqual(paths.map(path=>path.split('/').at(-1)),['coupons','woocommerce_currency','coupons','woocommerce_currency']);
+ assert.equal(report.files[0].name,'storeclone-discount-audit-exact-1.csv');
+ assert.equal(report.destinationOwnership,undefined);
+ const [result]=reportRows(report);
+ assert.equal(result.source_coupon_id,'7');
+ assert.equal(result.shopify_discount_gid,codeId(17));
+ assert.equal(result.identity_match,'matched');
+ assert.equal(result.source_original_expiry_utc,'2090-02-01T17:28:05.000Z');
+ assert.doesNotMatch(JSON.stringify(report),/fixture-code|private@example|scwoo-|authorization/i);
+});
+
+test('a selected Shopify discount requires a single globally owned redeem code before querying Woo',async()=>{
+ const row=source(7),sourceTag=await tag(7),actual=native(17,row,[sourceTag]);
+ const unsafe=[
+  [],
+  [native(17,row,[sourceTag],{__typename:'DiscountCodeApp'})],
+  [native(17,row,[sourceTag],{codes:codes([row.code],true)})],
+  [native(17,row,[sourceTag],{codes:codes([row.code,'fixture-other'])})],
+  [actual,native(18,row,[])],
+ ];
+ for(const discounts of unsafe){
+  const requests=[];
+  await assert.rejects(prepareDiscountAuditCsv(conn,{
+   shopifyDiscountId:codeId(17),query:queryFor(discounts),fetcher:exactSourceFetcher([{body:[row]}],requests),
+  }),/Shopify discount.*single.*code/i);
+  assert.equal(requests.length,0);
+ }
+});
+
+test('Shopify ID lookup withholds a Woo coupon when the exact source response or link cannot be verified',async()=>{
+ const row=source(7);
+ const actual=[native(17,row,[await tag(7)])];
+ const cases=[
+  {body:[]},{body:[row],total:2},{body:[row,source(8)]},{body:[{...row,id:'7'}]},
+  {body:[source(8)]},{body:[row],status:206},{body:[row],headers:{'Content-Range':'items 0-0/1'}},
+ ];
+ for(const invalid of cases){
+  await assert.rejects(prepareDiscountAuditCsv(conn,{
+   shopifyDiscountId:codeId(17),query:queryFor(actual),fetcher:exactSourceFetcher([invalid]),
+  }),error=>/WooCommerce coupon/.test(error.message)&&!/fixture-code/.test(error.message));
+ }
+ await assert.rejects(prepareDiscountAuditCsv(conn,{
+  shopifyDiscountId:codeId(17),query:queryFor([native(17,row,[await tag(99)])]),fetcher:exactSourceFetcher([{body:[row]}]),
+ }),/verified source link/);
+ await assert.rejects(prepareDiscountAuditCsv(conn,{
+  shopifyDiscountId:codeId(17),query:queryFor(actual),fetcher:exactSourceFetcher([{body:[row]},{body:[{...row,usage_count:1}]}]),
+ }),/WooCommerce coupon selection changed/);
+});
+
 test('discount audit proves exact identity, records independent field drift and excludes private inputs',async()=>{
  const rows=[
   source(1,{date_expires_gmt:'2090-02-01T17:00:00'}),

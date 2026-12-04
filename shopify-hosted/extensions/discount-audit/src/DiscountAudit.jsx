@@ -2,7 +2,7 @@ import {render} from 'preact';
 import {useEffect, useMemo, useRef, useState} from 'preact/hooks';
 import {WooConnect} from '../../app-home/src/WooConnect.jsx';
 import {csvDownloadUrl} from '../../app-home/src/workspace.js';
-import {parseCouponAuditIds, prepareDiscountAuditCsv} from './discount-audit.js';
+import {parseCouponAuditIds, parseShopifyDiscountAuditId, prepareDiscountAuditCsv} from './discount-audit.js';
 
 export default async () => render(<DiscountAudit />, document.body);
 
@@ -12,7 +12,8 @@ function DiscountAudit() {
   const [connection, setConnection] = useState(null);
   const [scope, setScope] = useState('all');
   const [couponInput, setCouponInput] = useState('');
-  const [couponInputError, setCouponInputError] = useState('');
+  const [discountInput, setDiscountInput] = useState('');
+  const [inputError, setInputError] = useState('');
   const [report, setReport] = useState(null);
   const [part, setPart] = useState(0);
   const [ownershipPart, setOwnershipPart] = useState(0);
@@ -33,11 +34,11 @@ function DiscountAudit() {
 
   async function audit() {
     if (!connection || running.current) return;
-    let couponIds;
-    if (scope === 'exact') {
-      try { couponIds = parseCouponAuditIds(couponInput); }
-      catch (cause) { setCouponInputError(cause.message); return; }
-    }
+    let couponIds, shopifyDiscountId;
+    try {
+      if (scope === 'exact') couponIds = parseCouponAuditIds(couponInput);
+      if (scope === 'shopify') shopifyDiscountId = parseShopifyDiscountAuditId(discountInput);
+    } catch (cause) { setInputError(cause.message); return; }
     running.current = true;
     stop.current = false;
     setBusy(true);
@@ -45,10 +46,11 @@ function DiscountAudit() {
     setReport(null);
     setPart(0);
     setOwnershipPart(0);
-    setStatus('Reading WooCommerce coupons');
+    setStatus(scope === 'shopify' ? 'Reading Shopify discounts' : 'Reading WooCommerce coupons');
     try {
       const result = await prepareDiscountAuditCsv(connection, {
         couponIds,
+        shopifyDiscountId,
         stop: () => stop.current,
         onProgress: ({phase, done, total}) => {
           if (!active.current || stop.current) return;
@@ -74,14 +76,19 @@ function DiscountAudit() {
         <s-text>Source {connection.url}</s-text>
         <s-select label="Coupons to audit" details="Audit all coupons to check source-wide ownership and duplicate codes."
           value={scope} disabled={busy} onChange={event => {
-          setScope(event.currentTarget.value); setCouponInputError(''); setError(''); setReport(null);
+          setScope(event.currentTarget.value); setInputError(''); setError(''); setReport(null);
         }}>
           <s-option value="all">All coupons</s-option>
           <s-option value="exact">Exact coupon IDs</s-option>
+          <s-option value="shopify">Exact Shopify discount ID</s-option>
         </s-select>
-        {scope === 'exact' && <s-text-area label="WooCommerce coupon IDs" value={couponInput} error={couponInputError}
+        {scope === 'exact' && <s-text-area label="WooCommerce coupon IDs" value={couponInput} error={inputError}
           details="Enter up to 25 IDs separated by commas or spaces." rows={3} required disabled={busy} onInput={event => {
-            setCouponInput(event.currentTarget.value); setCouponInputError(''); setError(''); setReport(null);
+            setCouponInput(event.currentTarget.value); setInputError(''); setError(''); setReport(null);
+          }} />}
+        {scope === 'shopify' && <s-text-field label="Shopify discount ID" value={discountInput} error={inputError}
+          details="Use the numeric ID from the Shopify discount URL." required disabled={busy} onInput={event => {
+            setDiscountInput(event.currentTarget.value); setInputError(''); setError(''); setReport(null);
           }} />}
         {busy && <s-text>{status}</s-text>}
         {report && <>
@@ -107,7 +114,7 @@ function DiscountAudit() {
       </>}
     </s-stack>
     {connection && <s-button slot="primary-action" variant="primary" disabled={busy} loading={busy} onClick={audit}>
-      {scope === 'exact' ? 'Audit selected coupons' : 'Audit all discounts'}
+      {scope === 'shopify' ? 'Audit Shopify discount' : scope === 'exact' ? 'Audit selected coupons' : 'Audit all discounts'}
     </s-button>}
     <s-button slot="secondary-actions" onClick={() => { stop.current = true; globalThis.shopify.close(); }}>Close</s-button>
   </s-admin-action>;

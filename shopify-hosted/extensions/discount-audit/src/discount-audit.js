@@ -66,6 +66,12 @@ export function parseCouponAuditIds(value){
  return exactCouponIds(ids);
 }
 
+export function parseShopifyDiscountAuditId(value){
+ const id=/^(?:gid:\/\/shopify\/DiscountCodeNode\/)?([1-9]\d{0,19})$/.exec(text(value))?.[1];
+ if(!id)throw Error('Enter one Shopify discount ID.');
+ return 'gid://shopify/DiscountCodeNode/'+id;
+}
+
 async function verifiedShop(query){
  const {shop,currentAppInstallation}=await query(SHOP);
  if(!/^gid:\/\/shopify\/Shop\/\d+$/.test(shop?.id||'')||!shop.myshopifyDomain||
@@ -104,6 +110,23 @@ async function readExactSource(read,ids,stop){
   throw Error('WooCommerce coupon selection could not be verified. Check the IDs and try again.');
  }
  return body.sort((a,b)=>a.id-b.id);
+}
+
+async function readSourceForDiscount(read,native,id,stop){
+ checkStop(stop);
+ const discount=native.rows.get(id),code=codeKey(discount?.codes?.nodes[0]?.code);
+ if(discount?.__typename!=='DiscountCodeBasic'||discount.codes.nodes.length!==1||
+   discount.codes.pageInfo.hasNextPage||!code||native.codes.get(code)!==id){
+  throw Error('The Shopify discount must have a single, uniquely owned redeem code.');
+ }
+ const fail=()=>Error('The WooCommerce coupon for this Shopify discount could not be verified.');
+ const {body,total,pages}=await read('coupons',{
+  code,page:1,per_page:1,orderby:'id',order:'asc',_fields:SOURCE_FIELDS,
+ }).catch(()=>{throw fail();});
+ checkStop(stop);
+ if(total!=='1'||pages!=='1'||!Array.isArray(body)||body.length!==1||
+   !positiveId(body[0]?.id)||codeKey(body[0].code)!==code)throw fail();
+ return body;
 }
 
 function recordKey(index,key,id){
@@ -323,15 +346,20 @@ async function compare(row,id,d,scope,currency,sourceCurrency,query,expiry){
  };
 }
 
-export async function prepareDiscountAuditCsv(conn,{couponIds,query=adminQuery,fetcher=fetch,stop=()=>false,onProgress=()=>{}}={}){
+export async function prepareDiscountAuditCsv(conn,{couponIds,shopifyDiscountId,query=adminQuery,fetcher=fetch,stop=()=>false,onProgress=()=>{}}={}){
  checkStop(stop);
- const selected=couponIds===undefined?undefined:exactCouponIds(couponIds);
- const shop=await verifiedShop(query),read=wooRead(conn,selected?fullCouponFetch(fetcher):fetcher);
- const source=selected?await readExactSource(read,selected,stop):await readSource(read,stop,onProgress);
+ let selected=couponIds===undefined?undefined:exactCouponIds(couponIds);
+ const shopifyId=shopifyDiscountId===undefined?undefined:parseShopifyDiscountAuditId(shopifyDiscountId);
+ if(selected&&shopifyId)throw Error('Choose one discount audit scope.');
+ const shop=await verifiedShop(query),read=wooRead(conn,selected||shopifyId?fullCouponFetch(fetcher):fetcher);
+ let native=shopifyId?await readNative(query,stop,onProgress):undefined;
+ const source=shopifyId?await readSourceForDiscount(read,native,shopifyId,stop):
+  selected?await readExactSource(read,selected,stop):await readSource(read,stop,onProgress);
+ if(shopifyId)selected=[source[0].id];
  if(selected)onProgress({phase:'source',done:source.length,total:selected.length});
  const sourceCurrency=(await read('settings/general/woocommerce_currency')).body?.value;
  if(!/^[A-Z]{3}$/.test(sourceCurrency||''))throw incomplete();
- const native=await readNative(query,stop,onProgress);
+ native??=await readNative(query,stop,onProgress);
  await resolveRemainingCodes(source,native,query,stop);
  const mapping=source.some(row=>list(row.product_ids).length||list(row.product_categories).length)?await readDiscountCatalog(query):null;
  if(mapping&&mapping.domain!==shop.myshopifyDomain)throw incomplete();
@@ -349,6 +377,9 @@ export async function prepareDiscountAuditCsv(conn,{couponIds,query=adminQuery,f
   sourceOwners.set(tag,sourceOwners.has(tag)?null:code);
   if(uniqueCode&&coded)sourceCodeIds.add(coded);
   const {identity,id}=identityFor(code,tag,native,uniqueCode);
+  if(shopifyId&&(identity!=='matched'||id!==shopifyId)){
+   throw Error('The Shopify discount and WooCommerce coupon do not have a verified source link.');
+  }
   if(identity==='matched')linked.add(id);
   const support=sourceSupport(row,shop.currencyCode,sourceCurrency);
   const scope=expectedScope(row,mapping,conn.url);

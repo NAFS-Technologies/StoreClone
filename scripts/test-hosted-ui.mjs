@@ -770,10 +770,11 @@ try{
        const params=new URL(url).searchParams;
        if(opts.method!=='GET'||opts.credentials!=='omit'||opts.cache!=='no-store'||params.get('page')!=='1'||params.get('orderby')!=='id'||params.get('order')!=='asc'||
           !params.get('_fields')?.split(',').includes('date_expires_gmt'))throw Error('Unexpected WooCommerce coupon census');
-       const include=params.get('include'),perPage=params.get('per_page');
+       const include=params.get('include'),perPage=params.get('per_page'),byCode=params.has('code');
        if(include&&(include!=='301'||perPage!=='1'))throw Error('The exact discount audit must request only the selected WooCommerce coupon');
-       couponSourceReads.push({include,perPage});
-       const rows=include?coupons.filter(coupon=>coupon.id===Number(include)):coupons;
+       if(byCode&&(include||params.get('code')!==discountCases[0].code||perPage!=='1'))throw Error('The Shopify discount audit must look up only the selected code');
+       couponSourceReads.push({include,perPage,...(byCode?{byCode:true}:{})});
+       const rows=include?coupons.filter(coupon=>coupon.id===Number(include)):byCode?coupons.filter(coupon=>coupon.code===discountCases[0].code):coupons;
        return Response.json(rows,{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':'1'}});
      }
      if(catalogAction&&url.includes('/wp-json/wc/v3/products')){
@@ -2284,6 +2285,14 @@ try{
  assert.equal(await ownershipDownload.count(),0);
  assert.deepEqual(await page.evaluate(()=>window.__couponSourceReads),[{include:null,perPage:'100'},
   {include:'301',perPage:'1'},{include:'301',perPage:'1'}]);
+ await field('Coupons to audit','shopify');
+ await exactDiscountDownload.waitFor({state:'detached'});
+ await field('Shopify discount ID','301');
+ await action('Audit Shopify discount');
+ await page.getByText('1 selected WooCommerce coupon · 3 Shopify discounts',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await csvRows(exactDiscountDownload),[auditedDiscounts[0]]);
+ assert.equal(await ownershipDownload.count(),0);
+ assert.deepEqual(await page.evaluate(()=>window.__couponSourceReads.slice(-2)),[{include:null,perPage:'1',byCode:true},{include:'301',perPage:'1'}]);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);
