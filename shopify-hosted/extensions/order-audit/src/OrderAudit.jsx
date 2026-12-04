@@ -163,7 +163,7 @@ function OrderAudit() {
       <s-paragraph>{shopifyAccess ? 'Check whether StoreClone can read Shopify orders created more than 60 days ago.' :
         references ? 'Check Shopify order lines for selected product or variant references and matching SKUs.' :
         shopifyLines ? 'Export Shopify order line IDs, SKUs, quantities, and native product and variant references.' :
-        filteredWindow ? 'Check the WooCommerce date filter and re-read its returned order IDs. Keep the full order census for coverage verification.' :
+        filteredWindow ? 'Check the WooCommerce date filter against unfiltered order ranks and re-read the candidate IDs.' :
         censusWindow ? 'Check all starting WooCommerce order IDs and re-read their modification times for the UTC window. Keep this dialog open until both passes finish.' :
         feeCensus ? 'Check every starting WooCommerce order for fee lines. Keep this dialog open until both passes finish.' :
         exactFees ? 'Check selected WooCommerce order IDs for fee lines. The CSV contains only order IDs and fee status.' :
@@ -219,7 +219,7 @@ function OrderAudit() {
         </> : filteredWindow ? <>
           <s-text>{report.count} candidate order IDs · {report.sourceTotal} source orders · WooCommerce {report.sourceVersion} HPOS</s-text>
           <s-text>{report.counts.older} before · {report.counts.window} in window · {report.counts.newer} after</s-text>
-          <s-banner tone="info">Compare these candidates with the full order census before using them for sync.</s-banner>
+          <s-banner tone="info">{report.scopeLimitation}</s-banner>
         </> : censusWindow ? <>
           <s-text>{report.count} modified {report.count === 1 ? 'order' : 'orders'} verified · {report.sourceTotal} starting {report.sourceTotal === 1 ? 'order' : 'orders'} rechecked</s-text>
           <s-text>Highest starting WooCommerce order ID {report.sourceUpperId}</s-text>

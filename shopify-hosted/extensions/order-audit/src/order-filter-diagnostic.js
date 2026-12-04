@@ -8,15 +8,17 @@ const HPOS_ORDER_STORE = 'Automattic\\WooCommerce\\Internal\\DataStores\\Orders\
 const WORDPRESS = new Set(['6.8.5','6.9','6.9.1','6.9.2','6.9.3','6.9.4','6.9.5','7.0','7.0.1','7.0.2','7.0.3','7.0.4','7.1','7.1.5']);
 const PAGE = 100, MAX_CANDIDATES = 1_000, MAX_REQUESTS = 60;
 const SECOND = 1_000, WEEK = 604_800_000, MODERN_DHAKA = Date.UTC(2010,0,2);
-const changed = () => Object.assign(Error('WooCommerce filtered order evidence changed during the diagnostic.'),{code:'FILTER_SOURCE_CHANGED'});
+const fullCensus = 'Use the full order census to verify coverage.';
+const changed = () => Object.assign(Error('WooCommerce filtered order evidence changed during the diagnostic. ' + fullCensus),{code:'FILTER_SOURCE_CHANGED'});
+const rankHold = () => Error('WooCommerce could not verify the order window against its unfiltered modification order. ' + fullCensus);
 const timestamp = time => new Date(time).toISOString();
 const literal = time => timestamp(time).slice(0,19);
 
-function utcSeconds(value, explicit) {
+function utcTime(value, explicit) {
   if (typeof value !== 'string' || !(explicit
-    ? /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.000)?Z$/
+    ? /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/
     : /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.000)?Z?$/).test(value)) return NaN;
-  const time = Date.parse(value.slice(0,19) + 'Z');
+  const time = Date.parse(explicit ? value : value.slice(0,19) + 'Z');
   return Number.isFinite(time) && literal(time) === value.slice(0,19) ? time : NaN;
 }
 
@@ -29,7 +31,7 @@ function timezoneProof(value, after) {
     if (zone === '' || zone === formatted || zone === 'UTC' && minutes === 0) return {timezone:minutes ? formatted : 'UTC', zone, minutes};
     if (zone === 'Asia/Dhaka' && minutes === 360 && after >= MODERN_DHAKA) return {timezone:zone, zone, minutes};
   }
-  throw Error('The diagnostic requires a verified UTC or supported fixed WordPress timezone.');
+  throw Error('The diagnostic requires a verified UTC or supported fixed WordPress timezone. ' + fullCensus);
 }
 
 function dateFilter(after, before, offsetMinutes) {
@@ -47,7 +49,7 @@ function metadataError(sourceVersion, wordpressVersion, {HPOS_enabled:enabled,or
   const version = value => typeof value === 'string' && /^\d{1,2}\.\d{1,2}(?:\.\d{1,3})?$/.test(value) ? value : 'unavailable';
   const hpos = enabled === true ? 'enabled' : enabled === false ? 'disabled' : 'unverified';
   const storage = datastore === HPOS_ORDER_STORE ? 'native' : datastore === 'WC_Order_Data_Store_CPT' ? 'legacy' : 'unverified';
-  return Error('The diagnostic requires reviewed WooCommerce and WordPress versions with the native HPOS datastore.' +
+  return Error('The diagnostic requires reviewed WooCommerce and WordPress versions with the native HPOS datastore. ' + fullCensus +
     ` WooCommerce ${version(sourceVersion)}, WordPress ${version(wordpressVersion)}, HPOS ${hpos}, datastore ${storage}.`);
 }
 
@@ -57,13 +59,13 @@ async function readPage(read, filter, page = 1, size = 1) {
   if (!Number.isSafeInteger(total) || total > 1_000_000 || pages !== Math.ceil(total / size) ||
       page > Math.max(1,pages) || !Array.isArray(result.body) ||
       result.body.length !== Math.min(size,Math.max(0,total - (page - 1) * size))) {
-    throw Error('WooCommerce did not return a complete filtered order page with exact counts.');
+    throw Error('WooCommerce did not return a complete order page with exact counts. ' + fullCensus);
   }
   let last = 0;
   const rows = result.body.map(row => {
-    const time = utcSeconds(row?.date_modified_gmt,false);
+    const time = utcTime(row?.date_modified_gmt,false);
     if (!positiveId(row?.id) || row.id <= last || !Number.isFinite(time)) {
-      throw Error('WooCommerce did not return valid order revisions in ascending ID order.');
+      throw Error('WooCommerce did not return valid order revisions in the requested order. ' + fullCensus);
     }
     last = row.id;
     return [row.id,time];
@@ -109,16 +111,16 @@ function partitionHold(evidence, after, before) {
   const witnessFile = csv ? {name:'storeclone-order-filter-mismatch-witness.csv',csv,rows:evidence.outsideRows.length} : undefined;
   return Object.assign(Error('WooCommerce did not corroborate the order interval with its surrounding counts. ' +
     `${summary('GMT',evidence.gmt)} ${evidence.local ? summary('Local',evidence.local) : 'Local comparison unavailable.'} ` +
-    `WordPress UTC offset ${evidence.offsetMinutes} minutes. Source metadata recheck ${evidence.metadataRecheck}.` + (outside ? ' ' + outside : '')),
+    `WordPress UTC offset ${evidence.offsetMinutes} minutes. Source metadata recheck ${evidence.metadataRecheck}.` + (outside ? ' ' + outside : '') + ' ' + fullCensus),
     {code:'FILTER_PARTITION_UNCORROBORATED',evidence,witnessFile});
 }
 
 export async function prepareFilteredOrderWindowAuditCsv(conn, {
   modifiedAfter, modifiedBefore, fetcher = fetch, stop = () => false, progress = () => {},
 } = {}) {
-  const after = utcSeconds(modifiedAfter,true), before = utcSeconds(modifiedBefore,true);
+  const after = utcTime(modifiedAfter,true), before = utcTime(modifiedBefore,true);
   if (!Number.isFinite(after) || !Number.isFinite(before) || after >= before || before > Date.now() || before - after > WEEK) {
-    throw Error('Enter a closed whole-second UTC window of up to seven days.');
+    throw Error('Enter a closed UTC window of up to seven days.');
   }
   const source = connection(conn.url,conn.key,conn.secret);
   const checkStop = () => { if (stop()) throw Error('WooCommerce filtered order diagnostic stopped.'); };
@@ -135,12 +137,13 @@ export async function prepareFilteredOrderWindowAuditCsv(conn, {
   const read = async (...args) => {
     checkStop();
     try { return await woo(...args); }
+    catch { throw Error('WooCommerce order evidence could not be read. ' + fullCensus); }
     finally { checkStop(); }
   };
   async function readMetadata() {
     let status;
     try { ({body:status} = await read('system_status',{_fields:STATUS_FIELDS})); }
-    catch { checkStop(); throw Error('The WooCommerce order datastore could not be verified.'); }
+    catch { checkStop(); throw Error('The WooCommerce order datastore could not be verified. ' + fullCensus); }
     const sourceVersion = status?.environment?.version, wordpressVersion = status?.environment?.wp_version;
     const settings = status?.settings ?? {};
     if (sourceVersion !== '11.2.1' || !WORDPRESS.has(wordpressVersion) ||
@@ -155,13 +158,15 @@ export async function prepareFilteredOrderWindowAuditCsv(conn, {
         headers:{Accept:'application/json'},signal:AbortSignal.timeout(30_000)});
       if (!response.ok) throw Error();
       timezone = await response.json();
-    } catch { checkStop(); throw Error('The WordPress timezone could not be verified.'); }
+    } catch { checkStop(); throw Error('The WordPress timezone could not be verified. ' + fullCensus); }
     checkStop();
     return {sourceVersion,wordpressVersion,...timezoneProof(timezone,after)};
   }
 
-  const filters = offset => ({all:{},older:dateFilter(undefined,after,offset),window:dateFilter(after - SECOND,before,offset),
-    newer:dateFilter(before - SECOND,undefined,offset)});
+  // HPOS revisions have whole-second precision and the date filters are strict.
+  const startSecond = Math.ceil(after / SECOND) * SECOND, endSecond = Math.ceil(before / SECOND) * SECOND;
+  const filters = offset => ({all:{},older:dateFilter(undefined,startSecond,offset),
+    window:dateFilter(startSecond - SECOND,endSecond,offset),newer:dateFilter(endSecond - SECOND,undefined,offset)});
   const gmtFilters = filters(), windowFilter = gmtFilters.window;
   const within = time => time >= after && time < before;
   async function observePartition(criteria) {
@@ -220,18 +225,40 @@ export async function prepareFilteredOrderWindowAuditCsv(conn, {
     const points = [partition,alternate].filter(Boolean).flatMap(observed=>Object.values(observed).flatMap(({rows})=>rows));
     const control = controlPoint(points,metadata);
     const confirmed = control && await optional(async()=>{ await exactRows(read,[control]); return true; });
+    const recheck = await optional(readMetadata);
     const gmtControls = confirmed ? await probeBoundaries(control,dateFilter) : null;
     const localControls = confirmed ? await probeBoundaries(control,(a,b)=>dateFilter(a,b,metadata.minutes)) : null;
-    const recheck = await optional(readMetadata);
     const local = partitionEvidence(alternate);
     const outsideRows = await probeOutsideHeads([['GMT',partition,gmt.heads,gmtFilters],['Local',alternate,local.heads,localFilters]]);
     throw partitionHold({offsetMinutes:metadata.minutes,metadataRecheck:recheck ? sameJson(metadata,recheck) ? 'matched' : 'changed' : 'unverified',
       gmt:{...gmt,controls:gmtControls},local:alternate || localControls ? {...local,controls:localControls} : null,outsideRows},after,before);
   }
 
+  async function readBoundaryRanks(partition) {
+    const total = partition.all.total;
+    const newer = partition.newer.total, throughWindow = newer + partition.window.total;
+    // Count from the newest end. Equal revisions have an ID tie-breaker in the reviewed REST controller.
+    const checks = [[newer,before,true],[newer+1,before,false],[throughWindow,after,true],[throughWindow+1,after,false]]
+      .filter(([rank])=>rank > 0 && rank <= total);
+    const ranks = [...new Set(checks.map(([rank])=>rank))].sort((a,b)=>a-b);
+    const results = await Promise.allSettled(ranks.map(rank=>readPage(read,{orderby:'modified',order:'desc'},rank)));
+    checkStop();
+    const rows = new Map(), ids = new Set();
+    let previous;
+    for (const [i,result] of results.entries()) {
+      if (result.status==='rejected'||result.value.total!==total) throw rankHold();
+      const [row] = result.value.rows;
+      if (ids.has(row[0]) || previous && (row[1]>previous[1] || row[1]===previous[1]&&row[0]>=previous[0])) throw rankHold();
+      rows.set(ranks[i],row);
+      ids.add(row[0]);
+      previous = row;
+    }
+    if (checks.some(([rank,bound,atOrAfter])=>(rows.get(rank)[1]>=bound)!==atOrAfter)) throw rankHold();
+    return [...rows.values()];
+  }
+
   async function readCandidates(partition, phase) {
     const total = partition.window.total;
-    if (total > MAX_CANDIDATES) throw Error('The window exceeds 1,000 candidate orders. Use a shorter interval.');
     const rows = [];
     for (let page = 1; page <= Math.ceil(total / PAGE); page++) {
       const result = await readPage(read,windowFilter,page,PAGE);
@@ -245,16 +272,20 @@ export async function prepareFilteredOrderWindowAuditCsv(conn, {
   }
 
   const metadata = await readMetadata(), first = await readPartition(metadata);
+  if (first.window.total > MAX_CANDIDATES) throw Error('The window exceeds 1,000 candidate orders. Use a shorter interval or the full order census.');
+  const firstRanks = await readBoundaryRanks(first);
   const candidates = await readCandidates(first,'source');
+  const candidateTimes = new Map(candidates);
+  if (firstRanks.some(([id,time])=>within(time)&&candidateTimes.get(id)!==time)) throw rankHold();
   const anchors = new Map();
-  for (const {rows} of Object.values(first)) for (const row of rows) {
+  for (const row of [...firstRanks,...Object.values(first).flatMap(({rows})=>rows)]) {
     if (anchors.has(row[0]) && !sameJson(anchors.get(row[0]),row)) throw changed();
     anchors.set(row[0],row);
   }
   const points = [...anchors.values()].sort((a,b)=>a[0]-b[0]);
   await exactRows(read,points);
   const control = controlPoint(points,metadata);
-  if (!control) throw Error('WooCommerce did not return a suitable order for checking exact date boundaries.');
+  if (!control) throw Error('WooCommerce did not return a suitable order for checking exact date boundaries. ' + fullCensus);
   const point = [control];
   for (const [params,wanted] of Object.values(boundaryControls(control[1]))) await exactRows(read,wanted ? point : [],params,point);
 
@@ -264,13 +295,16 @@ export async function prepareFilteredOrderWindowAuditCsv(conn, {
     await exactRows(read,candidates.slice(start,start + PAGE));
     progress({phase:'details',done:Math.min(start + PAGE,candidates.length),total:candidates.length});
   }
-  const final = await readPartition(metadata), finalMetadata = await readMetadata();
-  if (!sameJson(first,final) || !sameJson(metadata,finalMetadata)) throw changed();
+  const final = await readPartition(metadata);
+  if (!sameJson(first,final)) throw changed();
+  if (!sameJson(firstRanks,await readBoundaryRanks(final))) throw rankHold();
+  if (!sameJson(metadata,await readMetadata())) throw changed();
   checkStop();
 
   const csv = exportCsv(candidates.map(([id,time])=>({source_order_id:id,modified_utc:timestamp(time)})));
   return {state:'corroborated',count:candidates.length,sourceTotal:first.all.total,pages:Math.ceil(candidates.length / PAGE),
     counts:{older:first.older.total,window:first.window.total,newer:first.newer.total},
     sourceVersion:metadata.sourceVersion,wordpressVersion:metadata.wordpressVersion,timezone:metadata.timezone,
+    scopeLimitation:'This read-only check corroborates window boundaries against unfiltered order ranks. ' + fullCensus,
     files:csv ? [{name:'storeclone-order-filter-diagnostic.csv',csv,rows:candidates.length}] : []};
 }

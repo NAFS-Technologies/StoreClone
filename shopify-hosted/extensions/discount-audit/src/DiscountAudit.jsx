@@ -2,7 +2,7 @@ import {render} from 'preact';
 import {useEffect, useMemo, useRef, useState} from 'preact/hooks';
 import {WooConnect} from '../../app-home/src/WooConnect.jsx';
 import {csvDownloadUrl} from '../../app-home/src/workspace.js';
-import {prepareDiscountAuditCsv} from './discount-audit.js';
+import {parseCouponAuditIds, prepareDiscountAuditCsv} from './discount-audit.js';
 
 export default async () => render(<DiscountAudit />, document.body);
 
@@ -10,6 +10,9 @@ function DiscountAudit() {
   const [source, setSource] = useState('');
   const [session, setSession] = useState(null);
   const [connection, setConnection] = useState(null);
+  const [scope, setScope] = useState('all');
+  const [couponInput, setCouponInput] = useState('');
+  const [couponInputError, setCouponInputError] = useState('');
   const [report, setReport] = useState(null);
   const [part, setPart] = useState(0);
   const [ownershipPart, setOwnershipPart] = useState(0);
@@ -30,6 +33,11 @@ function DiscountAudit() {
 
   async function audit() {
     if (!connection || running.current) return;
+    let couponIds;
+    if (scope === 'exact') {
+      try { couponIds = parseCouponAuditIds(couponInput); }
+      catch (cause) { setCouponInputError(cause.message); return; }
+    }
     running.current = true;
     stop.current = false;
     setBusy(true);
@@ -40,6 +48,7 @@ function DiscountAudit() {
     setStatus('Reading WooCommerce coupons');
     try {
       const result = await prepareDiscountAuditCsv(connection, {
+        couponIds,
         stop: () => stop.current,
         onProgress: ({phase, done, total}) => {
           if (!active.current || stop.current) return;
@@ -63,9 +72,20 @@ function DiscountAudit() {
       {error && <s-banner tone="critical">{error}</s-banner>}
       {!connection ? <WooConnect disabled={busy} source={source} setSource={setSource} session={session} setSession={setSession} onConnect={setConnection} /> : <>
         <s-text>Source {connection.url}</s-text>
+        <s-select label="Coupons to audit" details="Audit all coupons to check source-wide ownership and duplicate codes."
+          value={scope} disabled={busy} onChange={event => {
+          setScope(event.currentTarget.value); setCouponInputError(''); setError(''); setReport(null);
+        }}>
+          <s-option value="all">All coupons</s-option>
+          <s-option value="exact">Exact coupon IDs</s-option>
+        </s-select>
+        {scope === 'exact' && <s-text-area label="WooCommerce coupon IDs" value={couponInput} error={couponInputError}
+          details="Enter up to 25 IDs separated by commas or spaces." rows={3} required disabled={busy} onInput={event => {
+            setCouponInput(event.currentTarget.value); setCouponInputError(''); setError(''); setReport(null);
+          }} />}
         {busy && <s-text>{status}</s-text>}
         {report && <>
-          <s-text>{report.counts.source} WooCommerce coupons · {report.counts.destination} Shopify discounts</s-text>
+          <s-text>{report.counts.source} {ownership ? 'WooCommerce coupons' : report.counts.source === 1 ? 'selected WooCommerce coupon' : 'selected WooCommerce coupons'} · {report.counts.destination} Shopify discounts</s-text>
           <s-text>{report.counts.matched} matched · {report.counts.missing} missing · {report.counts.review} need review</s-text>
           <s-text>{report.counts.legacy} unlinked · {report.counts.conflict} identity conflicts · {report.counts.unsupported} unsupported</s-text>
           <s-text>{report.counts.missingScheduledCandidates} missing coupons pass scheduled-import configuration and scope checks.</s-text>
@@ -75,7 +95,7 @@ function DiscountAudit() {
             </s-select>}
             <s-button href={href} download={file.name}>Download discount audit CSV</s-button>
           </>}
-          <s-text>Shopify discount ownership records to review · {ownership.unmatched}</s-text>
+          {ownership && <s-text>Shopify discount ownership records to review · {ownership.unmatched}</s-text>}
           {ownershipFile && <>
             <s-text>Source absence refers to the connected WooCommerce coupon scan.</s-text>
             {ownership.files.length > 1 && <s-select label="Shopify discount ownership CSV file" value={String(ownershipPart)} onChange={event => setOwnershipPart(Number(event.currentTarget.value))}>
@@ -86,7 +106,9 @@ function DiscountAudit() {
         </>}
       </>}
     </s-stack>
-    {connection && <s-button slot="primary-action" variant="primary" disabled={busy} loading={busy} onClick={audit}>Audit all discounts</s-button>}
+    {connection && <s-button slot="primary-action" variant="primary" disabled={busy} loading={busy} onClick={audit}>
+      {scope === 'exact' ? 'Audit selected coupons' : 'Audit all discounts'}
+    </s-button>}
     <s-button slot="secondary-actions" onClick={() => { stop.current = true; globalThis.shopify.close(); }}>Close</s-button>
   </s-admin-action>;
 }

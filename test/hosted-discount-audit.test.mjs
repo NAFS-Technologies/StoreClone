@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {prepareDiscountAuditCsv} from '../shopify-hosted/extensions/discount-audit/src/discount-audit.js';
+import * as discountAudit from '../shopify-hosted/extensions/discount-audit/src/discount-audit.js';
 import {fingerprint} from '../shopify-hosted/extensions/app-home/src/values.js';
 
+const {prepareDiscountAuditCsv}=discountAudit;
 const conn={url:'https://merchant.example',key:'fixture-key',secret:'fixture-secret'};
 const shop={id:'gid://shopify/Shop/10',myshopifyDomain:'target.myshopify.com',currencyCode:'BDT'};
 const start='2099-01-01T00:00:00Z';
@@ -57,6 +58,77 @@ function reportRows(report){
   return lines.map(line=>Object.fromEntries(line.slice(1,-1).split('","').map((value,i)=>[keys[i],value])));
  });
 }
+
+function exactSourceFetcher(replies,requests=[]){
+ return async(raw,options)=>{
+  assert.equal(options.method,'GET');
+  const url=new URL(raw);
+  if(url.pathname.endsWith('/woocommerce_currency'))return Response.json({value:'BDT'});
+  const {body,total=body.length,pages=1,status=200,headers={}}=replies[requests.length]??replies.at(-1);
+  requests.push(Object.fromEntries(url.searchParams));
+  return Response.json(body,{status,headers:{'X-WP-Total':String(total),'X-WP-TotalPages':String(pages),...headers}});
+ };
+}
+
+test('exact coupon ID input accepts distinct positive safe integers and rejects ambiguous selections',()=>{
+ const {parseCouponAuditIds}=discountAudit;
+ assert.deepEqual(parseCouponAuditIds('  42, 7\n19  '),[7,19,42]);
+ for(const input of ['',',','0','1, 1','2,,3','2,','2.5','2e3','9007199254740992',Array.from({length:26},(_,i)=>i+1).join(',')]){
+  assert.throws(()=>parseCouponAuditIds(input),/up to 25 different WooCommerce coupon IDs/);
+ }
+});
+
+test('selected discounts verify a bounded WooCommerce include cohort and preserve redacted expiry evidence',async()=>{
+ const rows=[source(7,{date_expires_gmt:'2090-02-01T17:28:05',email_restrictions:['private@example.test']}),source(42)];
+ const actual=[
+  native(17,rows[0],[await tag(7),'storeclone-original-expiry-2090-02-01']),
+  native(51,source(99),[await tag(99)]),
+ ];
+ const requests=[];
+ const report=await prepareDiscountAuditCsv(conn,{
+  couponIds:[42,7],query:queryFor(actual),fetcher:exactSourceFetcher([{body:rows},{body:[...rows].reverse()}],requests),
+ });
+ assert.deepEqual(requests.map(({include,page,per_page,orderby})=>({include,page,per_page,orderby})),
+  Array.from({length:2},()=>({include:'7,42',page:'1',per_page:'2',orderby:'id'})));
+ assert.equal(report.counts.source,2);
+ assert.equal(report.counts.destination,2);
+ assert.equal(report.files[0].name,'storeclone-discount-audit-exact-1.csv');
+ assert.equal(report.destinationOwnership,undefined);
+ assert.deepEqual(reportRows(report).map(row=>row.source_coupon_id),['7','42']);
+ assert.equal(reportRows(report)[0].shopify_discount_gid,codeId(17));
+ assert.equal(reportRows(report)[0].source_original_expiry_utc,'2090-02-01T17:28:05.000Z');
+ assert.equal(reportRows(report)[0].native_expiry_match,'metadata_only');
+ assert.doesNotMatch(JSON.stringify(report),/fixture-code|private@example|scwoo-|source_absent/i);
+});
+
+test('selected discounts reject missing, extra, repeated, or changed WooCommerce responses',async()=>{
+ const a=source(7),b=source(42);
+ const failures=[
+  [{body:[a]}],
+  [{body:[a,b],total:3}],
+  [{body:[a,b],pages:2}],
+  [{body:[a,source(99)]}],
+  [{body:[a,a]}],
+  [{body:[a,b]},{body:[a,{...b,amount:'9.00'}]}],
+ ];
+ for(const replies of failures){
+  await assert.rejects(prepareDiscountAuditCsv(conn,{
+   couponIds:[7,42],query:queryFor([]),fetcher:exactSourceFetcher(replies),
+  }),/WooCommerce coupon selection/);
+ }
+ await assert.rejects(prepareDiscountAuditCsv(conn,{
+  couponIds:[7,7],query:queryFor([]),fetcher:exactSourceFetcher([{body:[a]}]),
+ }),/up to 25 different WooCommerce coupon IDs/);
+});
+
+test('selected discounts reject partial and non-200 responses even when the cohort agrees',async()=>{
+ const body=[source(7)];
+ for(const partial of [{status:206},{status:201},{headers:{'Content-Range':'items 0-0/1'}}]){
+  await assert.rejects(prepareDiscountAuditCsv(conn,{
+   couponIds:[7],query:queryFor([]),fetcher:exactSourceFetcher([{body},{body,...partial}]),
+  }),/WooCommerce returned HTTP 400/);
+ }
+});
 
 test('discount audit proves exact identity, records independent field drift and excludes private inputs',async()=>{
  const rows=[
@@ -330,8 +402,9 @@ test('the destination ownership file reports observed source absence and code am
   'source_coupon_hash','match','identity_match','source_support','source_scope_mapping','amount_match','scope_match',
   'buyer_match','minimum_match','combinations_match','usage_limit_match','per_buyer_limit_match','recorded_usage_match',
   'schedule_match','original_expiry_match','native_expiry_match','source_expiry_state','source_original_expiry_utc',
-  'shopify_discount_gid','shopify_starts_at_utc','shopify_ends_at_state','shopify_ends_at_utc',
+  'shopify_discount_gid','shopify_starts_at_utc','shopify_ends_at_state','shopify_ends_at_utc','source_coupon_id',
  ].join(','));
+ assert.deepEqual(reportRows(report).map(row=>row.source_coupon_id),['1','2','3','4']);
  assert.equal(reportRows(report)[0].identity_match,'matched');
  assert.equal(reportRows(report)[0].match,'review');
  assert.doesNotMatch(JSON.stringify(report),/fixture-code|repeated|private@example|fixture-secret|scwoo-/i);

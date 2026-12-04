@@ -103,6 +103,8 @@ try{
    window.__orderContactIds=orderContactIds;
    const discountReads=[];
    window.__discountReads=discountReads;
+   const couponSourceReads=[];
+   window.__couponSourceReads=couponSourceReads;
    const districtReads=[],districtIncludes=[];
    window.__districtReads=districtReads;
    window.__districtIncludes=districtIncludes;
@@ -742,11 +744,37 @@ try{
        throw Error('Unexpected anonymous Shopify storefront path');
      }
      if(url.includes('/wp-json/wc/v3/settings/general/woocommerce_currency'))return new Response(JSON.stringify({value:'USD'}),{status:200});
+     if(isOrderAuditFixture()&&sessionStorage.getItem('mock-order-filter')==='yes'){
+       const {pathname,searchParams:params}=new URL(url);
+       if(pathname==='/wp-json/')return Response.json({gmt_offset:0,timezone_string:'UTC'});
+       if(pathname==='/wp-json/wc/v3/system_status')return Response.json({environment:{version:'11.2.1',wp_version:'6.9.1'},settings:{
+         HPOS_enabled:true,order_datastore:'Automattic\\WooCommerce\\Internal\\DataStores\\Orders\\OrdersTableDataStore',
+       }});
+       if(pathname==='/wp-json/wc/v3/orders'){
+         if(opts.method!=='GET'||opts.credentials!=='omit'||opts.cache!=='no-store'||params.get('_fields')!=='id,date_modified_gmt'){
+           throw Error('Unexpected request for the bounded order window');
+         }
+         const include=params.get('include')?.split(',').map(Number),after=params.get('modified_after'),before=params.get('modified_before');
+         const page=Number(params.get('page')),per=Number(params.get('per_page'));
+         const kind=params.get('orderby');
+         const revisions=[{id:74,date_modified_gmt:'2020-01-02T12:00:00'},{id:73,date_modified_gmt:'2020-01-02T12:00:01'},
+           {id:75,date_modified_gmt:'2020-01-02T12:00:02'}];
+         const rows=revisions.filter(({id,date_modified_gmt:time})=>(!include||include.includes(id))&&(!after||time>after)&&(!before||time<before));
+         if(kind==='modified'&&params.get('order')==='desc')rows.sort((a,b)=>b.date_modified_gmt.localeCompare(a.date_modified_gmt)||b.id-a.id);
+         else if(kind==='id'&&params.get('order')==='asc')rows.sort((a,b)=>a.id-b.id);
+         else throw Error('Unexpected order for the bounded order window');
+         return Response.json(rows.slice((page-1)*per,page*per),{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':String(Math.ceil(rows.length/per))}});
+       }
+     }
      if(discountAction&&url.includes('/wp-json/wc/v3/coupons')){
        const params=new URL(url).searchParams;
-       if(opts.method!=='GET'||opts.credentials!=='omit'||params.get('page')!=='1'||params.get('orderby')!=='id'||params.get('order')!=='asc'||
+       if(opts.method!=='GET'||opts.credentials!=='omit'||opts.cache!=='no-store'||params.get('page')!=='1'||params.get('orderby')!=='id'||params.get('order')!=='asc'||
           !params.get('_fields')?.split(',').includes('date_expires_gmt'))throw Error('Unexpected WooCommerce coupon census');
-       return new Response(JSON.stringify(coupons),{headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
+       const include=params.get('include'),perPage=params.get('per_page');
+       if(include&&(include!=='301'||perPage!=='1'))throw Error('The exact discount audit must request only the selected WooCommerce coupon');
+       couponSourceReads.push({include,perPage});
+       const rows=include?coupons.filter(coupon=>coupon.id===Number(include)):coupons;
+       return Response.json(rows,{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':'1'}});
      }
      if(catalogAction&&url.includes('/wp-json/wc/v3/products')){
        const u=new URL(url),path=u.pathname.split('/wc/v3/')[1];
@@ -2088,7 +2116,17 @@ try{
  await page.evaluate(()=>{
   sessionStorage.removeItem('mock-order-window');
   sessionStorage.removeItem('mock-order-contact-preview');
+  sessionStorage.setItem('mock-order-filter','yes');
  });
+ await field('Orders to audit','filtered-window');
+ await field('Modified from (UTC, inclusive)','2020-01-02T12:00:00.001Z');
+ await field('Modified before (UTC, exclusive)','2020-01-02T12:00:01.500Z');
+ await action('Check WooCommerce date filter');
+ await page.getByText('1 before · 1 in window · 1 after',{exact:true}).waitFor({state:'attached'});
+ const filteredWindowDownload=page.locator('s-button[download="storeclone-order-filter-diagnostic.csv"]');
+ assert.deepEqual(await csvRows(filteredWindowDownload),[{source_order_id:'73',modified_utc:'2020-01-02T12:00:01.000Z'}]);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.evaluate(()=>sessionStorage.removeItem('mock-order-filter'));
  const beforeExactFields=await page.evaluate(()=>window.__orderSourceReads.length);
  await field('Orders to audit','source-ids');
  await exactWindowDownload.waitFor({state:'detached'});
@@ -2212,6 +2250,7 @@ try{
  for(const [i,row] of auditedDiscounts.entries()){
   const ownerHash=createHash('sha256').update(JSON.stringify(['destination.myshopify.com',discountCases[i].hash])).digest('hex');
   assert.equal(row.source_coupon_hash,ownerHash);
+  assert.equal(row.source_coupon_id,String(discountCases[i].id));
   assert.equal(row.source_scope_mapping,'mapped');
   for(const key of ['identity_match','scope_match','schedule_match','original_expiry_match','usage_limit_match','recorded_usage_match'])assert.equal(row[key],'matched',key);
   assert.equal(row.native_expiry_match,'metadata_only');
@@ -2231,6 +2270,20 @@ try{
  const ownershipCsv=decodeURIComponent((await ownershipDownload.getAttribute('href')).split(',').slice(1).join(','));
  assert.doesNotMatch(ownershipCsv,/synthetic-unlinked-coupon|scwoo-/);
  assert.deepEqual(await page.evaluate(()=>window.__discountReads),['DiscountAuditShop','DiscountAuditDestination','DiscountAuditShop']);
+ await field('Coupons to audit','exact');
+ await discountsDownload.waitFor({state:'detached'});
+ await field('WooCommerce coupon IDs','301, 301');
+ await action('Audit selected coupons');
+ assert.match(await page.locator('s-text-area[label="WooCommerce coupon IDs"]').getAttribute('error'),/different WooCommerce coupon IDs/);
+ assert.deepEqual(await page.evaluate(()=>window.__couponSourceReads),[{include:null,perPage:'100'}]);
+ await field('WooCommerce coupon IDs','301');
+ await action('Audit selected coupons');
+ await page.getByText('1 selected WooCommerce coupon · 3 Shopify discounts',{exact:true}).waitFor({state:'attached'});
+ const exactDiscountDownload=page.locator('s-button[download="storeclone-discount-audit-exact-1.csv"]');
+ assert.deepEqual(await csvRows(exactDiscountDownload),[auditedDiscounts[0]]);
+ assert.equal(await ownershipDownload.count(),0);
+ assert.deepEqual(await page.evaluate(()=>window.__couponSourceReads),[{include:null,perPage:'100'},
+  {include:'301',perPage:'1'},{include:'301',perPage:'1'}]);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);

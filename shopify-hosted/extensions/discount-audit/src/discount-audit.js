@@ -1,7 +1,7 @@
 import {adminQuery,readDiscountCatalog} from '../../app-home/src/admin.js';
 import {couponOwnerTags,sameScopedItems,valueEqual} from '../../app-home/src/coupon-sync.js';
 import {cents,exportCsv,normalizeCoupon} from '../../app-home/src/history-normalize.js';
-import {fingerprint,list,positiveId,text,utf8} from '../../app-home/src/values.js';
+import {fingerprint,list,positiveId,sameJson,text,utf8} from '../../app-home/src/values.js';
 import {wooPages,wooProductKey,wooRead} from '../../app-home/src/woo.js';
 
 const SHOP='query DiscountAuditShop{shop{id myshopifyDomain currencyCode} currentAppInstallation{accessScopes{handle}}}';
@@ -36,6 +36,7 @@ const NATIVE_CODES=`query DiscountAuditCodes($c0:String!,$c1:String!,$c2:String!
  c24:codeDiscountNodeByCode(code:$c24){id}
 }`;
 const MAX_DISCOUNTS=50000;
+const MAX_EXACT_COUPONS=25;
 const SOURCE_TAG=/^scwoo-[a-f0-9]{48}$/;
 const CODE_ID=/^gid:\/\/shopify\/DiscountCodeNode\/\d+$/;
 const NODE_ID=/^gid:\/\/shopify\/Discount(?:Code|Automatic)Node\/\d+$/;
@@ -50,6 +51,20 @@ const incomplete=()=>Error('The discount census could not be verified.');
 const checkStop=stop=>{if(stop())throw Error('The discount audit was stopped.');};
 const codeKey=code=>text(code).toLowerCase();
 const verdict=ok=>ok?'matched':'review';
+
+function exactCouponIds(ids){
+ if(!Array.isArray(ids)||!ids.length||ids.length>MAX_EXACT_COUPONS||
+   ![...ids].every(positiveId)||new Set(ids).size!==ids.length){
+  throw Error(`Enter up to ${MAX_EXACT_COUPONS} different WooCommerce coupon IDs.`);
+ }
+ return [...ids].sort((a,b)=>a-b);
+}
+
+export function parseCouponAuditIds(value){
+ const input=text(value);
+ const ids=input.length<=500&&/^[1-9]\d*(?:(?:\s*,\s*|\s+)[1-9]\d*)*$/.test(input)?input.split(/[\s,]+/).map(Number):[];
+ return exactCouponIds(ids);
+}
 
 async function verifiedShop(query){
  const {shop,currentAppInstallation}=await query(SHOP);
@@ -68,6 +83,27 @@ async function readSource(read,stop,onProgress){
   return page;
  },'coupons',{cap:MAX_DISCOUNTS,params:{_fields:SOURCE_FIELDS},stop,
   onPage:(done,total)=>onProgress({phase:'source',done,total})});
+}
+
+function fullCouponFetch(fetcher){
+ return async(url,options)=>{
+  const response=await fetcher(url,options);
+  return response.ok&&(response.status!==200||response.headers?.get('content-range')!=null)?{ok:false,status:400}:response;
+ };
+}
+
+async function readExactSource(read,ids,stop){
+ checkStop(stop);
+ const {body,total,pages}=await read('coupons',{
+  include:ids.join(','),page:1,per_page:ids.length,orderby:'id',order:'asc',_fields:SOURCE_FIELDS,
+ });
+ checkStop(stop);
+ const expected=new Set(ids);
+ if(total!==String(ids.length)||pages!=='1'||!Array.isArray(body)||body.length!==ids.length||
+   !body.every(row=>expected.delete(row?.id))){
+  throw Error('WooCommerce coupon selection could not be verified. Check the IDs and try again.');
+ }
+ return body.sort((a,b)=>a.id-b.id);
 }
 
 function recordKey(index,key,id){
@@ -287,10 +323,12 @@ async function compare(row,id,d,scope,currency,sourceCurrency,query,expiry){
  };
 }
 
-export async function prepareDiscountAuditCsv(conn,{query=adminQuery,fetcher=fetch,stop=()=>false,onProgress=()=>{}}={}){
+export async function prepareDiscountAuditCsv(conn,{couponIds,query=adminQuery,fetcher=fetch,stop=()=>false,onProgress=()=>{}}={}){
  checkStop(stop);
- const shop=await verifiedShop(query),read=wooRead(conn,fetcher);
- const source=await readSource(read,stop,onProgress);
+ const selected=couponIds===undefined?undefined:exactCouponIds(couponIds);
+ const shop=await verifiedShop(query),read=wooRead(conn,selected?fullCouponFetch(fetcher):fetcher);
+ const source=selected?await readExactSource(read,selected,stop):await readSource(read,stop,onProgress);
+ if(selected)onProgress({phase:'source',done:source.length,total:selected.length});
  const sourceCurrency=(await read('settings/general/woocommerce_currency')).body?.value;
  if(!/^[A-Z]{3}$/.test(sourceCurrency||''))throw incomplete();
  const native=await readNative(query,stop,onProgress);
@@ -325,13 +363,20 @@ export async function prepareDiscountAuditCsv(conn,{query=adminQuery,fetcher=fet
   const ownerHash=await fingerprint([shop.myshopifyDomain,hash]);
   const owned=identity==='matched'&&typeof id==='string';
   rows.push({source_coupon_hash:ownerHash,match,identity_match:identity,source_support:support,source_scope_mapping:scope.status,
-   ...fields,...scheduleEvidence(expiry,owned?id:'',owned?discount:null)});
+   ...fields,...scheduleEvidence(expiry,owned?id:'',owned?discount:null),source_coupon_id:row.id});
   onProgress({phase:'compare',done:rows.length,total:source.length});
  }
  checkStop(stop);
+ if(selected){
+  const confirmed=await readExactSource(read,selected,stop);
+  if(!sameJson(source,confirmed)||(await read('settings/general/woocommerce_currency')).body?.value!==sourceCurrency){
+   throw Error('WooCommerce coupon selection changed during the audit. Run it again.');
+  }
+ }
  const current=await verifiedShop(query);
  if(current.id!==shop.id||current.myshopifyDomain!==shop.myshopifyDomain||current.currencyCode!==shop.currencyCode)throw incomplete();
  checkStop(stop);
+ if(selected)return {shop,counts,files:csvFiles(rows,'storeclone-discount-audit-exact')};
  const ownership=destinationOwnershipRows(native,sourceOwners,codeCounts,sourceCodeIds,linked);
  return {shop,counts,files:csvFiles(rows,'storeclone-discount-audit'),
   destinationOwnership:{unmatched:ownership.length,files:csvFiles(ownership,'storeclone-discount-ownership')}};

@@ -48,8 +48,13 @@ function fixture(rows, {readStatus = () => status(), readWp = () => wp, alter} =
     const {modified_after:after,modified_before:before,dates_are_gmt:gmt} = params;
     const page = Number(params.page), perPage = Number(params.per_page);
     const ids = params.include?.split(',').map(Number);
-    assert.equal(params.orderby,'id');
-    assert.equal(params.order,'asc');
+    const rank = params.orderby === 'modified';
+    assert.equal(params.orderby,rank?'modified':'id');
+    assert.equal(params.order,rank?'desc':'asc');
+    if (rank) {
+      assert.equal(perPage,1);
+      assert.ok(!after&&!before&&!ids);
+    }
     assert.equal(params._fields,fields);
     assert.equal(options.cache,'no-store');
     if (after||before) assert.ok(['true','false'].includes(gmt));
@@ -59,10 +64,10 @@ function fixture(rows, {readStatus = () => status(), readWp = () => wp, alter} =
       ? new Date(Date.parse(time+'Z')-Number(timezone.gmt_offset)*3_600_000).toISOString().slice(0,19) : time;
     const afterUtc = utc(after), beforeUtc = utc(before);
     const selected = rows.filter(({id,date_modified_gmt:time})=>
-      (!ids||ids.includes(id))&&(!afterUtc||time>afterUtc)&&(!beforeUtc||time<beforeUtc)).toSorted((a,b)=>a.id-b.id);
+      (!ids||ids.includes(id))&&(!afterUtc||time>afterUtc)&&(!beforeUtc||time<beforeUtc)).toSorted((a,b)=>rank?b.date_modified_gmt.localeCompare(a.date_modified_gmt)||b.id-a.id:a.id-b.id);
     const body = selected.slice((page-1)*perPage,page*perPage);
     const headers = count => ({'X-WP-Total':String(count),'X-WP-TotalPages':String(Math.ceil(count/perPage))});
-    const query = {after,before,gmt,page,perPage,ids,body,total:selected.length,
+    const query = {after,before,gmt,page,perPage,ids,rank,body,total:selected.length,
       reply:(records=body,count=selected.length)=>Response.json(records,{headers:headers(count)})};
     pages.push(query);
     return alter?.(query,pages) ?? query.reply();
@@ -92,9 +97,15 @@ test('the filtered diagnostic proves all partition counts, UTC seconds and exact
   assert.equal(report.counts.window,101);
   assert.deepEqual(resultIds(report),windowRows.map(({id})=>id));
   assert.deepEqual(run.metadata,['woocommerce','wordpress','woocommerce','wordpress']);
-  const partitions = run.pages.filter(r=>!r.ids&&r.perPage===1);
+  const partitions = run.pages.filter(r=>!r.rank&&!r.ids&&r.perPage===1);
   const expected = [[undefined,undefined,103],[undefined,lower,1],[lowerPrevious,upper,101],[upperPrevious,undefined,1]];
   assert.deepEqual(partitions.map(r=>[r.after,r.before,r.total]),[...expected,...expected]);
+  assert.deepEqual(run.pages.filter(r=>r.rank).map(r=>r.page),[1,2,102,103,1,2,102,103]);
+  const exactRead = run.pages.findIndex(r=>r.ids?.length===100&&!r.after&&!r.before);
+  assert.equal(run.pages.slice(0,exactRead).filter(r=>r.rank).length,4);
+  assert.equal(run.pages.slice(exactRead).filter(r=>r.rank).length,4);
+  assert.match(report.scopeLimitation,/read-only.*full order census/i);
+  assert.equal(run.metadata.length+run.pages.length,31);
   const dataPages = run.pages.filter(r=>!r.ids&&r.perPage===100);
   assert.deepEqual(dataPages.map(r=>[r.after,r.before,r.page]),[1,2,1,2].map(page=>[lowerPrevious,upper,page]));
   const included = run.pages.filter(r=>r.ids&&!r.after&&!r.before);
@@ -103,6 +114,56 @@ test('the filtered diagnostic proves all partition counts, UTC seconds and exact
   assert.deepEqual(run.pages.filter(r=>r.ids&&(r.after||r.before)).map(r=>r.total),[1,0,0,1]);
   assert.ok(!run.pages.some(r=>r.gmt==='false'));
   assert.doesNotMatch(JSON.stringify(report),/fixture-private|billing|ck_|cs_|authorization/i);
+});
+
+test('balanced partitions cannot hide a stable omission behind a valid newer head', async () => {
+  const omitted = windowRows.at(-1);
+  const run = fixture([older,newer,windowRows[0],omitted],{alter:query=>{
+    if (query.ids||query.gmt!=='true') return;
+    if (query.after===lowerPrevious&&query.before===upper) {
+      return query.reply(query.body.filter(({id})=>id!==omitted.id),1);
+    }
+    if (query.after===upperPrevious&&!query.before) return query.reply(query.body,2);
+  }});
+  await assert.rejects(prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),/full order census/i);
+  assert.ok(run.pages.some(query=>query.rank&&query.page===2));
+});
+
+test('fractional UTC endpoints preserve the inclusive start and exclusive end', async () => {
+  const run = fixture(cohort);
+  const report = await prepareFilteredOrderWindowAuditCsv(conn,{
+    modifiedAfter:lower+'.001Z',modifiedBefore:upper+'.5Z',fetcher:run.fetcher,
+  });
+  assert.deepEqual(resultIds(report),[newer.id,...windowRows.slice(1).map(({id})=>id)]);
+  assert.deepEqual(report.counts,{older:2,window:101,newer:0});
+  assert.ok(run.pages.some(r=>!r.ids&&r.after===lower&&r.before==='2026-01-02T00:15:01'));
+  assert.deepEqual(run.pages.filter(r=>r.rank).map(r=>r.page),[1,101,102,1,101,102]);
+});
+
+test('rank evidence must stay complete and stable after exact rereads', async t => {
+  for (const [name,override] of [
+    ['same-count changed revision',query=>query.reply([{...query.body[0],date_modified_gmt:'2026-01-02T00:14:58'}])],
+    ['contradictory total',query=>query.reply(query.body,query.total-1)],
+    ['partial HTTP response',query=>Response.json(query.body,{status:206})],
+  ]) await t.test(name,async()=>{
+    const run = fixture(cohort,{alter:(query,pages)=>query.rank&&query.page===2&&
+      pages.some(r=>r.ids?.length===100) ? override(query) : null});
+    await assert.rejects(prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),error=>{
+      assert.match(error.message,/full order census/i);
+      assert.doesNotMatch(error.message,/fixture-private|billing|ck_|cs_|authorization/i);
+      assert.equal(error.witnessFile,undefined);
+      return true;
+    });
+    assert.equal(run.pages.filter(r=>r.rank&&r.page===2).length,2);
+  });
+});
+
+test('stopping a rank check does not proceed to candidate reads or a report', async () => {
+  let stopped = false;
+  const run = fixture(cohort,{alter:query=>{if (query.rank) stopped = true;}});
+  await assert.rejects(prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher,stop:()=>stopped}),/stopped/i);
+  assert.ok(run.pages.some(r=>r.rank));
+  assert.ok(!run.pages.some(r=>r.perPage===100));
 });
 
 test('a balanced empty window is corroborated only when exact boundary controls work', async () => {
