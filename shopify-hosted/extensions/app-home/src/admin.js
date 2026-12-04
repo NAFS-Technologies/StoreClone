@@ -23,7 +23,7 @@ const COLLECTIONS = `query CollectionHandles($after: String) {
 }`;
 const VARIANT_IDENTIFIERS = `query WooDuplicateVariants($after: String) {
   productVariants(first: 250, after: $after, sortKey: ID) {
-    nodes { id sku barcode }
+    nodes { id sku barcodes(first:20){nodes{value} pageInfo{hasNextPage}} }
     pageInfo { hasNextPage endCursor }
   }
 }`;
@@ -101,6 +101,12 @@ export async function readDiscountCatalog(query) {
   return {domain:shop.myshopifyDomain,productMappings:products.productMappings,collectionMappings:collections.identities};
 }
 
+export function variantBarcodeValues(barcodes){
+ const nodes=barcodes?.nodes;
+ if(barcodes?.pageInfo?.hasNextPage!==false||!Array.isArray(nodes)||nodes.length>20||nodes.some(row=>!variantIdentifier(row?.value)))return null;
+ return nodes.map(row=>row.value);
+}
+
 async function readVariantIdentifiers(query,stop) {
   const skus=new Set(),barcodes=new Set(),ids=new Set(),cursors=new Set();
   let after=null;
@@ -108,12 +114,13 @@ async function readVariantIdentifiers(query,stop) {
     if(stop?.())throw Error(translate('q2b'));
     const {productVariants:{nodes,pageInfo}}=await query(VARIANT_IDENTIFIERS,{after});
     if(!Array.isArray(nodes)||typeof pageInfo?.hasNextPage!=='boolean'||pageInfo.hasNextPage&&!nodes.length)throw Error(translate('y2a'));
-    for(const {id,sku,barcode} of nodes){
-      if(!id||ids.has(id))throw Error(translate('y2a'));
+    for(const {id,sku,barcodes:connection} of nodes){
+      const values=variantBarcodeValues(connection);
+      if(!id||ids.has(id)||!values)throw Error(translate('y2a'));
       ids.add(id);
-      const skuKey=variantIdentifier(sku),barcodeKey=variantIdentifier(barcode);
+      const skuKey=variantIdentifier(sku);
       if(skuKey)skus.add(skuKey);
-      if(barcodeKey)barcodes.add(barcodeKey);
+      for(const value of values)barcodes.add(variantIdentifier(value));
     }
     after=pageInfo.hasNextPage?pageInfo.endCursor:null;
     if(pageInfo.hasNextPage&&(!after||cursors.has(after)||cursors.size>=2000))throw Error(translate('y2a'));

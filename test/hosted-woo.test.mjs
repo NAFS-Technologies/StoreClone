@@ -52,7 +52,7 @@ test('WooCommerce flags legacy title, SKU and barcode matches without taking ove
  const query=async(q,v)=>{
   if(q.startsWith('query WooDuplicateVariants')){
    pages.push(v.after);
-   return {productVariants:v.after?{nodes:[{id:'variant-2',sku:'MT'}],pageInfo:{hasNextPage:false}}:{nodes:[{id:'variant-1',barcode:'001234'}],pageInfo:{hasNextPage:true,endCursor:'next'}}};
+   return {productVariants:v.after?{nodes:[{id:'variant-2',sku:'MT',barcodes:{nodes:[],pageInfo:{hasNextPage:false}}}],pageInfo:{hasNextPage:false}}:{nodes:[{id:'variant-1',barcodes:{nodes:[{value:'001234'}],pageInfo:{hasNextPage:false}}}],pageInfo:{hasNextPage:true,endCursor:'next'}}};
   }
   if(q.startsWith('query ProductHandles'))return {products:{nodes:[{id:'p-1',handle:'renamed-cleanser',title:'ＣＬＥＡＮＳＥＲ'},{id:'p-2',handle:'toner',title:'Toner'},{id:'p-3',handle:'renamed-balm',title:'Balm',metafield:{value:JSON.stringify([conn.url,'woo:5'])}}],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('query CollectionHandles'))return {collections:{nodes:[{id:'c-1',handle:'renamed-skin',title:' Skincare '}],pageInfo:{hasNextPage:false}}};
@@ -70,7 +70,7 @@ test('WooCommerce flags legacy title, SKU and barcode matches without taking ove
 test('WooCommerce checks refreshed variant identifiers before a catalog write',async()=>{
  let sku=null,writes=0;
  const query=async(q)=>{
-  if(q.startsWith('query WooDuplicateVariants'))return {productVariants:{nodes:[{id:'variant-1',sku}],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query WooDuplicateVariants'))return {productVariants:{nodes:[{id:'variant-1',sku,barcodes:{nodes:[],pageInfo:{hasNextPage:false}}}],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('query ProductHandles'))return {products:{nodes:[],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('query CollectionHandles'))return {collections:{nodes:[],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('query ExistingProduct'))return {productByIdentifier:null};
@@ -84,6 +84,36 @@ test('WooCommerce checks refreshed variant identifiers before a catalog write',a
  assert.equal(row.status,'review');
  assert.match(row.detail,/Possible Shopify duplicate/);
  assert.equal(writes,0);
+});
+test('WooCommerce holds an existing Shopify secondary barcode in both preview and the pre-write recheck',async()=>{
+ const id='gid://shopify/ProductVariant/1', barcode='036000291452', primary='9876543210987';
+ const source={...item,global_unique_id:barcode};
+ const sourceFetch=(url,opts)=>new URL(url).pathname.endsWith('/products')?
+  Response.json([source],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}}):fetcher(url,opts);
+ const barcodes=(values,hasNextPage)=>({nodes:values.map(value=>({value})),pageInfo:{hasNextPage}});
+ let secondary=true, truncated=false, writes=0;
+ const query=async(q,v)=>{
+  if(q.startsWith('query WooDuplicateVariants'))return {productVariants:{nodes:[{id,sku:'OTHER',barcode:primary,barcodes:barcodes(secondary?[primary,barcode]:[primary],truncated)}],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query ProductHandles'))return {products:{nodes:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query CollectionHandles'))return {collections:{nodes:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query ExistingProduct'))return {productByIdentifier:null};
+  if(q.startsWith('mutation')){writes++;throw Error('Unexpected write');}
+  return {shop:{myshopifyDomain:'target.myshopify.com',currencyCode:'BDT'}};
+ };
+ const preview=()=>prepareWooImport(conn,{demo:true},()=>readDestination(query,{wooDuplicates:true}),sourceFetch);
+ const [held]=(await preview()).products;
+ assert.equal(held.needsReview,true);
+ assert.match(held.issue,/Possible Shopify duplicate/);
+ secondary=false;
+ const plan=await preview();
+ assert.ok(plan.products[0].input);
+ secondary=true;
+ const [row]=await importCatalog(plan,()=>{},query);
+ assert.equal(row.status,'review');
+ assert.match(row.detail,/Possible Shopify duplicate/);
+ assert.equal(writes,0);
+ truncated=true;
+ await assert.rejects(()=>readDestination(query,{wooDuplicates:true}));
 });
 test('WooCommerce holds both new source records when catalog identities collide',async()=>{
  const sourceRows=[

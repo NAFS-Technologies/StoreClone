@@ -12,7 +12,10 @@ const sharedNames=[
  'value input state modified_after nodes descriptionHtml inventoryPolicy percentage metafields push',
  'modifiedAfter slice exceptions platform metafield handles collectionOnly target fingerprint quantity',
  'isFinite compareAtPrice selectedOptions some settings total selected title preserveCustomerDistricts auditMissing',
- 'userErrors shippingAddress destination productType options test sourceProductCount source previousPageFingerprint omittedExceptions'
+ 'userErrors shippingAddress destination productType options test sourceProductCount source previousPageFingerprint omittedExceptions',
+ 'orderSourceFingerprint orderAuditFingerprint modifiedBefore reviewBaseline compareDigest description updateFields mergeCollections checked vendor',
+ 'date_modified_gmt inventoryQuantities appliesOncePerCustomer productVariants fromEntries processedAt customAttributes pageDependencyFingerprint',
+ 'defaultPhoneNumber getDerivedStateFromProps fields billingAddress addresses refund_archive label blogHandle contentType'
 ].join(' ').split(' ');
 const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ$_';
 const parseOptions={ecmaVersion:'latest'};

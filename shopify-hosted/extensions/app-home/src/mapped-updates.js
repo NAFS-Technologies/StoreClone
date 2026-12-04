@@ -3,7 +3,7 @@ import {translate} from './i18n.js';
 import {publicHttps,descriptionHtml,normalizedCatalogTitle} from './catalog.js';
 import {sourceSeo,metadata} from './fidelity.js';
 import {wooInventoryPolicy,wooPages,wooProductKey} from './woo.js';
-import {linkSourceIdentity,readOrderCatalog} from './admin.js';
+import {linkSourceIdentity,readOrderCatalog,variantBarcodeValues} from './admin.js';
 import {customerSourceTags,customerSourceConflict,unsupportedCustomerAddress} from './history-normalize.js';
 import {addressKey,customerAddressIndex,customerDistrictsMatch} from './customer-districts.js';
 export {addressKey};
@@ -195,9 +195,9 @@ export async function readVariantBarcodes(ids,query){
   const {nodes}=await query('query StoreCloneVariantBarcodes($ids:[ID!]!){nodes(ids:$ids){... on ProductVariant{id barcodes(first:20){nodes{value} pageInfo{hasNextPage}}}}}',{ids:batch});
   if(!Array.isArray(nodes)||nodes.length!==batch.length)throw productLinkError('shopify_barcode_ownership_unverified');
   for(const [index,id] of batch.entries()){
-   const row=nodes[index],barcodes=row?.barcodes;
-   if(row?.id!==id||barcodes?.pageInfo?.hasNextPage!==false||!Array.isArray(barcodes.nodes)||barcodes.nodes.length>20||barcodes.nodes.some(row=>!text(row?.value)))throw productLinkError('shopify_barcode_ownership_unverified');
-   values.set(id,barcodes.nodes.map(row=>row.value));
+   const row=nodes[index],codes=variantBarcodeValues(row?.barcodes);
+   if(row?.id!==id||!codes)throw productLinkError('shopify_barcode_ownership_unverified');
+   values.set(id,codes);
   }
  }
  return values;
