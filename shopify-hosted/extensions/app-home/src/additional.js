@@ -25,6 +25,7 @@ import {createCustomerWitness,observeCustomerOwner} from './customer-resume-witn
 
 // Standalone preview and collection selection belong to the Admin actions.
 const customerWitnessTarget=typeof STORECLONE_SINGLE_PAGE==='undefined'||STORECLONE_SINGLE_PAGE;
+const orderAuditTarget=typeof STORECLONE_ORDER_AUDIT==='undefined'||STORECLONE_ORDER_AUDIT;
 const mutationHeld=issue=>Object.assign(Error(translate(issue)),{code:'STORECLONE_MUTATION_HELD'});
 const standaloneAdditional=typeof STORECLONE_APP_HOME==='undefined'||!STORECLONE_APP_HOME;
 const productLinkScope=typeof STORECLONE_TARGETED_PRODUCT_LINKS==='undefined'||STORECLONE_TARGETED_PRODUCT_LINKS;
@@ -591,8 +592,12 @@ export async function preflightMissingHistoricalOrders({rows,origin,shop,read,qu
   if(payload){
    verdict.refund_preflight=payload.expectedRefund?'review':'passed';
    verdict.discount_preflight=(payload.expectedDiscount||payload.couponCodes?.length)&&!payload.input.discountCode?'review':'passed';
-   const customer=await attempt(()=>historicalCustomer(payload,origin,query));
+   const customer=await attempt(()=>historicalCustomer(payload,origin,query,orderAuditTarget&&positiveId(payload.sourceCustomerId)?verdict:undefined));
    verdict.customer_link_preflight=customer?customer.id?'passed':'guest':'review';
+   if(orderAuditTarget&&!customer&&positiveId(payload.sourceCustomerId)){
+    verdict.customer_link_issue??='lookup_unverified';
+    verdict.source_customer_id=payload.sourceCustomerId;
+   }
    if(!catalog)verdict.catalog_link_preflight='not_applicable';
    else if(mapping){
     const lines=await attempt(()=>historicalLines({origin,mapping},payload.lineItems,query,verdict));
@@ -703,19 +708,32 @@ function orderSummaryFields(p,a){
   cancellation_match:a.cancelledAt===undefined?'missing':cancelled===cancellation?'matched':'review',
  };
 }
-function customerProof(customer,mail,tag){
+function customerProof(customer,mail,tag,checks){
  const tags=customerSourceTags(customer.tags);
- if(tag&&tags.some(t=>t!==tag))throw Error(translate('zz'));
+ if(tag&&tags.some(t=>t!==tag)){
+  if(orderAuditTarget&&checks)checks.customer_link_issue='owner_conflict';
+  throw Error(translate('zz'));
+ }
  return tag&&tags.length?'matched':mail&&customer.defaultEmailAddress?.emailAddress?.trim().toLowerCase()===mail?'missing':'';
 }
-async function findCustomer(query,mail,tag,phone,knownGuest){
+async function findCustomer(query,mail,tag,phone,knownGuest,checks){
  if(!mail&&!tag&&!phone)return null;
  const {customers}=await query('query HistoryCustomer($q:String!){customers(first:10,query:$q){nodes{id tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber}} pageInfo{hasNextPage}}}',{q:[mail&&'email:'+quote(mail),phone&&'phone:'+quote(phone),tag&&'tag:'+quote(tag)].filter(Boolean).join(' OR ')});
  const [match]=customers.nodes;
- if(customers.pageInfo.hasNextPage||customers.nodes.length>1)throw Error(translate('zz'));
- if(!match)return null;
- const proof=customerProof(match,mail,tag);
+ if(customers.pageInfo.hasNextPage||customers.nodes.length>1){
+  if(orderAuditTarget&&checks&&Array.isArray(customers.nodes)&&(customers.nodes.length>1||match&&customers.pageInfo.hasNextPage===true))
+   checks.customer_link_issue='owner_conflict';
+  throw Error(translate('zz'));
+ }
+ if(!match){
+  if(orderAuditTarget&&checks&&Array.isArray(customers.nodes)&&customers.nodes.length===0&&customers.pageInfo.hasNextPage===false)
+   checks.customer_link_issue='owner_missing';
+  return null;
+ }
+ const proof=customerProof(match,mail,tag,checks);
  const samePhone=phone&&normalizedPhone(match.defaultPhoneNumber?.phoneNumber)===phone;
+ if(orderAuditTarget&&checks&&Array.isArray(match.tags)&&(proof==='missing'||samePhone&&!proof))
+  checks.customer_link_issue='source_marker_missing';
  if(proof||samePhone&&match.id===knownGuest)return {id:match.id,proof};
  if(samePhone)throw Error(translate('zq'));
  throw Error(translate('zz'));
@@ -763,25 +781,31 @@ export async function customerAudit(row,hash,tag,query){
  }catch{}
  return {source_customer_hash:hash,match,source_link_match,...(fields||customerFieldChecks()),...unmapped,...districts};
 }
-async function historicalCustomerMatch(p,origin,query,knownGuest,contact){
+async function historicalCustomerMatch(p,origin,query,knownGuest,contact,checks){
  const tag=p.sourceCustomerId?await customerSourceTag(origin,p.sourceCustomerId):undefined;
  const phone=(!contact?.buyerPhone&&p.input.phone)||(tag&&!contact?.shippingPhone?p.input.shippingAddress?.phone:undefined);
- const customer=await findCustomer(query,contact?.buyerEmail?undefined:p.mail,tag,phone,tag?undefined:knownGuest);
+ const customer=await findCustomer(query,contact?.buyerEmail?undefined:p.mail,tag,phone,tag?undefined:knownGuest,checks);
  if(p.sourceCustomerId&&!customer)throw Error(translate('z10'));
  return {id:customer?.id??null,tag,proof:customer?.proof};
 }
-async function historicalCustomer(p,origin,query){
- const {id,tag,proof}=await historicalCustomerMatch(p,origin,query);
+async function historicalCustomer(p,origin,query,checks){
+ const {id,tag,proof}=await historicalCustomerMatch(p,origin,query,undefined,undefined,checks);
  if(tag&&proof!=='matched')throw review(translate('z10'));
  const addresses=[p.input.billingAddress,p.input.shippingAddress].filter(Boolean);
  if(!id||!addresses.length)return {id};
  const profile=await readCustomerProfile(id,query),state=orderCustomerState(profile);
- if(profile?.id!==id||!state||tag&&customerProof(profile,null,tag)!=='matched')throw review(CUSTOMER_REVIEW);
+ if(profile?.id!==id||!state||tag&&customerProof(profile,null,tag,checks)!=='matched'){
+  if(orderAuditTarget&&checks)checks.customer_link_issue='profile_unverified';
+  throw review(CUSTOMER_REVIEW);
+ }
  const name=value=>String(value??'').trim().toLowerCase();
  if(addresses.some(address=>{
   const current=tag&&!address.firstName?orderAddressName(profile):profile;
   return ['firstName','lastName'].some(k=>current[k]&&name(current[k])!==name(address[k]));
- }))throw review(CUSTOMER_REVIEW);
+ })){
+  if(orderAuditTarget&&checks)checks.customer_link_issue='profile_unverified';
+  throw review(CUSTOMER_REVIEW);
+ }
  return {id,state};
 }
 function orderCustomerState(profile){

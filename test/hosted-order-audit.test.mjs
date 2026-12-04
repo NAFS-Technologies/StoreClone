@@ -183,6 +183,53 @@ test('exact missing orders preflight actual links while keeping identity and uns
   }
 });
 
+test('exact missing orders export verified registered customer hold reasons and Woo IDs only', async () => {
+  const modes = ['missing','contact','multiple','conflict','profile','unreadable','drift','matched','guest','invalid','withheld'];
+  const billing = {...order(4).billing,first_name:'Private',last_name:'Buyer',city:'Dhaka',country:'BD'};
+  const line = {name:'Exact item',product_id:0,variation_id:0,quantity:1,total:'5.00',subtotal:'5.00',total_tax:'0.00'};
+  const rows = modes.map((mode,i)=>({...order(4*(i+1)),customer_id:mode==='guest'?0:71+i,
+    billing:mode==='guest'?{}:billing,line_items:[line],total_tax:'0.00',discount_total:'0.00',shipping_total:'0.00',
+    ...(mode==='invalid'?{fee_lines:[{id:1}]}:{})}));
+  const tags = await Promise.all(rows.map(async row=>'scwoo-'+(await fingerprint([conn.url,'customers',row.customer_id])).slice(0,48)));
+  const lookupReads = [], profileReads = [];
+  const list = nodes => ({nodes,pageInfo:{hasNextPage:false}});
+  const customer = {id:'gid://shopify/Customer/70',firstName:'Private',lastName:'Buyer',
+    tags:[],defaultEmailAddress:{emailAddress:billing.email},defaultPhoneNumber:{phoneNumber:billing.phone}};
+  const query = async (document,variables) => {
+    assert.match(document,/^query /);
+    if(document.startsWith('query HistoryPermissions')) return native().query(document);
+    if(document.startsWith('query HistoryCustomer')){
+      const index = tags.findIndex(tag=>variables.q.includes(tag)), mode=modes[index];
+      lookupReads.push(mode);
+      if(mode==='unreadable') throw Error('Private raw read error '+billing.email);
+      if(mode==='missing'||mode==='drift') return {customers:list([])};
+      const owner={...customer,id:'gid://shopify/Customer/'+(70+index),tags:mode==='contact'?[]:[mode==='conflict'?tags[0]:tags[index]]};
+      if(mode==='withheld')delete owner.tags;
+      return {customers:list(mode==='multiple'?[owner,customer]:[owner])};
+    }
+    assert.match(document,/^query MergeCustomer/);
+    const index=Number(variables.id.split('/').at(-1))-70;
+    profileReads.push(modes[index]);
+    return {customer:{...customer,id:variables.id,tags:[tags[index]],addressesV2:modes[index]==='profile'?
+      {nodes:[],pageInfo:{hasNextPage:true}}:list([])}};
+  };
+  const woo = source(rows,(rows,{fields,requests})=>!fields&&requests.filter(row=>!row.fields).length===2
+    ? rows.map((row,i)=>modes[i]==='drift'?{...row,customer_id:999}:row) : rows);
+  const result = await prepareExactSourceOrderAuditCsv(conn,{sourceIds:rows.map(row=>row.id),fetcher:woo.fetcher,query,
+    loadIdentity:async()=>({hasCandidate:()=>false,verify:async()=>{}})});
+  const csv = result.files[0].csv, records=readCsv(result.files);
+  assert.deepEqual(csv.split('\r\n',1)[0].split(',').slice(-2),['customer_link_issue','source_customer_id']);
+  assert.deepEqual(records.map(row=>[row.customer_link_preflight,row.customer_link_issue,row.source_customer_id]),[
+    ['review','owner_missing','71'],['review','source_marker_missing','72'],['review','owner_conflict','73'],
+    ['review','owner_conflict','74'],['review','profile_unverified','75'],['review','lookup_unverified','76'],
+    ['','',''],['passed','',''],['guest','',''],['unverified','',''],['review','lookup_unverified','81'],
+  ]);
+  assert.equal(records[6].review_reason,'source_changed');
+  assert.deepEqual(lookupReads,[...modes.slice(0,8),'withheld']);
+  assert.deepEqual(profileReads,['profile','matched']);
+  assert.doesNotMatch(csv,/Private|buyer@example\.com|1712345678|scwoo-|gid:\/\/|"999"/);
+});
+
 test('exact normalization reasons clear on source drift and classify unexpected failures without raw error output', async () => {
   const unsupported = {...order(4),status:'cancelled'};
   const fees = {...order(8),fee_lines:[{name:'Private fee line'}]};

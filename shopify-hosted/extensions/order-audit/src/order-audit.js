@@ -34,6 +34,7 @@ const COLUMNS = ['source_order_id', 'source_order_hash', 'match', 'review_reason
 const PREFLIGHT_COLUMNS = ['source_normalization_preflight','catalog_link_preflight','customer_link_preflight','refund_preflight','discount_preflight',
   'source_normalization_reason','source_total_discrepancies'];
 const sourceCustomerType = id => positiveId(id) ? 'registered' : id === 0 ? 'guest' : 'unverified';
+const CUSTOMER_LINK_ISSUES = new Set(['owner_missing','source_marker_missing','owner_conflict','profile_unverified','lookup_unverified']);
 const PREFLIGHT_VERDICTS = new Set(['passed','review','guest','not_applicable']);
 const LINE_AMOUNT_COLUMNS = [
   'woo_original_subtotal','woo_discount','woo_net_total',
@@ -343,7 +344,9 @@ async function prepareSourceOrderAuditCsv(conn, {
   loadIdentity = loadShopifyOrderIndex,
   progress = () => {}, stop = () => false, maxBytes = FILE_BYTES,
 } = {}, sourceIds) {
-  const output = sourceIds ? csvOutput(maxBytes,'storeclone-exact-source-order-audit',[],[...COLUMNS,...PREFLIGHT_COLUMNS,'source_customer_type']) :
+  const output = sourceIds ? csvOutput(maxBytes,'storeclone-exact-source-order-audit',[],[
+    ...COLUMNS,...PREFLIGHT_COLUMNS,'source_customer_type','customer_link_issue','source_customer_id',
+  ]) :
     csvOutput(maxBytes,'storeclone-order-audit');
   const {checkStop,read,readOnlyQuery,shop,reviewer,verifyShop,withSourceProof} = await auditContext(conn,{query,fetcher,reviewPage,expectedDomain,stop});
   const sourceProgress = (done,total) => progress({phase:'source',done,total});
@@ -431,7 +434,12 @@ async function prepareSourceOrderAuditCsv(conn, {
         ? Object.values(ORDER_TOTAL_DISCREPANCIES).filter(flag=>value.includes(flag)).join('|') : '';
       return PREFLIGHT_VERDICTS.has(value) ? value : 'unverified';
     }) : [];
-    if (sourceIds) cells.push(reason ? '' : row.customerType ?? 'unverified');
+    if (sourceIds) {
+      const issue = row.customerType==='registered' && preflight?.source_normalization_preflight==='passed' &&
+        preflight.customer_link_preflight==='review' && positiveId(preflight.source_customer_id) &&
+        CUSTOMER_LINK_ISSUES.has(preflight.customer_link_issue) ? preflight.customer_link_issue : '';
+      cells.push(reason ? '' : row.customerType ?? 'unverified',issue,issue ? preflight.source_customer_id : '');
+    }
     appendVerdict(output,counts,[id,row.hash],reason?{match:'review',reason}:row.record||{match:'missing'},reason?undefined:modified,cells,preflight);
   }
   coverage.complete=coverage.sourceVerified===source.length;
