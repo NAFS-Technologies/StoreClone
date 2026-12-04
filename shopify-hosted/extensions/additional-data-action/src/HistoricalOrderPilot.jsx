@@ -10,6 +10,21 @@ const statusLabels = {
   not_attempted: 'Not attempted',
 };
 
+const districtLabels = {
+  absent: 'Bangladesh district absent',
+  code: 'Bangladesh district code present',
+  other: 'Bangladesh district uses a different format',
+};
+const presence = value => value ? 'present' : 'absent';
+
+function addressSummary(label, address) {
+  if (!address) return `${label} address absent`;
+  const summary = [`${label} address present`, `Phone ${presence(address.phone)}`];
+  const district = districtLabels[address.bangladeshDistrict];
+  if (district) summary.push(district);
+  return summary.join(' · ');
+}
+
 export function HistoricalOrderPilot({identity, disabled, wooSession, setWooSession, onBack}) {
   const [source, setSource] = useState('');
   const [connection, setConnection] = useState(null);
@@ -123,6 +138,11 @@ export function HistoricalOrderPilot({identity, disabled, wooSession, setWooSess
               disabled={!!busy || disabled} onChange={event => select(row.sourceId, event.currentTarget.checked)}/> :
               <s-text>WooCommerce order {row.sourceId} · {statusLabels[row.status]}</s-text>}
             {row.sourceStatus && <s-text>Source payment {row.sourceStatus.paid?'paid':'pending'} · Source order {row.sourceStatus.fulfilled?'fulfilled':'unfulfilled'}</s-text>}
+            {row.sourceContact && <>
+              <s-text>Source buyer email {presence(row.sourceContact.email)} · Buyer phone {presence(row.sourceContact.phone)}</s-text>
+              <s-text>{addressSummary('Source billing', row.sourceContact.billing)}</s-text>
+              <s-text>{addressSummary('Source shipping', row.sourceContact.shipping)}</s-text>
+            </>}
             {row.lineEvidence?.map((line, index)=> <s-text key={index}>
               {line.shopifyVariantId
                 ? `WooCommerce product ${line.sourceProductId}${line.sourceVariationId?` · WooCommerce variation ${line.sourceVariationId}`:''} · Planned Shopify variant ${line.shopifyVariantId}`

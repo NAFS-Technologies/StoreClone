@@ -151,6 +151,24 @@ test('exact preview shows only ordered source quantities, subtotals and planned 
  assert.doesNotMatch(JSON.stringify(preview),/recipient-private|Installation|ck_|cs_|payload|Fixture item|Custom fixture title|PILOT|orderCustomerProof/);
 });
 
+test('exact preview gives contact presence and district format without contact values',async()=>{
+ const run=fixture();
+ const address={last_name:'Private Fixture',address_1:'Private Road',city:'Private Town',country:'BD'};
+ run.orders[0].billing={...address,email,phone:'+12025550199',state:'BD-13'};
+ run.orders[0].shipping={...address,phone:'+12025550198',state:'District fixture label'};
+ run.orders[1].shipping={...address,state:''};
+ run.orders[2].shipping={...address,country:'US',state:'TX'};
+ const preview=await run.preview([41,42,43]);
+ assert.deepEqual(preview.rows.map(row=>row.sourceContact),[
+  {email:true,phone:true,billing:{phone:true,bangladeshDistrict:'code'},shipping:{phone:true,bangladeshDistrict:'other'}},
+  {email:false,phone:false,billing:null,shipping:{phone:false,bangladeshDistrict:'absent'}},
+  {email:false,phone:false,billing:null,shipping:{phone:false,bangladeshDistrict:null}},
+ ]);
+ assert.doesNotMatch(JSON.stringify(preview),/recipient-private|Private Fixture|Private Road|Private Town|1202555019[89]|BD-13|District fixture label|TX/);
+ assert.equal(run.fields.size,0);
+ assert.equal(run.creates.length,0);
+});
+
 test('a malformed Shopify variant ID cannot enter the exact order preview',async()=>{
  const run=fixture();
  run.variant=email;

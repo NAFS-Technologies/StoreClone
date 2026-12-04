@@ -840,10 +840,13 @@ try{
             params.get('orderby')!=='id'||params.get('order')!=='asc'||include!=='74,75')throw Error('Order pilot did not request only the exact IDs');
          orderSourceReads.push({include});
          const guest={id:74,number:'74',status:'pending',currency:'USD',date_created_gmt:'2020-02-03T12:00:00',
-          date_modified_gmt:'2020-02-03T12:00:00',customer_id:0,billing:{},shipping:{},total:'5.00',total_tax:'0.00',
+          date_modified_gmt:'2020-02-03T12:00:00',customer_id:0,
+          billing:{first_name:'Synthetic',last_name:'Buyer',email:'pilot-74@storeclone.invalid',
+           address_1:'Pilot Fixture Lane 74',city:'Dhaka',country:'BD',state:'BD-13',postcode:'1207'},
+          shipping:{},total:'5.00',total_tax:'0.00',
           shipping_total:'0.00',discount_total:'0.00',line_items:[{id:130,product_id:0,variation_id:0,name:'Fixture guest item',quantity:1,total:'5.00',subtotal:'5.00',total_tax:'0.00'}],
           shipping_lines:[],refunds:[],coupon_lines:[],fee_lines:[]};
-         const feeOrder={...guest,id:75,number:'75',total:'6.00',fee_lines:[{id:251,name:'Private fixture fee',total:'1.00'}]};
+         const feeOrder={...guest,id:75,number:'75',billing:{},total:'6.00',fee_lines:[{id:251,name:'Private fixture fee',total:'1.00'}]};
          return Response.json([guest,feeOrder],{headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
        }
        const present={
@@ -2309,6 +2312,12 @@ try{
  await page.getByText('WooCommerce order 75 · Needs review',{exact:true}).waitFor({state:'attached'});
  await page.getByText('Source payment pending · Source order unfulfilled',{exact:true}).waitFor({state:'attached'});
  await page.getByText('Custom line · Quantity 1 · Original subtotal USD 5.00',{exact:true}).waitFor({state:'attached'});
+ const readyPilotRow=pilotPanel.locator('s-stack:has(> s-checkbox[label="Import WooCommerce order 74"])');
+ for(const summary of ['Source buyer email present · Buyer phone absent',
+  'Source billing address present · Phone absent · Bangladesh district code present','Source shipping address absent']){
+  await readyPilotRow.getByText(summary,{exact:true}).waitFor({state:'attached'});
+ }
+ assert.doesNotMatch(await pilotPanel.innerHTML(),/\.invalid\b|Pilot Fixture Lane 74|\bBD-13\b/);
  assert.equal(await page.locator('s-checkbox[label="Import WooCommerce order 74"]').evaluate(el=>el.checked),true);
  assert.equal(await page.locator('s-button').filter({hasText:'Import one order'}).evaluate(el=>el.disabled),true);
  await field('I confirm these orders and destination and have paused order automations',true);

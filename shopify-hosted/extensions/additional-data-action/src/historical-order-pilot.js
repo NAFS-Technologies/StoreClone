@@ -1,5 +1,6 @@
 import {adminQuery} from '../../app-home/src/admin.js';
 import {executeAdditional, readHistoryLock, scanAdditional, verifyAccess, verifyAdditionalSource} from '../../app-home/src/additional.js';
+import {validBangladeshDistrict} from '../../app-home/src/customer-districts.js';
 import {readRunLedger} from '../../app-home/src/run-ledger.js';
 import {readState, unfinished} from '../../app-home/src/state.js';
 import {positiveId, sameJson} from '../../app-home/src/values.js';
@@ -100,6 +101,16 @@ function shopOf(shop) {
 }
 const destinationProof=row=>[row.orderVariantIds,row.orderCustomerProof];
 
+function previewAddressEvidence(address) {
+  if(!address) return null;
+  let bangladeshDistrict=null;
+  if(address.countryCode==='BD'){
+    bangladeshDistrict=address.provinceCode?'other':'absent';
+    if(validBangladeshDistrict(address.provinceCode)) bangladeshDistrict='code';
+  }
+  return {phone:!!address.phone,bangladeshDistrict};
+}
+
 function previewLineEvidence(row) {
   const {input:{currency},lineItems}=row.payload;
   if(row.orderVariantIds.length!==lineItems.length) throw changed();
@@ -132,11 +143,14 @@ export async function previewHistoricalOrders(conn, orderIds, {query=adminQuery,
       guestContact ||= row.orderGuestContact===true;
     }
     counts[status==='already_present'?'alreadyPresent':status]++;
-    const sourceStatus=status==='ready'?{
-      paid:row.payload.input.financialStatus==='PAID',
-      fulfilled:row.payload.input.fulfillmentStatus==='FULFILLED',
-    }:undefined;
-    return {sourceId,status,...(status==='held'?{reason:held}:{}),...(sourceStatus?{sourceStatus,lineEvidence:previewLineEvidence(row)}:{})};
+    if(status!=='ready') return {sourceId,status,...(status==='held'?{reason:held}:{})};
+    const {input}=row.payload;
+    return {sourceId,status,
+      sourceStatus:{paid:input.financialStatus==='PAID',fulfilled:input.fulfillmentStatus==='FULFILLED'},
+      sourceContact:{email:!!input.email,phone:!!input.phone,billing:previewAddressEvidence(input.billingAddress),
+        shipping:previewAddressEvidence(input.shippingAddress)},
+      lineEvidence:previewLineEvidence(row),
+    };
   });
   const preview={shop:shopOf(plan.shop),origin:source.url,rows,counts,...(guestContact?{guestContactCaveat:caveat}:{})};
   approvals.set(preview,{plan,ids,ready,ownerId});
