@@ -774,6 +774,9 @@ try{
        const params=new URL(url).searchParams,per=Number(params.get('per_page')),page=Number(params.get('page'));
        const billing=customerAction||districtAction?{address_1:'District Fixture Road',city:'Dhaka',country:'BD',state:'BD-13',postcode:'1207'}:{};
        let rows=[{id:1,email:'fixture@example.com',first_name:'Test',last_name:'Person',billing,shipping:{}}];
+       if(additionalAction&&sessionStorage.getItem('mock-customer-selection-preview')==='yes'){
+        rows.push({id:203,email:'selection-only@example.test',first_name:'Private selection fixture',last_name:'Person',billing:{},shipping:{}});
+       }
        if(customerAction&&sessionStorage.getItem('mock-customer-page-address-detail')==='yes'){
         if(page!==1||per!==100||params.get('order')!=='asc'||params.has('_fields'))throw Error('Detailed customer audit scanned outside the exact source page');
         (window.__customerDetailSource??=[]).push(page);
@@ -1302,6 +1305,32 @@ try{
  assert.equal(await page.locator('s-option[value="customers_audit"]').count(),0);
  assert.equal(await page.locator('s-checkbox[label="Keep Bangladesh district metadata"]').evaluate(el=>el.checked),false);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.evaluate(()=>sessionStorage.setItem('mock-customer-selection-preview','yes'));
+ await action('Scan source page');
+ const customerReview=page.locator('s-section[heading="Review migration batch"]');
+ await customerReview.waitFor({state:'attached'});
+ const firstCustomer='Record 1 · WooCommerce customer 1 — eligible';
+ const exactCustomer='Record 2 · WooCommerce customer 203 — eligible';
+ const customerOptions=customerReview.locator(`s-checkbox[label="${firstCustomer}"],s-checkbox[label="${exactCustomer}"]`);
+ assert.deepEqual(await customerOptions.evaluateAll(rows=>rows.map(row=>row.checked)),[true,true]);
+ assert.doesNotMatch(await customerReview.evaluate(el=>el.outerHTML),/Test Person|Private selection fixture|fixture@example\.com|selection-only@example\.test/);
+ const customerConfirmation='I confirm this destination and selected records';
+ const confirmCustomer=customerReview.locator(`s-checkbox[label="${customerConfirmation}"]`);
+ const importCustomers=customerReview.getByText('Import selected records',{exact:true});
+ assert.equal(await importCustomers.evaluate(el=>el.disabled),true);
+ await field(customerConfirmation,true);
+ assert.equal(await importCustomers.evaluate(el=>el.disabled),false);
+ await action('Clear customer selection');
+ await customerReview.getByText('0 selected · 0 skipped · 0 review',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await customerOptions.evaluateAll(rows=>rows.map(row=>row.checked)),[false,false]);
+ assert.equal(await confirmCustomer.evaluate(el=>el.checked),false);
+ assert.equal(await importCustomers.evaluate(el=>el.disabled),true);
+ await field(exactCustomer,true);
+ await customerReview.getByText('1 selected · 0 skipped · 0 review',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await customerOptions.evaluateAll(rows=>rows.map(row=>row.checked)),[false,true]);
+ assert.equal(await importCustomers.evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.evaluate(()=>sessionStorage.removeItem('mock-customer-selection-preview'));
  await page.goto(base+'/customer-audit');
  await page.locator('s-admin-action[heading="StoreClone customer audit"]').waitFor({state:'attached'});
  await page.locator('s-text-field[label="Passphrase (16–256 characters)"]').waitFor({state:'attached'});

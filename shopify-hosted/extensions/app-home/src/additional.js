@@ -416,6 +416,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
   if(customerWitnessTarget&&exactIds)record.label='WooCommerce product '+r.id;
   try{
    if(entity==='customers'){
+    if(customerWitnessTarget&&positiveId(r.id))record.label='WooCommerce customer '+r.id;
     const customer=normalizeCustomerForImport(r,tag);
     record.payload=options.preserveCustomerDistricts===true?await customerDistrictProjection(customer):customer;
    }

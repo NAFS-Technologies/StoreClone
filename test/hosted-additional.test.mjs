@@ -148,6 +148,22 @@ test('targeted customer confirmation requires the exact previewed source page',a
  assert.equal((await confirm(source([customer])))[0].status,'skipped');
  assert.equal(m.writes,1);
 });
+test('customer preview labels source IDs and confirmation writes only the selected customer',async()=>{
+ const m=mock();
+ const other={...customer,id:72,email:'selected-private@example.com'};
+ const fetcher=source([customer,other]);
+ const plan=await scanAdditional(conn,{entity:'customers',authorized:true,crossCheck:true},m.query,fetcher);
+ assert.deepEqual(plan.records.map(({position,label})=>({position,label})),[
+  {position:1,label:'WooCommerce customer 1'},
+  {position:2,label:'WooCommerce customer 72'},
+ ]);
+ assert.equal(m.writes,0);
+ const selected={...plan,records:[plan.records[1]]};
+ const result=await executeAdditional(selected,{sourceConnection:conn,query:m.query,fetcher,confirmed:true});
+ assert.deepEqual(result,[{position:2,status:'created',id:'gid://shopify/Customer/1'}]);
+ assert.equal(m.variables.input.email,other.email);
+ assert.equal(m.writes,1);
+});
 test('targeted customer audit checks each field and exports only hashed IDs and statuses',async()=>{
  const row={...customer,billing:{...customer.billing,phone:'01712345678'},shipping:{...customer.billing,address_1:'45 Demo'}};
  const tag=await customerSourceTag(conn.url,row.id),id='gid://shopify/Customer/1';
