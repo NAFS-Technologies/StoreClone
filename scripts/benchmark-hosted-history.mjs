@@ -27,7 +27,7 @@ function source(total,make,entity){
    assert.equal(u.searchParams.get('include'),null);
    assert.equal(u.searchParams.get('_fields'),'id,sku,attributes,virtual,global_unique_id');
    const siblings=[
-    {id:2,sku:'SYNTHETIC',attributes:[{name:'Color',option:'Rose'}],virtual:false},
+    {id:2,sku:'SYNTHETIC',attributes:[{name:'Color',option:'Rose'}],virtual:false,global_unique_id:'0123456789012'},
     {id:3,sku:'SYNTHETIC-PEACH',attributes:[{name:'Color',option:'Peach'}],virtual:false},
    ];
    return new Response(JSON.stringify(siblings),{headers:{'X-WP-Total':String(siblings.length),'X-WP-TotalPages':'1'}});
@@ -65,7 +65,7 @@ async function scan(entity,total,make){
    assert.ok(result.records.every(r=>r.payload.expectedTotal===10000&&r.payload.lineItems.length===1));
    const variants=result.mapping.get(identity)?.orderVariants;
    assert.equal(variants?.size,1);
-   assert.deepEqual(variants.get(2),{sku:'SYNTHETIC',options:[['Color','Rose']],virtual:false});
+   assert.deepEqual(variants.get(2),{sku:'SYNTHETIC',options:[['Color','Rose']],virtual:false,barcode:'0123456789012'});
   }
   count+=result.records.length;lastId=result.lastSourceId;assert.equal(lastId,count);
   if(page%100===0)peak=Math.max(peak,memory());
