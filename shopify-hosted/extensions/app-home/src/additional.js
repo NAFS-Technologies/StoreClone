@@ -42,7 +42,7 @@ const orderDetailChecks=(input,actual)=>({
  shipping_address_match:actual?orderAddressStatus(input?.shippingAddress,actual.shippingAddress):'',
  ...orderMetadataChecks(input,actual)
 });
-const matchIssue={customers:'zz',orders:'zx',coupons:'y3a',pages:'z1i',posts:'z1i',media:'z1c',...(productLinkScope?{product_links:'z62'}:{})};
+const matchIssue={customers:'zz',orders:'zx',coupons:'y3a',pages:'z1i',posts:'z1i',media:'z1c',redirects:'z4a',...(productLinkScope?{product_links:'z62'}:{})};
 function checked(data,key,record){
  const result=data?.[key];if(!result||result.userErrors?.length||!result[record]?.id)throw Error(translate('z1'));
  return result[record];
@@ -456,7 +456,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
    else if(entity==='pages'||entity==='posts')await previewContent(record,r,entity,blogId,conn,query,fetcher,read);
    else if(entity==='redirects'){
     const m=mappedProduct(mapping,conn.url,r.id);
-    record.payload={id:m.id,input:{path:oldPath(r.permalink,conn.url),target:'/products/'+m.handle}};
+    record.payload={id:m.id,sourceId:r.id,input:{path:oldPath(r.permalink,conn.url),target:'/products/'+m.handle}};
    }
   }catch(e){
    record.issue=productLinkScope&&entity==='product_links'&&e.linkReviewReason||e.message;
@@ -1077,8 +1077,10 @@ async function action(plan,row,query,fetcher,preview){
   };
  }
  if(entity==='redirects'){
-  const {product}=await query('query HistoryRedirectProduct($id:ID!){product(id:$id){id handle status}}',{id:p.id});
-  if(!product||product.status!=='ACTIVE'||'/products/'+product.handle!==p.input.target)throw Error(translate('z4a'));
+  const {products}=await query('query HistoryRedirectProduct($q:String!){products(first:1,query:$q){nodes{id handle status metafield(namespace:"$app",key:"storeclone_source_identity"){value}} pageInfo{hasNextPage}}}',{q:'id:'+p.id.split('/').at(-1)+' published_status:published'});
+  const [product]=products.nodes;
+  if(products.pageInfo.hasNextPage!==false||product?.id!==p.id||product.status!=='ACTIVE'||
+     '/products/'+product.handle!==p.input.target||product.metafield?.value!==wooProductKey(plan.origin,p.sourceId))throw Error(translate('z4a'));
   const {urlRedirects}=await query('query HistoryRedirect($q:String!){urlRedirects(first:10,query:$q){nodes{id path target} pageInfo{hasNextPage}}}',{q:'path:'+quote(p.input.path)});
   const match=urlRedirects.nodes.find(x=>x.path===p.input.path);
   if(match?.target===p.input.target)return null;
@@ -1127,7 +1129,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
   if(linkedMode&&(!sameJson(latest.row,expected.row)||!sameJson(latest.scopeKeys,expected.scopeKeys)||
     latest.missing.some(id=>!expected.missing.includes(id))))throw Error(translate('z4k'));
   if(linkedMode)linkedCollectionWrite=latest.missing.length>0;
- }else if(customerWitnessTarget&&(witness||plan.options?.exactProductIds)||plan.sourceChecks||sourceConnection&&plan.windowFingerprint){
+ }else if(customerWitnessTarget&&(witness||plan.options?.exactProductIds)||plan.sourceChecks||plan.entity==='redirects'||sourceConnection&&plan.windowFingerprint){
   await verifyAdditionalSource(plan,sourceConnection,fetcher,windowProof,stop);
   if(productLinkScope&&plan.entity==='product_links'){
    const {products,productMappings}=await readOrderCatalog(query);
@@ -1171,7 +1173,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
  const emit=result=>{results.push(result);progress([...results])};
  const advance=status=>cursor?{...cursor,outcomes:cursor.outcomes+({created:'c',skipped:'s',review:'r'}[status])}:lock.cursor;
  const collectionMerge=standaloneAdditional&&plan.entity==='collection_merge';
- const recheck=collectionMerge?'z4h':{orders:'zx',pages:'z1i',posts:'z1i',customers:'z73',media:'z1b',...(productLinkScope?{product_links:'z62'}:{})}[plan.entity];
+ const recheck=collectionMerge?'z4h':{orders:'zx',pages:'z1i',posts:'z1i',customers:'z73',media:'z1b',redirects:'z4a',...(productLinkScope?{product_links:'z62'}:{})}[plan.entity];
  const merging=plan.entity==='customer_merge';
  if(customerWitnessTarget&&witness)await witness.verify(cursor,(row,_entity,kind)=>readCustomerResumeOwner(destinationPlan,row,kind,{query,stop}));
  else if(recheck||merging)for(const [index,{status}] of results.entries()){

@@ -14,6 +14,56 @@ const conn=connection('https://source.example.com','ck_'+'a'.repeat(40),'cs_'+'b
 const shop={myshopifyDomain:'target.myshopify.com',currencyCode:'BDT'};
 const customer={id:1,email:'test@example.com',first_name:'Demo',last_name:'Person',billing:{address_1:'123 Demo',country:'BD',city:'Dhaka'},shipping:{}};
 const order={id:5,number:'1005',currency:'BDT',status:'completed',customer_id:1,date_created_gmt:'2020-01-01T12:00:00',date_paid_gmt:'2020-01-01T12:10:00',date_completed_gmt:'2020-01-02T12:10:00',billing:{email:customer.email},total:'105.00',total_tax:'5.00',discount_total:'0.00',shipping_total:'0.00',line_items:[{name:'Product',quantity:1,total:'100.00',subtotal:'100.00',total_tax:'5.00',product_id:1,variation_id:0,sku:'S1'}],shipping_lines:[],fee_lines:[],refunds:[]};
+test('redirects hold an active unpublished target and a changed source owner',async()=>{
+ const id='gid://shopify/Product/12',key=JSON.stringify([conn.url,'woo:3']);
+ const target={id,handle:'serum',status:'ACTIVE',metafield:{value:key}};
+ const redirect={id:'gid://shopify/UrlRedirect/1',path:'/product/serum',target:'/products/serum'};
+ const row={id:3,permalink:conn.url+redirect.path},fetcher=source([row]);
+ let published=false,existing=null,lock=null,revision=0,writes=0;
+ const query=async(q,v)=>{
+  if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:['read_products','write_online_store_navigation'].map(handle=>({handle}))}};
+  if(q.startsWith('query ReadAppField'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:lock}};
+  if(q.startsWith('mutation WriteAppField')){
+   assert.equal(v.fields[0].compareDigest,lock?.compareDigest??null);
+   lock={value:v.fields[0].value,compareDigest:String(++revision)};
+   return {metafieldsSet:{metafields:[{compareDigest:lock.compareDigest}],userErrors:[]}};
+  }
+  if(q.startsWith('query HistoryRedirectProduct')){
+   if(!q.includes('products('))return {product:target};
+   assert.equal(v.q,'id:12 published_status:published');
+   return {products:{nodes:published?[target]:[],pageInfo:{hasNextPage:false}}};
+  }
+  if(q.startsWith('query HistoryRedirect'))return {urlRedirects:{nodes:existing?[existing]:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('mutation HistoryRedirectCreate')){
+   assert.deepEqual(v.input,{path:redirect.path,target:redirect.target});
+   writes++;
+   existing=redirect;
+   return {urlRedirectCreate:{urlRedirect:existing,userErrors:[]}};
+  }
+  throw Error('Unexpected query: '+q);
+ };
+ const preview=()=>scanAdditional(conn,{entity:'redirects',authorized:true,crossCheck:true,mappedProducts:new Map([[key,target]])},query,fetcher);
+ const apply=plan=>executeAdditional(plan,{query,fetcher,sourceConnection:conn,confirmed:true});
+ const unavailable=await preview();
+ assert.match(unavailable.records[0].issue,/Publish reviewed mapped products/);
+ assert.equal((await apply(unavailable))[0].status,'review');
+ assert.equal(writes,0);
+ published=true;
+ const stale=await preview();
+ row.permalink=conn.url+'/product/renamed';
+ await assert.rejects(apply(stale),/source/i);
+ row.permalink=conn.url+redirect.path;
+ published=false;
+ assert.equal((await apply(stale))[0].status,'review');
+ published=true;
+ target.metafield={value:JSON.stringify([conn.url,'woo:4'])};
+ assert.equal((await apply(stale))[0].status,'review');
+ assert.equal(writes,0);
+ target.metafield={value:key};
+ assert.equal((await apply(await preview()))[0].status,'created');
+ assert.equal((await apply(await preview()))[0].status,'skipped');
+ assert.equal(writes,1);
+});
 function source(rows){
  return async(url,opts)=>{
   assert.equal(opts.redirect,'error');assert.equal(opts.credentials,'omit');assert.ok(!url.includes(conn.secret));
