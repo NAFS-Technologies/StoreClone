@@ -1,4 +1,4 @@
-import {list} from '../../app-home/src/values.js';
+import {positiveId} from '../../app-home/src/values.js';
 
 const UNKNOWN = 'unverified';
 const NA = 'not_applicable';
@@ -62,9 +62,14 @@ function collectionFields(source, target) {
 }
 
 function collectionRow(source, target, ownership) {
+  const term = source?.termEvidence === 'verified' ? source.raw : undefined;
+  const parent = source?.kind === 'category' ? term?.parent : undefined;
   return {
     record: 'collection', ownership,
     source_collection_id: source?.sourceId ?? '', source_collection_term_id: source?.id ?? '',
+    source_collection_parent_term_id: parent === 0 || positiveId(parent) ? parent : '',
+    source_collection_term_slug: typeof term?.slug === 'string' ? term.slug : '',
+    source_collection_term_name: typeof term?.name === 'string' ? term.name : '',
     source_collection_kind: source?.kind ?? '', shopify_collection_id: target?.id ?? '',
     source_collection_handle: source?.expected?.handle ?? '', shopify_collection_handle: target?.handle ?? '',
     source_term_evidence: source?.termEvidence ?? '', source_membership_evidence: source?.membershipEvidence ?? '',

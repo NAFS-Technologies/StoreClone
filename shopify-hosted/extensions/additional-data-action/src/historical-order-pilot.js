@@ -6,6 +6,7 @@ import {positiveId, sameJson} from '../../app-home/src/values.js';
 import {connection} from '../../app-home/src/woo.js';
 
 const MAX_IDS=5;
+const variantGid=/^gid:\/\/shopify\/ProductVariant\/[1-9]\d*$/;
 const approvals=new WeakMap();
 const activeRun=new Set(['running','paused','interrupted']);
 const selectError=()=>Error('Enter 1 to 5 distinct numeric WooCommerce order IDs.');
@@ -99,6 +100,19 @@ function shopOf(shop) {
 }
 const destinationProof=row=>[row.orderVariantIds,row.orderCustomerProof];
 
+function previewLineEvidence(row) {
+  const {input:{currency},lineItems}=row.payload;
+  if(row.orderVariantIds.length!==lineItems.length) throw changed();
+  return lineItems.map(({sourceProductId,sourceVariationId,quantity,originalSubtotal},index)=>{
+    const shopifyVariantId=row.orderVariantIds[index];
+    const linked=positiveId(sourceProductId);
+    if(linked?typeof shopifyVariantId!=='string'||!variantGid.test(shopifyVariantId):shopifyVariantId!==null) throw changed();
+    return {sourceProductId:linked?sourceProductId:null,
+      sourceVariationId:positiveId(sourceVariationId)?sourceVariationId:null,
+      shopifyVariantId,quantity,originalSubtotal,currency};
+  });
+}
+
 export async function previewHistoricalOrders(conn, orderIds, {query=adminQuery,fetcher=fetch,stop=()=>false}={}) {
   const ids=exactIds(orderIds), source=checkedConnection(conn);
   checkStop(stop);
@@ -122,7 +136,7 @@ export async function previewHistoricalOrders(conn, orderIds, {query=adminQuery,
       paid:row.payload.input.financialStatus==='PAID',
       fulfilled:row.payload.input.fulfillmentStatus==='FULFILLED',
     }:undefined;
-    return {sourceId,status,...(status==='held'?{reason:held}:{}),...(sourceStatus?{sourceStatus}:{})};
+    return {sourceId,status,...(status==='held'?{reason:held}:{}),...(sourceStatus?{sourceStatus,lineEvidence:previewLineEvidence(row)}:{})};
   });
   const preview={shop:shopOf(plan.shop),origin:source.url,rows,counts,...(guestContact?{guestContactCaveat:caveat}:{})};
   approvals.set(preview,{plan,ids,ready,ownerId});

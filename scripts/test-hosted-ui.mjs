@@ -2248,6 +2248,7 @@ try{
  assert.match(await pilotPanel.innerText(),/1 ready · 0 already in Shopify · 1 for review/);
  await page.getByText('WooCommerce order 75 · Needs review',{exact:true}).waitFor({state:'attached'});
  await page.getByText('Source payment pending · Source order unfulfilled',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('Custom line · Quantity 1 · Original subtotal USD 5.00',{exact:true}).waitFor({state:'attached'});
  assert.equal(await page.locator('s-checkbox[label="Import WooCommerce order 74"]').evaluate(el=>el.checked),true);
  assert.equal(await page.locator('s-button').filter({hasText:'Import one order'}).evaluate(el=>el.disabled),true);
  await field('I confirm these orders and destination and have paused order automations',true);

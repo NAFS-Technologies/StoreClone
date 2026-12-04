@@ -23,6 +23,7 @@ const sourceOrder=id=>({id,number:String(id),customer_id:0,currency:'BDT',status
 function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},atFinalScope=()=>{},badReadback=false,missingMarker=false}={}) {
  const orders=[41,42,43].map(sourceOrder), destination=[], fields=new Map(), calls=[], reads=[], creates=[];
  const product={id:8,name:'Fixture item',slug:'fixture',sku:'PILOT',type:'simple',virtual:false};
+ const variation={id:87,sku:'PILOT',attributes:[{name:'Shade',option:'Sample'}],virtual:false};
  let installationId=appId, destinationShop=shop, variantId='gid://shopify/ProductVariant/8', customer=null;
  const query=async(document,vars)=>{
   const op=/^(query|mutation) (\w+)/.exec(document)?.[2];
@@ -37,8 +38,9 @@ function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},atFinalScope=()=>
   if(op==='OrderDuplicateIdentity')return {orders:page(destination.filter(row=>vars.q.includes(row.sourceIdentifier)))};
   if(op==='OrderDuplicateLegacy')return {orders:page([])};
   if(op==='HistoryCustomer')return {customers:page(customer?[customer]:[])};
-  if(op==='HistoryVariants')return {product:{id:productId,hasOnlyDefaultVariant:true,metafield:{value:JSON.stringify([conn.url,'woo:8'])},
-   variants:page([{id:variantId,sku:product.sku,inventoryItem:{requiresShipping:true}}])}};
+  if(op==='HistoryVariants')return {product:{id:productId,hasOnlyDefaultVariant:product.type==='simple',metafield:{value:JSON.stringify([conn.url,'woo:8'])},
+   variants:page([{id:variantId,sku:product.sku,inventoryItem:{requiresShipping:true},
+    ...(product.type==='variable'?{selectedOptions:[{name:'Shade',value:'Sample'}]}:{})}])}};
   if(op==='WriteAppField'){
    const [field]=vars.fields;
    assert.equal(field.key,'history_pending_v1');
@@ -78,6 +80,7 @@ function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},atFinalScope=()=>
   assert.equal(init.cache,'no-store');
   assert.equal(new Headers(init.headers).get('authorization'),'Basic '+btoa(conn.key+':'+conn.secret));
   if(target.pathname==='/shop/wp-json/wc/v3/products')return Response.json([product],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+  if(target.pathname==='/shop/wp-json/wc/v3/products/8/variations')return Response.json([variation],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
   assert.equal(target.pathname,'/shop/wp-json/wc/v3/orders');
   assert.equal(params.get('page'),'1');
   assert.equal(params.get('orderby'),'id');
@@ -126,6 +129,44 @@ test('exact preview writes nothing, confirmation creates only a selected order a
  await assert.rejects(run.apply(preview,[41]),/current exact order preview/);
  assert.deepEqual((await run.preview([42])).rows,[{sourceId:42,status:'already_present'}]);
  assert.equal(run.creates.length,1);
+});
+
+test('exact preview shows only ordered source quantities, subtotals and planned variant IDs',async()=>{
+ const run=fixture(),order=run.orders[0];
+ Object.assign(run.product,{type:'variable'});
+ order.billing.email=email;
+ order.total='16.00';
+ order.line_items=[
+  {...order.line_items[0],variation_id:87},
+  {id:99,name:'Custom fixture title',quantity:2,subtotal:'6.00',total:'6.00',total_tax:'0.00',product_id:0,variation_id:0},
+ ];
+ const preview=await run.preview([41]);
+ assert.equal(preview.rows[0].status,'ready');
+ assert.deepEqual(preview.rows[0].lineEvidence,[
+  {sourceProductId:8,sourceVariationId:87,shopifyVariantId:'gid://shopify/ProductVariant/8',quantity:1,originalSubtotal:'10.00',currency:'BDT'},
+  {sourceProductId:null,sourceVariationId:null,shopifyVariantId:null,quantity:2,originalSubtotal:'6.00',currency:'BDT'},
+ ]);
+ assert.equal(run.fields.size,0);
+ assert.equal(run.creates.length,0);
+ assert.doesNotMatch(JSON.stringify(preview),/recipient-private|Installation|ck_|cs_|payload|Fixture item|Custom fixture title|PILOT|orderCustomerProof/);
+});
+
+test('a malformed Shopify variant ID cannot enter the exact order preview',async()=>{
+ const run=fixture();
+ run.variant=email;
+ await assert.rejects(run.preview([41]),error=>/could not be verified/.test(error.message)&&!error.message.includes(email));
+ assert.equal(run.fields.size,0);
+});
+
+test('editing preview line evidence cannot change the order submitted for confirmation',async()=>{
+ const run=fixture(),preview=await run.preview([41]);
+ Object.assign(preview.rows[0].lineEvidence[0],{shopifyVariantId:'gid://shopify/ProductVariant/999',quantity:5,originalSubtotal:'42.00'});
+ const result=await run.apply(preview,[41]);
+ assert.equal(result.results[0].status,'created');
+ const [line]=run.creates[0].order.lineItems;
+ assert.equal(line.variantId,'gid://shopify/ProductVariant/8');
+ assert.equal(line.quantity,1);
+ assert.deepEqual(line.priceSet,bag('10.00'));
 });
 
 test('rejects partial, ignored, replaced, unordered or malformed exact WooCommerce responses',async t=>{

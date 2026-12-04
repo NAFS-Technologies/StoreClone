@@ -123,6 +123,12 @@ export function HistoricalOrderPilot({identity, disabled, wooSession, setWooSess
               disabled={!!busy || disabled} onChange={event => select(row.sourceId, event.currentTarget.checked)}/> :
               <s-text>WooCommerce order {row.sourceId} · {statusLabels[row.status]}</s-text>}
             {row.sourceStatus && <s-text>Source payment {row.sourceStatus.paid?'paid':'pending'} · Source order {row.sourceStatus.fulfilled?'fulfilled':'unfulfilled'}</s-text>}
+            {row.lineEvidence?.map((line, index)=> <s-text key={index}>
+              {line.shopifyVariantId
+                ? `WooCommerce product ${line.sourceProductId}${line.sourceVariationId?` · WooCommerce variation ${line.sourceVariationId}`:''} · Planned Shopify variant ${line.shopifyVariantId}`
+                : 'Custom line'}
+              {' · Quantity '}{line.quantity}{' · Original subtotal '}{line.currency} {line.originalSubtotal}
+            </s-text>)}
             {row.reason && <s-text>{row.reason}</s-text>}
           </s-stack>)}
           {selected.size > 0 && <>

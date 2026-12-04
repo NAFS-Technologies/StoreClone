@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {catalogAuditFiles} from '../shopify-hosted/extensions/catalog-audit/src/catalog-audit-export.js';
 import {compareCollectionAudit} from '../shopify-hosted/extensions/catalog-audit/src/compare-collection-audit.js';
 
 const origin = 'https://woo.example';
@@ -34,6 +35,34 @@ function nativeCollection(id, sourceId, members, overrides = {}) {
 const compare = ({source, destination = [], wooProducts = [], nativeProducts = [], options, coverage}) =>
   compareCollectionAudit({origin, collections: source, coverage: coverage || {category: {terms: 'verified'}, brand: {terms: 'verified'}}},
     {shop, collections: destination}, {origin, products: wooProducts}, {shop, products: nativeProducts}, options);
+
+test('exports hierarchy fields from verified WooCommerce terms', () => {
+  const fields = ['source_collection_parent_term_id', 'source_collection_term_slug', 'source_collection_term_name'];
+  const rows = compare({
+    source: [
+      sourceCollection(1, [], {raw: {parent: 0, slug: 'face', name: 'Face &amp; Body'}}),
+      sourceCollection(2, [], {raw: {parent: 1, slug: 'bronzer', name: 'Bronzer'}}),
+      sourceCollection(3, [], {raw: {slug: 'no-parent', name: 'No parent supplied'}}),
+      sourceCollection(4, [], {termEvidence: 'product-reference', raw: {parent: 1, slug: 'fallback', name: 'Fallback'}}),
+      sourceCollection(5, [], {kind: 'brand', raw: {parent: 1, slug: 'maker', name: 'Maker'}}),
+    ],
+    destination: [nativeCollection(110, 10, [])],
+  });
+
+  assert.deepEqual(rows.map(row => fields.map(field => row[field])), [
+    [0, 'face', 'Face &amp; Body'],
+    [1, 'bronzer', 'Bronzer'],
+    ['', 'no-parent', 'No parent supplied'],
+    ['', '', ''],
+    ['', 'maker', 'Maker'],
+    ['', '', ''],
+  ]);
+
+  const [{csv}] = catalogAuditFiles(rows);
+  const [header, root] = csv.split('\r\n');
+  assert.ok(fields.every(field => header.split(',').includes(field)));
+  assert.match(root, /"0","face","Face &amp; Body"/);
+});
 
 test('matches published membership independently while preserving private or hidden source products', () => {
   const source = sourceCollection(1, [sourceMember(1), sourceMember(2, 'private'), sourceMember(3, 'publish', 'hidden')]);
