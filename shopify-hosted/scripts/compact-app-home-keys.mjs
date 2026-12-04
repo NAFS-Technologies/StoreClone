@@ -34,6 +34,12 @@ function isStringExpression(node,parent){
   parent.type==='Property'&&parent.value===node||parent.type==='AssignmentExpression'&&parent.right===node;
 }
 
+function internableKey(node,parent){
+ if(node.type==='MemberExpression'&&!node.computed&&node.property.type==='Identifier')return node.property.name;
+ if(node.type==='Property'&&!node.computed&&!node.method&&node.kind==='init'&&node.key.type==='Identifier')return node.key.name;
+ if(isStringExpression(node,parent))return node.value;
+}
+
 function compactMap(map,edits){
  const mapping=decode(map.mappings);
  let delta=0,index=0;
@@ -59,27 +65,33 @@ export function compactAppHomeKeys(code,map){
  const tokens=[...tokenizer(code,parseOptions)],names=new Set(tokens.filter(t=>t.type.label==='name').map(t=>t.value));
  if(names.has('eval')||tokens.some(t=>t.type.label==='with'))return {code,map};
  const candidates=[...alphabet,...[...alphabet].flatMap(a=>[...alphabet].map(b=>a+b))].filter(name=>!names.has(name));
- const aliases=new Map([...keys,...sharedNames].map((key,index)=>[key,candidates[index]]));
+ const weights=new Map([...keys,...sharedNames].map(key=>[key,0]));
+ walk(ast,(node,parent)=>{
+  const key=internableKey(node,parent);
+  if(weights.has(key))weights.set(key,weights.get(key)+key.length-3);
+ });
+ const aliases=new Map([...weights].sort((a,b)=>b[1]-a[1]).map(([key],index)=>[key,candidates[index]]));
  const offset=body.body.find(node=>!node.directive)?.start;
  if(offset===undefined)return {code,map};
  const updates=[];
  const replace=(start,end,text)=>updates.push({start,end,text});
  walk(ast,(node,parent)=>{
-  if(node.type==='MemberExpression'&&!node.computed&&node.property.type==='Identifier'){
-   const {name,start,end}=node.property,alias=aliases.get(name);
-   if(alias&&code[start-1]==='.')replace(start-(code[start-2]==='?'?0:1),end,'['+alias+']');
-  }else if(node.type==='Property'&&!node.computed&&!node.method&&node.kind==='init'&&node.key.type==='Identifier'){
-   const {name,start,end}=node.key,alias=aliases.get(name);
-   if(alias)replace(start,end,'['+alias+']'+(node.shorthand?':'+name:''));
-  }else if(isStringExpression(node,parent)){
-   const {value,start,end}=node,alias=aliases.get(value);
-   if(alias){
-    const before=/[$\w]/.test(code[start-1])?' ':'',after=/[$\w]/.test(code[end])?' ':'';
-    replace(start,end,before+alias+after);
-   }
+  const alias=aliases.get(internableKey(node,parent));
+  if(!alias)return;
+  if(node.type==='MemberExpression'){
+   const {start,end}=node.property;
+   if(code[start-1]==='.')replace(start-(code[start-2]==='?'?0:1),end,'['+alias+']');
+  }else if(node.type==='Property'){
+   const {name,start,end}=node.key;
+   replace(start,end,'['+alias+']'+(node.shorthand?':'+name:''));
+  }else{
+   const {start,end}=node;
+   const before=/[$\w]/.test(code[start-1])?' ':'',after=/[$\w]/.test(code[end])?' ':'';
+   replace(start,end,before+alias+after);
   }
  });
- const declaration='const '+[...aliases].map(([key,alias])=>alias+'='+JSON.stringify(key)).join(',')+';';
+ const aliasNames=[...aliases.values()],aliasKeys=[...aliases.keys()];
+ const declaration='const ['+aliasNames.join(',')+']='+JSON.stringify(aliasKeys.join('|'))+'.split("|");';
  const edits=[{start:offset,end:offset,text:declaration},...updates.sort((a,b)=>a.start-b.start)];
  let cursor=0;
  const chunks=[];
@@ -97,7 +109,11 @@ export function compactAppHomeKeys(code,map){
  const [hoisted]=bindings.splice(first,1);
  const originals=new Map([...aliases].map(([key,alias])=>[alias,key]));
  assert.equal(hoisted.kind,'const');
- assert.deepEqual(hoisted.declarations.map(node=>[node.id.name,node.init.value]),[...originals]);
+ const [{id,init}]=hoisted.declarations;
+ assert.deepEqual(id.elements.map(node=>node.name),aliasNames);
+ assert.equal(init.callee.property.name,'split');
+ assert.deepEqual(init.arguments.map(node=>node.value),['|']);
+ assert.deepEqual(init.callee.object.value.split('|'),aliasKeys);
  walk(roundTrip,node=>{
   const field=node.type==='MemberExpression'?'property':node.type==='Property'?'key':null;
   if(field&&node.computed&&node[field].type==='Identifier'){

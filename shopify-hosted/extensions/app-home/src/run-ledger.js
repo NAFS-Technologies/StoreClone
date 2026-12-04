@@ -17,7 +17,7 @@ const hash=v=>/^[a-f0-9]{64}$/.test(v||'');
 const clip=(v,n)=>String(v??'').slice(0,n);
 const n=v=>Number.isSafeInteger(v)&&v>=0?v:0;
 export const deltaEntities=['orders','orders_audit'];
-const reconciliationVersion='6';
+const reconciliationVersion='7';
 const counters=['processed','created','skipped','review','exported','verified'];
 export const pageCounters=['processed','created','skipped','review','verified','exported','omittedExceptions'];
 const resumable=state=>['running','paused','interrupted'].includes(state);

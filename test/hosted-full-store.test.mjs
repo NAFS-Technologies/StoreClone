@@ -6,7 +6,9 @@ import {fullStoreConfig,previewFullStore,executeFullStore} from '../shopify-host
 import {scanAdditional,executeAdditional} from '../shopify-hosted/extensions/app-home/src/additional.js';
 import {auditProduct,auditCollection} from '../shopify-hosted/extensions/app-home/src/catalog-audit.js';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
-import {customerSourceTag,openRunLedger,previewFingerprint,readRunLedger} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
+import {customerSourceTag,fingerprint,openRunLedger,previewFingerprint,readRunLedger} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
+import {normalizeOrder} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
+import {historicalLineProperties} from '../shopify-hosted/extensions/app-home/src/order-amounts.js';
 import {shopifyCustomerFixture} from './helpers/shopify-customer-fixture.mjs';
 import {shopifyOrderIndexFixture} from './helpers/shopify-order-index-fixture.mjs';
 const conn=connection('https://source.example.com','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
@@ -644,6 +646,52 @@ test('a new order candidate found by the final census preserves the prior waterm
   assert.equal(saved.fingerprint,await previewFingerprint(preview));
  }
 });
+for(const drift of [false,true])test(`a verified financial audit ${drift?'withholds a checkpoint after earlier-page drift':'checkpoints two unchanged pages'}`,async()=>{
+ const m=target(),page=nodes=>({nodes,pageInfo:{hasNextPage:false}}),money=amount=>({shopMoney:{amount,currencyCode:'BDT'}});
+ const rows=Array.from({length:101},(_,i)=>({
+  ...windowItem(i+1,'2020-01-02T01:00:00'),number:String(i+1),status:'pending',currency:'BDT',customer_id:0,
+  date_created_gmt:'2020-01-01T01:00:00',total:'1.00',total_tax:'0.00',shipping_total:'0.00',discount_total:'0.00',
+  line_items:[{name:'Synthetic item',quantity:1,total:'1.00',subtotal:'1.00',total_tax:'0.00'}],
+ }));
+ const orders=[],details=new Map();
+ for(const row of rows){
+  const tag='scwoo-'+(await fingerprint([conn.url,'orders',row.id])).slice(0,48);
+  const {input,lineItems:[line]}=normalizeOrder(row,tag,'BDT',{terminal:true});
+  const id='gid://shopify/Order/'+row.id,updatedAt=modifiedBefore;
+  orders.push({id,updatedAt,tags:[tag],sourceIdentifier:tag,processedAt:input.processedAt,customer:null,cancelledAt:null,
+   currencyCode:'BDT',presentmentCurrencyCode:'BDT',displayFinancialStatus:'PENDING',displayFulfillmentStatus:'UNFULFILLED',
+   customAttributes:input.customAttributes,totalPriceSet:money('1.00'),currentTotalPriceSet:money('1.00'),
+   totalTaxSet:money('0.00'),currentTotalTaxSet:money('0.00'),totalReceivedSet:money('0.00'),
+   totalRefundedSet:money('0.00'),netPaymentSet:money('0.00'),transactions:[],transactionsCount:{count:0,precision:'EXACT'},
+   refunds:[],lineItems:page([{variant:null}])});
+  details.set(id,{id,updatedAt,discountCodes:[],shippingLines:page([]),lineItems:page([{
+   title:line.title,quantity:1,currentQuantity:1,variant:null,originalTotalSet:money('1.00'),discountAllocations:[],taxLines:[],
+   customAttributes:historicalLineProperties(line).map(({name:key,value})=>({key,value})),
+  }])});
+ }
+ const query=(q,v)=>{
+  const index=shopifyOrderIndexFixture(q,v,shop,orders);
+  if(index)return index;
+  if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:['read_orders','read_all_orders'].map(handle=>({handle}))}};
+  if(q.startsWith('query OrderDuplicateIdentity'))return {orders:page(orders.filter(order=>v.q.includes(order.sourceIdentifier)))};
+  if(q.startsWith('query ImportedOrderMoney'))return {order:orders.find(order=>order.id===v.id)};
+  if(q.startsWith('query OrderLineAudit'))return {order:details.get(v.id)};
+  return m.query(q,v);
+ };
+ const reads=[],exports=[];
+ const fetcher=datedSource('orders',rows,reads);
+ const preview=await previewFullStore(conn,{selected:['orders_audit']},{query,fetcher,authorized:true});
+ const result=await executeFullStore(preview,conn,{query,fetcher,confirmed:true,onExport:async part=>{
+  exports.push(part.page);
+  if(drift&&part.page===2)rows[0].customer_note='Changed after the first page was verified';
+  return true;
+ }});
+ assert.deepEqual(exports,[1,2]);
+ assert.equal(result.modules[0].verified,101);
+ assert.equal(result.state,drift?'interrupted':'complete');
+ assert.equal((await readRunLedger(query)).value.watermarks.orders_audit?.at,drift?undefined:result.startedAt);
+ assert.equal(m.writes,0);
+});
 test('a pause after the last order audit page preserves the prior watermark',async()=>{
  const m=target(),fetcher=datedSource('orders',[]),priorWatermark='2026-09-28T00:30:00.000Z';
  const query=(q,v)=>q.startsWith('query HistoryPermissions')
@@ -683,7 +731,7 @@ test('resuming a settled order audit checks the last page for same-second source
  assert.equal((await readRunLedger(query)).value.watermarks.orders_audit.at,priorWatermark);
  assert.equal(m.writes,0);
 });
-test('final cutover audits older orders even when a change window is set and the run resumes',async()=>{
+for(const legacy of [false,true])test(`final cutover audits older orders when resuming with ${legacy?'legacy page proof':'a rolling source proof'}`,async()=>{
  const m=target(),input={selected:['orders_audit'],modifiedAfter,modifiedBefore};
  const orders=Array.from({length:101},(_,i)=>({id:i+1,number:String(i+1),status:'pending',currency:'BDT',
   date_created_gmt:'2020-01-01T01:00:00',date_modified_gmt:i===100?'2026-09-28T01:00:00':'2020-01-01T01:00:00',
@@ -694,6 +742,13 @@ test('final cutover audits older orders even when a change window is set and the
  const query=(q,v)=>{
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:['read_orders','read_all_orders'].map(handle=>({handle}))}};
   if(q.startsWith('query OrderDuplicateIdentity')||q.startsWith('query OrderDuplicateLegacy'))return {orders:{nodes:[],pageInfo:{hasNextPage:false}}};
+  if(legacy&&q.startsWith('mutation WriteAppField')&&v.fields[0].key==='full_run_v2'){
+   const [field]=v.fields,value=JSON.parse(field.value);
+   if(value.report.state==='paused'){
+    delete value.report.modules[0].orderSourceFingerprint;
+    return m.query(q,{fields:[{...field,value:JSON.stringify(value)}]});
+   }
+  }
   return m.query(q,v);
  };
  const options={query,fetcher,authorized:true};
@@ -707,9 +762,11 @@ test('final cutover audits older orders even when a change window is set and the
  const run={query,fetcher,confirmed:true,onExport:async part=>{pages.push([part.page,part.records]);return true}};
  const first=await executeFullStore(p,conn,{...run,stop:()=>pause,checkpoint:r=>{if(r.modules[0].nextPage===2)pause=true}});
  assert.equal(first.state,'paused');
- assert.equal((await readRunLedger(query)).value.settings.cutover,true);
+ const saved=(await readRunLedger(query)).value;
+ assert.equal(saved.settings.cutover,true);
+ assert.equal(Boolean(saved.report.modules[0].orderSourceFingerprint),!legacy);
  const finished=await executeFullStore(await preview(),conn,{...run,resume:true});
- assert.deepEqual(pages,[[1,100],[2,1]]);
+ assert.deepEqual(pages,legacy?[[1,100],[1,100],[2,1]]:[[1,100],[2,1]]);
  assert.ok(requests.every(r=>!r.fields&&!r.include));
  assert.ok(requests.some(r=>r.page===2));
  assert.equal(finished.state,'review');

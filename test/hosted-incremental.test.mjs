@@ -8,7 +8,7 @@ import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 const start='2026-01-01T00:00:00.000Z',end='2026-01-02T00:00:00.000Z',later='2026-01-03T00:00:00.000Z',origin='https://source.example.com';
 const module={entity:'orders',state:'complete',processed:10,total:10,review:0,auditMissing:0};
 const report={origin,startedAt:start,state:'complete',modules:[module]};
-const orderMark=at=>({at,scope:'3',reconciliation:'6'});
+const orderMark=at=>({at,scope:'3',reconciliation:'7'});
 test('incremental checkpoints advance only fully reconciled contiguous source windows',()=>{
  assert.deepEqual(advanceWatermarks({},report),{orders:orderMark(start)});
  assert.deepEqual(advanceWatermarks({},report,{modified_after:start,modified_before:end}),{});
@@ -91,8 +91,8 @@ test('readable legacy marks require a fresh baseline before advancing a Woo chan
  await assert.rejects(read({...scoped,product_updates:{...scoped.product_updates,scope:'bad-scope'}}));
  await assert.rejects(read({...scoped,orders:{at:start,scope:'bad-scope'}}));
 });
-test('a legacy order run can resume without using its v5 watermarks as a complete baseline',async()=>{
- const watermarks=Object.fromEntries(['orders','orders_audit'].map(key=>[key,{at:start,scope:'3',reconciliation:'5'}]));
+for(const reconciliation of ['5','6'])test(`a legacy order run can resume without using its v${reconciliation} watermarks as a complete baseline`,async()=>{
+ const watermarks=Object.fromEntries(['orders','orders_audit'].map(key=>[key,{at:start,scope:'3',reconciliation}]));
  const window={modified_after:start,modified_before:end};
  const config={selected:['orders','orders_audit'],window};
  const target={domain:'target.myshopify.com',currency:'BDT'};
@@ -121,7 +121,7 @@ test('a legacy order run can resume without using its v5 watermarks as a complet
  await resumed.checkpoint(complete,{finish:true});
  assert.deepEqual(stored.watermarks,watermarks);
  const fresh=advanceWatermarks(watermarks,complete);
- assert.deepEqual(fresh,Object.fromEntries(config.selected.map(key=>[key,{at:later,scope:'3',reconciliation:'6'}])));
+ assert.deepEqual(fresh,Object.fromEntries(config.selected.map(key=>[key,orderMark(later)])));
  const cutover=advanceWatermarks(watermarks,complete,window,{cutover:true});
  assert.deepEqual(cutover,fresh);
 });
