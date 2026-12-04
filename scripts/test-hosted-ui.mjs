@@ -97,7 +97,7 @@ try{
    window.__catalogSourceReads=catalogSourceReads;
    window.__wooStamps=wooStamps;
    const orderReads=[],orderSourceReads=[],orderExternalReads=[],orderContactIds=[];
-   let orderDetailReads=0;
+   let orderDetailReads=0,censusResumeFirstPageReads=0;
    window.__orderReads=orderReads;
    window.__orderSourceReads=orderSourceReads;
    window.__orderExternalReads=orderExternalReads;
@@ -879,6 +879,37 @@ try{
        return new Response(JSON.stringify(rows.slice((page-1)*per,page*per)),{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':String(Math.ceil(rows.length/per))}});
      }
      if(url.includes('/wp-json/wc/v3/orders')&&isOrderAuditFixture()){
+       const censusResumeFixture=orderAction&&sessionStorage.getItem('mock-order-census-resume');
+       if(censusResumeFixture){
+         const {searchParams:params}=new URL(url);
+         const page=Number(params.get('page')),perPage=Number(params.get('per_page')),order=params.get('order');
+         if(opts.method!=='GET'||opts.cache!=='no-store'||params.size!==5||params.get('orderby')!=='id'||
+            params.get('_fields')!=='id,date_modified_gmt')throw Error('Unexpected resumed order census request');
+         orderSourceReads.push({page,perPage,order});
+         if(order==='asc'&&page===1&&perPage===100)censusResumeFirstPageReads++;
+         if(censusResumeFixture==='interrupt'&&page===2&&perPage===100&&censusResumeFirstPageReads>1){
+           return new Response(null,{status:503});
+         }
+         const orders=Array.from({length:102},(_,index)=>({id:801+index,
+          date_modified_gmt:index===0?'2020-01-02T12:00:00':'2020-01-01T12:00:00'}));
+         const rows=order==='desc'?orders.slice(-1):orders.slice((page-1)*perPage,page*perPage);
+         return Response.json(rows,{headers:{'X-WP-Total':'102','X-WP-TotalPages':String(Math.ceil(102/perPage))}});
+       }
+       if(orderPage&&sessionStorage.getItem('mock-order-page-check')==='yes'){
+         const {pathname,searchParams:params}=new URL(url);
+         const page=Number(params.get('page')),perPage=Number(params.get('per_page'));
+         const fields=params.get('_fields');
+         if(pathname!=='/wp-json/wc/v3/orders'||opts.method!=='GET'||opts.cache!=='no-store'||
+            opts.credentials!=='omit'||opts.redirect!=='error'||params.size!==5||params.get('orderby')!=='id'||
+            params.get('order')!=='asc'||fields!=='id,date_modified_gmt')throw Error('Unexpected WooCommerce page check request');
+         orderSourceReads.push({page,perPage,fields});
+         if(page===2&&perPage===100)return new Response('Private fixture upstream response',{status:503});
+         const orders=Array.from({length:152},(_,offset)=>({id:901+offset,date_modified_gmt:'2020-01-02T12:00:00',
+          billing:{email:'page-check-private@example.test'},order_key:'page-check-private-order-key'}));
+         return Response.json(orders.slice((page-1)*perPage,page*perPage),{
+          headers:{'X-WP-Total':String(orders.length),'X-WP-TotalPages':String(Math.ceil(orders.length/perPage))},
+         });
+       }
        if(exactOrderPilotFixture){
          const params=new URL(url).searchParams,include=params.get('include');
          if(opts.method!=='GET'||opts.cache!=='no-store'||params.get('page')!=='1'||params.get('per_page')!=='100'||
@@ -2182,10 +2213,74 @@ try{
  await page.evaluate(()=>{
   sessionStorage.removeItem('mock-order-window');
   sessionStorage.removeItem('mock-order-contact-preview');
+  sessionStorage.setItem('mock-order-census-resume','interrupt');
+ });
+ const resumeSavedCensus=page.locator('s-checkbox[label="Resume the saved census for this window"]');
+ assert.equal(await resumeSavedCensus.evaluate(el=>el.checked),false);
+ await action('Audit exact order IDs');
+ await pausedExactCensus.waitFor({state:'attached'});
+ assert.match(await pausedExactCensus.innerText(),/Pass 2 of 2.*100 of 102 WooCommerce orders rechecked.*page 2/);
+ assert.equal(await exactWindowDownload.count(),0);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await action('Close');
+ await pausedExactCensus.waitFor({state:'detached'});
+ await page.waitForFunction(()=>window.__closed===true);
+ await page.evaluate(()=>sessionStorage.setItem('mock-order-census-resume','resume'));
+ await page.reload();
+ await page.locator('s-admin-action[heading="StoreClone order audit"]').waitFor({state:'attached'});
+ await field('Orders to audit','census-window');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await field('Modified from (UTC, inclusive)','2020-01-02T12:00:00Z');
+ await field('Modified before (UTC, exclusive)','2020-01-02T12:00:01Z');
+ assert.equal(await resumeSavedCensus.evaluate(el=>el.checked),false);
+ await field('Resume the saved census for this window',true);
+ await action('Audit exact order IDs');
+ assert.deepEqual(await csvRows(exactWindowDownload),[{source_order_id:'801',modified_utc:'2020-01-02T12:00:00.000Z'}]);
+ await page.getByText('1 modified order verified · 102 starting orders rechecked',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('Resumed pass 2 after 100 previously checked orders.',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__orderSourceReads),[
+  {page:1,perPage:1,order:'desc'},{page:1,perPage:100,order:'asc'},{page:3,perPage:50,order:'asc'},
+ ]);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.evaluate(()=>{
+  sessionStorage.removeItem('mock-order-census-resume');
+  sessionStorage.setItem('mock-order-page-check','yes');
+ });
+ const beforeOrderPageCheck=await page.evaluate(()=>window.__orderSourceReads.length);
+ assert.equal(await page.locator('s-option[value="source-page"]').innerText(),'WooCommerce order page check');
+ await field('Orders to audit','source-page');
+ await exactWindowDownload.waitFor({state:'detached'});
+ await field('Source page (100 records)','2');
+ await action('Check source order page');
+ const sourcePageDownload=page.locator('s-button[download="storeclone-woo-order-page-check.csv"]');
+ const sourcePageRows=await csvRows(sourcePageDownload);
+ const pageCheckFields=['requested_page','per_page','result','http_status','elapsed_ms','total_orders',
+  'returned_rows','first_order_id','last_order_id','projection_hash'];
+ assert.ok(sourcePageRows.every(row=>Object.keys(row).join(',')===pageCheckFields.join(',')));
+ assert.deepEqual(sourcePageRows.map(row=>[row.requested_page,row.per_page,row.result,row.http_status,
+  row.total_orders,row.returned_rows,row.first_order_id,row.last_order_id]),[
+  ['1','100','verified_page','200','152','100','901','1000'],
+  ['1','50','verified_page','200','152','50','901','950'],
+  ['2','50','verified_page','200','152','50','951','1000'],
+  ['2','100','http_error','503','','','',''],
+  ['3','50','verified_page','200','152','50','1001','1050'],
+  ['4','50','verified_page','200','152','2','1051','1052'],
+ ]);
+ assert.ok(sourcePageRows.every(row=>/^\d+$/.test(row.elapsed_ms)&&
+  (row.result==='verified_page'?/^[a-f0-9]{64}$/.test(row.projection_hash):row.projection_hash==='')));
+ assert.doesNotMatch(decodeURIComponent((await sourcePageDownload.getAttribute('href')).split(',').slice(1).join(',')),
+  /Private fixture|page-check-private/i);
+ assert.deepEqual(await page.evaluate(start=>window.__orderSourceReads.slice(start),beforeOrderPageCheck),
+  [[1,100],[1,50],[2,50],[2,100],[3,50],[4,50]].map(([page,perPage])=>({page,perPage,fields:'id,date_modified_gmt'})));
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.evaluate(()=>{
+  sessionStorage.removeItem('mock-order-page-check');
   sessionStorage.setItem('mock-order-filter','yes');
  });
  await field('Orders to audit','filtered-window');
- await censusMismatchDownload.waitFor({state:'detached'});
+ await sourcePageDownload.waitFor({state:'detached'});
  await field('Modified from (UTC, inclusive)','2020-01-02T12:00:00.001Z');
  await field('Modified before (UTC, exclusive)','2020-01-02T12:00:01.500Z');
  await action('Check WooCommerce date filter');

@@ -10,7 +10,10 @@ const FEE_FIELDS = FIELDS + ',fee_lines';
 // Even with a 16-digit order ID, a part of 10,000 rows is under 512 KiB.
 const CSV_PART_ROWS = 10_000;
 const changed = () => Error('WooCommerce order IDs or revisions changed during the census.');
-const stopped = () => Error('WooCommerce order census stopped.');
+class StoppedOrderCensus extends Error {
+  constructor() { super('WooCommerce order census stopped.'); }
+}
+const stopped = () => new StoppedOrderCensus();
 const RETRYABLE = new Set([429,502,503,504]);
 class RecoverableOrderRead extends Error {
   constructor() { super('WooCommerce did not complete this order census read.'); }
@@ -24,6 +27,7 @@ function utcTime(value) {
   const time = Date.parse(canonical);
   return Number.isFinite(time) && new Date(time).toISOString() === canonical ? time : NaN;
 }
+export {utcTime as parseWooOrderRevision};
 
 function censusDrift(reason, phase, ordinal, [referenceId, referenceTime] = [], [observedId, observedTime] = [], startingCount, observedCount) {
   const iso = time => Number.isFinite(time) ? new Date(time).toISOString() : '';
@@ -38,13 +42,16 @@ function censusDrift(reason, phase, ordinal, [referenceId, referenceTime] = [], 
   return Object.assign(error,{code:'ORDER_CENSUS_DRIFT',witnessFile:{name:'storeclone-order-census-drift.csv',csv,rows:1}});
 }
 
-function orderReader(conn, fetcher, stop, fields, recover = false) {
+function orderReader(conn, fetcher, stop, fields, recover = false, preserveObserved = false) {
   const source = connection(conn.url, conn.key, conn.secret);
   const checkStop = () => { if (stop()) throw stopped(); };
-  const transportFor = mark => wooRead(source, async (url, options) => {
+  const transportFor = (mark,cancel) => wooRead(source, async (url, options) => {
     mark?.(false);
     // Return a nonretryable status on stop so the transport does not start another read.
-    if (stop()) return {ok:false,status:400};
+    if (stop()) {
+      cancel?.();
+      return {ok:false,status:400};
+    }
     let response;
     try { response = await fetcher(url, {...options,cache:'no-store'}); }
     catch (error) { mark?.(true); throw error; }
@@ -68,21 +75,24 @@ function orderReader(conn, fetcher, stop, fields, recover = false) {
   const normalTransport = transportFor();
   async function readPage(page, size, order, ids) {
     checkStop();
-    let response, transient = false;
-    const transport = recover ? transportFor(value=>{transient=value;}) : normalTransport;
+    let response, transient=false, canceled=false;
+    const transport = recover || preserveObserved
+      ? transportFor(recover?value=>{transient=value;}:undefined,()=>{canceled=true;}) : normalTransport;
     try {
       response = await transport('orders', {page,per_page:size,orderby:'id',order,_fields:fields,
         ...(ids ? {include:ids.join(',')} : {})});
     } catch (error) {
+      if (canceled) throw stopped();
       if (transient) throw new RecoverableOrderRead();
       throw error;
-    } finally { checkStop(); }
+    } finally { if (!preserveObserved) checkStop(); }
     const total = countHeader(response.total), pages = countHeader(response.pages);
     const {body} = response;
     if (!Number.isSafeInteger(total) || total > 1_000_000 || pages !== Math.ceil(total / size) ||
         page > Math.max(1,pages) || !Array.isArray(body) ||
         body.length !== Math.min(size,Math.max(0,total - (page - 1)*size))) {
-      throw Error('WooCommerce did not return a complete order page with exact counts.');
+      throw Object.assign(Error('WooCommerce did not return a complete order page with exact counts.'),
+        {code:'ORDER_CENSUS_EVIDENCE_INVALID'});
     }
     return {body,total};
   }
@@ -108,27 +118,121 @@ function feeState([,startingTime,startingFees], [,time,fees]) {
   return fees ? 'present' : 'absent';
 }
 
-async function readPinnedCohort({readPage,checkStop}, progress, onRetry, window) {
-  const scanFees = !window, outsideChanges = window && new Set();
+const windowSide = (time,window) => time < window.after ? -1 : time >= window.before ? 1 : 0;
+const epoch = time => Number.isSafeInteger(time) && time >= -62167219200000 && time <= 253402300799999;
+function rowsInOrder(rows,previous,upper) {
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length!==2 || !positiveId(row[0]) || row[0]<=previous || row[0]>upper || !epoch(row[1])) return false;
+    previous=row[0];
+  }
+  return true;
+}
+function orderedIds(ids,upper,limit) {
+  if (!Array.isArray(ids) || ids.length>limit) return false;
+  let previous=0;
+  for (const id of ids) {
+    if (!positiveId(id) || id<=previous || id>upper) return false;
+    previous=id;
+  }
+  return true;
+}
+
+function validCheckpoint(saved,window) {
+  const {sourceTotal,sourceUpperId,upperTime,phase,page,cohort,boundary,outsideChanges,splitPages,lookahead=[]} = saved;
+  if (!positiveId(sourceTotal) || sourceTotal>1_000_000 || !positiveId(sourceUpperId) || sourceUpperId<sourceTotal ||
+      !epoch(upperTime) || !['source','verify'].includes(phase)) return false;
+  const pages = Math.ceil(sourceTotal/PAGE), scanned = Math.min(sourceTotal,(page-1)*PAGE);
+  const expected = phase==='verify' ? sourceTotal : scanned;
+  if (!positiveId(page) || page>pages+(phase==='source'?1:0) || !Array.isArray(cohort) || cohort.length!==expected ||
+      !rowsInOrder(cohort,0,sourceUpperId) || expected===sourceTotal && cohort.at(-1)[0]!==sourceUpperId ||
+      !Array.isArray(boundary) || !orderedIds(outsideChanges,sourceUpperId,sourceTotal) || !orderedIds(splitPages,pages,pages) ||
+      !Array.isArray(lookahead) || lookahead.length>8) return false;
+  const compare = ([id,time],[otherId,otherTime])=>id===otherId && (time===otherTime ||
+    phase==='verify' && windowSide(time,window)!==0 && windowSide(time,window)===windowSide(otherTime,window));
+  const offset = Math.max(0,(page-2)*PAGE);
+  if (boundary.length!==scanned-offset || !rowsInOrder(boundary,0,sourceUpperId) ||
+      !boundary.every((row,index)=>compare(cohort[offset+index],row))) return false;
+  let lastPage=page-1, lastId=boundary.at(-1)?.[0]??0;
+  for (const entry of lookahead) {
+    if (!Array.isArray(entry) || entry.length!==2) return false;
+    const [index,rows]=entry, start=(index-1)*PAGE;
+    const limit=Math.min(PAGE,sourceTotal-start);
+    if (!positiveId(index) || index<=lastPage || index>pages || index>=page+8 ||
+        !Array.isArray(rows) || rows.length!==limit && (rows.length!==SPLIT_PAGE || !splitPages.includes(index)) ||
+        !rowsInOrder(rows,lastId,sourceUpperId) ||
+        phase==='verify' && !rows.every((row,offset)=>compare(cohort[start+offset],row))) return false;
+    lastPage=index;
+    lastId=rows.at(-1)[0];
+  }
+  return true;
+}
+
+function checkpointAccess(adapter,period,onError,window) {
+  if (!adapter) return;
+  let enabled=true;
+  async function clear() {
+    try { await adapter.clear(); }
+    catch { onError?.('clear'); }
+  }
+  function unavailable(operation) {
+    enabled=false;
+    onError?.(operation);
+  }
+  return {
+    get enabled() { return enabled; }, period, clear,
+    async load() {
+      try {
+        const saved = await adapter.load();
+        if (saved==null || validCheckpoint(saved,window)) return saved;
+        unavailable('load');
+        await clear();
+      } catch (error) {
+        unavailable('load');
+        if (error?.code==='ORDER_CENSUS_CHECKPOINT_CORRUPT') await clear();
+      }
+    },
+    async save(state) {
+      try { await adapter.save(state); }
+      catch { unavailable('save'); }
+    },
+  };
+}
+
+async function readPinnedCohort({readPage,checkStop}, progress, onRetry, window, checkpoint) {
+  const saved = await checkpoint?.load();
+  const scanFees = !window, outsideChanges = window && new Set(saved?.outsideChanges);
   const drift = (phase, reason, ...evidence) => scanFees ? changed() : censusDrift(reason,phase,...evidence);
   const head = await readPage(1,1,'desc');
-  const sourceTotal = head.total, sourceUpperId = head.body[0]?.id ?? 0;
-  const upperTime = utcTime(head.body[0]?.date_modified_gmt);
-  const validUpperId = positiveId(sourceUpperId) && sourceTotal <= sourceUpperId;
-  if (sourceTotal && (!validUpperId || !Number.isFinite(upperTime))) {
+  const headId = head.body[0]?.id ?? 0, headTime = utcTime(head.body[0]?.date_modified_gmt);
+  const sourceTotal=saved?.sourceTotal??head.total, sourceUpperId=saved?.sourceUpperId??headId, upperTime=saved?.upperTime??headTime;
+  if (head.total < sourceTotal) throw drift('head','starting_count_shrank',sourceTotal,undefined,undefined,sourceTotal,head.total);
+  const validUpperId = positiveId(headId) && head.total <= headId;
+  if (head.total && (!validUpperId || !Number.isFinite(headTime))) {
     const reason = validUpperId ? 'invalid_revision' : 'invalid_starting_order_id';
     throw scanFees ? Error('WooCommerce did not return a valid starting order ID and revision.') :
-      drift('head',reason,sourceTotal,undefined,[sourceUpperId,upperTime]);
+      drift('head',reason,sourceTotal,undefined,[headId,headTime]);
   }
-  const pages = Math.ceil(sourceTotal / PAGE), cohort = [], splitPages = new Set();
+  if (saved) {
+    const appended = head.total > sourceTotal;
+    if (appended ? headId<=sourceUpperId : headId!==sourceUpperId) {
+      throw drift('head','order_id_changed',sourceTotal,[sourceUpperId,upperTime],[headId,headTime],sourceTotal,head.total);
+    }
+    if (!appended) compareWindow('head',sourceTotal,[sourceUpperId,upperTime],[headId,headTime]);
+  }
+  const pages = Math.ceil(sourceTotal / PAGE), cohort = saved?.cohort.slice()??[], splitPages = new Set(saved?.splitPages);
   const headFeeProjection = scanFees && sourceTotal ? feeProjection(head.body[0]) : null;
-  const side = time => time < window.after ? -1 : time >= window.before ? 1 : 0;
+  function persist(phase,page,boundary=[],drained=new Map()) {
+    if (!checkpoint?.enabled || !sourceTotal || phase==='verify' && page>pages) return;
+    return checkpoint.save({sourceTotal,sourceUpperId,upperTime,phase,page,cohort:cohort.slice(),boundary:boundary.slice(),
+      outsideChanges:[...outsideChanges].sort((a,b)=>a-b),splitPages:[...splitPages].sort((a,b)=>a-b),
+      lookahead:[...drained].sort((a,b)=>a[0]-b[0]).map(([index,{rows}])=>[index,rows.slice()])});
+  }
 
   function compareWindow(phase, ordinal, reference, observed) {
     if (reference?.[0] !== observed[0]) throw drift(phase,'order_id_changed',ordinal,reference,observed);
     if (reference[1] === observed[1]) return;
-    const section = side(reference[1]);
-    if (section !== side(observed[1])) throw drift(phase,'window_membership_changed',ordinal,reference,observed);
+    const section = windowSide(reference[1],window);
+    if (section !== windowSide(observed[1],window)) throw drift(phase,'window_membership_changed',ordinal,reference,observed);
     if (!section) throw drift(phase,'in_window_revision_changed',ordinal,reference,observed);
     outsideChanges.add(observed[0]);
   }
@@ -175,9 +279,11 @@ async function readPinnedCohort({readPage,checkStop}, progress, onRetry, window)
     return rows;
   }
 
-  async function scan(phase) {
-    const pending = [], drained = new Map();
-    let page = 1, next = 1, active = 0, halted = false, scanned = 0, lastId = 0, lastCommitted;
+  async function scan(phase, resumeAt) {
+    const pending = [], drained = new Map(resumeAt?.lookahead?.map(([index,rows])=>[index,{rows:rows.slice()}]));
+    let page=resumeAt?.page??1, next=page, active=0, halted=false, scanned=Math.min(sourceTotal,(page-1)*PAGE);
+    let lastId=cohort[scanned-1]?.[0]??0, lastCommitted=resumeAt?.boundary.length?resumeAt.boundary:undefined;
+    const saveProgress = () => persist(phase,page,lastCommitted,drained);
     function refill() {
       while (!halted && next <= pages && active < 4 && pending.length < 8) pending.push(request(next++));
     }
@@ -234,15 +340,33 @@ async function readPinnedCohort({readPage,checkStop}, progress, onRetry, window)
       }
       await splitPinnedPage(phase,boundary,compare);
     }
-    async function resume() {
+    async function recheckBoundary(wait) {
+      for (;;) {
+        checkStop();
+        if (wait) {
+          if (checkpoint?.enabled) await saveProgress();
+          checkStop();
+          if (await onRetry({phase,page,done:scanned,total:sourceTotal}) !== true) throw stopped();
+          checkStop();
+        }
+        try {
+          await verifyRetryBoundary();
+          return;
+        } catch (error) {
+          if (!onRetry || !(error instanceof RecoverableOrderRead)) throw error;
+          wait=true;
+        }
+      }
+    }
+    async function drainPending(stopping=false) {
       halted = true;
       const queued = await Promise.all(pending);
-      checkStop();
-      // A later request can already have disproved the cohort while the cursor's GET failed.
+      if (!stopping) checkStop();
+      // A prefetched response can disprove earlier evidence even when the cursor did not reach it.
       let observedId = lastId;
       for (const [offset,[ok,value]] of queued.entries()) {
         const index = page + offset;
-        if (!ok && !(value instanceof RecoverableOrderRead)) throw value;
+        if (!ok && !(value instanceof RecoverableOrderRead) && !(stopping && value instanceof StoppedOrderCensus)) throw value;
         const rows = ok ? value : drained.get(index)?.rows;
         if (!rows?.length) continue;
         const isCompleteTail = index === pages && rows.length === sourceTotal - (index - 1)*PAGE;
@@ -254,23 +378,21 @@ async function readPinnedCohort({readPage,checkStop}, progress, onRetry, window)
         observedId = rows.at(-1)[0];
       }
       pending.length = 0;
-      for (;;) {
-        checkStop();
-        if (await onRetry({phase,page,done:scanned,total:sourceTotal}) !== true) throw stopped();
-        checkStop();
-        try {
-          await verifyRetryBoundary();
-          break;
-        } catch (error) {
-          if (!(error instanceof RecoverableOrderRead)) throw error;
-        }
-      }
+    }
+    async function resume() {
+      await drainPending();
       splitPages.add(page);
+      await recheckBoundary(true);
       next = page;
       halted = false;
     }
     try {
+      if (resumeAt) {
+        await recheckBoundary(false);
+        if (scanned) progress({phase,done:scanned,total:sourceTotal});
+      }
       while (page <= pages) {
+        checkStop();
         refill();
         const [ok,value] = await pending[0];
         checkStop();
@@ -302,21 +424,32 @@ async function readPinnedCohort({readPage,checkStop}, progress, onRetry, window)
           if (scanned !== sourceTotal) throw drift(phase,'starting_count_changed',scanned,undefined,undefined,sourceTotal,scanned);
           if (lastId !== sourceUpperId) throw drift(phase,'order_id_changed',sourceTotal,[sourceUpperId,upperTime],value.at(-1));
         }
-        if (onRetry) lastCommitted = value;
-        progress({phase,done:scanned,total:sourceTotal});
+        if (onRetry || checkpoint?.enabled) lastCommitted = value;
         page++;
+        progress({phase,done:scanned,total:sourceTotal});
+        if (checkpoint?.enabled && page<=pages && (page-1)%checkpoint.period===0) await saveProgress();
       }
       if (!pages) progress({phase,done:0,total:0});
+    } catch (error) {
+      if (checkpoint && error instanceof StoppedOrderCensus) {
+        await drainPending(true);
+        if (checkpoint.enabled) await saveProgress();
+      }
+      throw error;
     } finally {
       halted = true;
       await Promise.all(pending);
     }
   }
 
-  await scan('source');
-  await scan('verify');
+  if (saved?.phase!=='verify') {
+    await scan('source',saved);
+    if (checkpoint?.enabled) await persist('verify',1);
+  }
+  await scan('verify',saved?.phase==='verify'?saved:undefined);
   checkStop();
-  return {cohort,sourceTotal,pages,sourceUpperId,...(outsideChanges?.size ? {outsideWindowRevisionChanges:outsideChanges.size} : {})};
+  return {cohort,sourceTotal,pages,sourceUpperId,...(outsideChanges?.size ? {outsideWindowRevisionChanges:outsideChanges.size} : {}),
+    ...(saved ? {resumedPass:saved.phase,resumedOrderCount:Math.min(sourceTotal,(saved.page-1)*PAGE)} : {})};
 }
 
 function writeCensusCsv(records, filename) {
@@ -338,6 +471,7 @@ function writeCensusCsv(records, filename) {
 
 export async function prepareExactOrderWindowAuditCsv(conn, {
   modifiedAfter, modifiedBefore, fetcher = fetch, stop = () => false, progress = () => {}, onRetry,
+  checkpoint, checkpointPages=20, onCheckpointError,
 } = {}) {
   const after = utcTime(modifiedAfter), before = utcTime(modifiedBefore);
   if (!Number.isFinite(after) || !Number.isFinite(before) || !modifiedAfter.endsWith('Z') ||
@@ -345,14 +479,23 @@ export async function prepareExactOrderWindowAuditCsv(conn, {
     throw Error('Enter a closed UTC order window with an inclusive start and an exclusive end.');
   }
   const retry = typeof onRetry === 'function' ? onRetry : undefined;
-  const reader = orderReader(conn,fetcher,stop,FIELDS,Boolean(retry));
-  const {cohort,...scope} = await readPinnedCohort(reader,progress,retry,{after,before});
-  function* records() {
-    for (const [id,time] of cohort) if (time >= after && time < before) {
-      yield {source_order_id:id,modified_utc:new Date(time).toISOString()};
+  const window = {after,before};
+  const storage = checkpointAccess(checkpoint,positiveId(checkpointPages)?checkpointPages:20,onCheckpointError,window);
+  const reader = orderReader(conn,fetcher,stop,FIELDS,Boolean(retry),Boolean(storage));
+  try {
+    const {cohort,...scope} = await readPinnedCohort(reader,progress,retry,window,storage);
+    function* records() {
+      for (const [id,time] of cohort) if (time >= after && time < before) {
+        yield {source_order_id:id,modified_utc:new Date(time).toISOString()};
+      }
     }
+    const report = {...scope,...writeCensusCsv(records(),'storeclone-pinned-order-window')};
+    await storage?.clear();
+    return report;
+  } catch (error) {
+    if (error.code==='ORDER_CENSUS_DRIFT' || error.code==='ORDER_CENSUS_EVIDENCE_INVALID') await storage?.clear();
+    throw error;
   }
-  return {...scope,...writeCensusCsv(records(),'storeclone-pinned-order-window')};
 }
 
 async function readSelectedFeeCohort({readPage,checkStop}, ids, progress) {

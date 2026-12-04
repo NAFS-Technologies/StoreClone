@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {setImmediate as turn} from 'node:timers/promises';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
+import {createOrderCensusCheckpoint} from '../shopify-hosted/extensions/order-audit/src/order-census-checkpoint.js';
 import {prepareExactOrderWindowAuditCsv,prepareOrderFeeFootprintCsv} from '../shopify-hosted/extensions/order-audit/src/order-window-census.js';
 
 const conn = connection('https://order-census.example.com/shop','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
@@ -338,6 +339,228 @@ function resumableCensusFixture(initial, alter = () => {}, fields = feeFields) {
 }
 
 const retryableResponse = () => new Response(null,{status:503});
+
+function censusCheckpoint() {
+  let current;
+  const writes = [];
+  let clears = 0;
+  return {
+    writes,
+    get clears() { return clears; },
+    async load() { return structuredClone(current) ?? null; },
+    async save(state) { current=structuredClone(state); writes.push(current); },
+    async clear() { current=undefined; clears++; },
+  };
+}
+
+async function interruptExactCensus(initial,checkpoint,phase) {
+  const run = resumableCensusFixture(initial,undefined,'id,date_modified_gmt');
+  let stop = false;
+  await assert.rejects(prepareExactOrderWindowAuditCsv(conn,{
+    ...range,fetcher:run.fetcher,checkpoint,checkpointPages:20,stop:()=>stop,
+    progress(event) {
+      run.onProgress(event);
+      if(event.phase===phase && event.done===200) stop=true;
+    },
+  }),/census stopped/);
+}
+
+test('reopens the source prefix or verification cursor without replaying earlier pages',async t=>{
+  for(const phase of ['source','verify']) await t.test(phase,async()=>{
+    const initial = records(310,beforeWindow);
+    initial[103] = row(312,inside);
+    initial[302] = row(909,start);
+    const checkpoint = censusCheckpoint();
+    await interruptExactCensus(initial,checkpoint,phase);
+    const saved = await checkpoint.load();
+    assert.equal(saved.phase,phase);
+    assert.equal(saved.page,3);
+    assert.equal(saved.cohort.length,phase==='source'?200:310);
+    assert.equal(saved.boundary.length,100);
+    assert.deepEqual(saved.boundary[3],[312,Date.parse(inside+'Z')]);
+    assert.doesNotMatch(JSON.stringify(saved),/fixture-private|@example|ck_|cs_/i);
+    const appended = [...initial,row(933,end)];
+    const run = resumableCensusFixture(appended,undefined,'id,date_modified_gmt');
+    const report = await prepareExactOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher,checkpoint});
+    assert.deepEqual(run.reads.map(({kind,page})=>[kind,page]),[
+      ['head',1],['page',2],['page',3],['page',4],
+      ...(phase==='source'?[1,2,3,4].map(page=>['page',page]):[]),
+    ]);
+    assert.equal(report.sourceTotal,310);
+    assert.equal(report.sourceUpperId,930);
+    assert.equal(report.count,2);
+    assert.equal(report.resumedPass,phase);
+    assert.equal(report.resumedOrderCount,200);
+    assert.match(report.files[0].csv,/"312","2026-01-02T00:11:12.345Z"/);
+    assert.match(report.files[0].csv,/"909","2026-01-02T00:00:00.000Z"/);
+    assert.ok(checkpoint.writes.every(({phase,page})=>phase!=='verify'||page<=4));
+    assert.equal(await checkpoint.load(),null);
+  });
+});
+
+test('clears the scoped browser snapshot after exporting and does not replay a finished report from storage',async()=>{
+  const values=new Map();
+  const browser={ownerId:'gid://shopify/AppInstallation/17',slot:`storeclone:woo-browser:v1:${'a'.repeat(43)}=`,storage:{
+    get:async key=>structuredClone(values.get(key)),
+    set:async(key,value)=>values.set(key,structuredClone(value)),
+    delete:async key=>values.delete(key),
+  }};
+  const open=()=>createOrderCensusCheckpoint(browser,conn.url,range.modifiedAfter,range.modifiedBefore);
+  const initial=records(205,beforeWindow);
+  initial[1]=row(6,inside);
+  const first=fixture(initial);
+  const report=await prepareExactOrderWindowAuditCsv(conn,{...range,fetcher:first.fetcher,checkpoint:open(),checkpointPages:1});
+  const storage=open();
+  assert.equal(await storage.load(),null);
+  const resumed=fixture(initial);
+  assert.deepEqual(await prepareExactOrderWindowAuditCsv(conn,{...range,fetcher:resumed.fetcher,checkpoint:storage}),report);
+  assert.deepEqual(resumed.reads.map(({head,page})=>[head,page]),[
+    [true,1],[false,1],[false,2],[false,3],[false,1],[false,2],[false,3],
+  ]);
+});
+
+test('rejects a legacy completed cursor and rebuilds from the current source',async()=>{
+  const initial=records(310,beforeWindow);
+  initial[1]=row(6,inside);
+  const checkpoint=censusCheckpoint(), errors=[];
+  await interruptExactCensus(initial,checkpoint,'verify');
+  const saved=await checkpoint.load();
+  await checkpoint.save({...saved,page:5,boundary:saved.cohort.slice(300)});
+  const revised=initial.map((entry,i)=>i===1?row(6,end):entry);
+  const run=fixture(revised);
+  const report=await prepareExactOrderWindowAuditCsv(conn,{
+    ...range,fetcher:run.fetcher,checkpoint,onCheckpointError:operation=>errors.push(operation),
+  });
+  assert.deepEqual(errors,['load']);
+  assert.deepEqual(run.reads.map(({head,page})=>[head,page]),[
+    [true,1],[false,1],[false,2],[false,3],[false,4],[false,1],[false,2],[false,3],[false,4],
+  ]);
+  assert.equal(report.resumedPass,undefined);
+  assert.equal(report.count,0);
+  assert.equal(await checkpoint.load(),null);
+});
+
+test('holds a changed saved boundary or head and clears the invalid checkpoint',async t=>{
+  const cases = [
+    ['boundary',initial=>initial.map((o,i)=>i===100?row(o.id,inside):o),
+      error=>driftWitness(error,'in_window_revision_changed','verify',101,303,303),[1,2]],
+    ['smaller count',initial=>initial.slice(0,-1),
+      error=>driftWitness(error,'starting_count_shrank','head',310,'','','','',310,309),[1]],
+    ['replaced high ID',initial=>initial.map((o,i)=>i===309?row(o.id-1,beforeWindow):o),
+      error=>driftWitness(error,'order_id_changed','head',310,930,929),[1]],
+    ['higher ID with no increase',initial=>initial.map((o,i)=>i===309?row(o.id+3,beforeWindow):o),
+      error=>driftWitness(error,'order_id_changed','head',310,930,933),[1]],
+  ];
+  for(const [label,edit,error,pages] of cases) await t.test(label,async()=>{
+    const initial = records(310,beforeWindow);
+    initial[100] = row(303,start);
+    const checkpoint = censusCheckpoint();
+    await interruptExactCensus(initial,checkpoint,'verify');
+    const run = resumableCensusFixture(edit(initial),undefined,'id,date_modified_gmt');
+    await assert.rejects(prepareExactOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher,checkpoint}),error);
+    assert.deepEqual(run.reads.map(read=>read.page),pages);
+    assert.equal(checkpoint.clears,1);
+    assert.equal(await checkpoint.load(),null);
+  });
+});
+
+test('preserves earlier drained rows when a retry is stopped and reopened', {timeout:10_000}, async()=>{
+  const initial = records(310,beforeWindow);
+  const revised = initial.map((o,i)=>i===200?row(o.id,inside):o);
+  const checkpoint = censusCheckpoint();
+  const run = resumableCensusFixture(initial,({kind,page,reply})=>{
+    if(kind==='page' && page===2)return retryableResponse();
+    if(kind==='page' && page===3)return reply(revised);
+  },'id,date_modified_gmt');
+  await assert.rejects(prepareExactOrderWindowAuditCsv(conn,{
+    ...range,fetcher:run.fetcher,checkpoint,onRetry:async({page,done})=>{
+      assert.deepEqual([page,done],[2,100]);
+      const saved = await checkpoint.load();
+      assert.equal(saved.page,2);
+      assert.deepEqual(saved.splitPages,[2]);
+      assert.deepEqual(saved.lookahead.find(([index])=>index===3)[1][0],[603,Date.parse(inside+'Z')]);
+      return false;
+    },
+  }),/census stopped/);
+  assert.equal(checkpoint.clears,0);
+  const resumed = resumableCensusFixture(initial,undefined,'id,date_modified_gmt');
+  await assert.rejects(prepareExactOrderWindowAuditCsv(conn,{...range,fetcher:resumed.fetcher,checkpoint}),error=>
+    driftWitness(error,'window_membership_changed','source',201,603,603));
+  assert.equal(checkpoint.clears,1);
+});
+
+test('invalidates a stopped verification when a prefetched response contradicts its saved source cohort',async t=>{
+  for(const delivered of ['before stop','after stop']) await t.test(delivered,async()=>{
+    const initial=records(310,beforeWindow);
+    initial[204]=row(615,start);
+    const revised=initial.map((entry,i)=>i===204?row(615,inside):entry);
+    const checkpoint=censusCheckpoint(), blocking=Promise.withResolvers(), pending=Promise.withResolvers();
+    const observed=Promise.withResolvers();
+    let stop=false;
+    const run=resumableCensusFixture(initial,({phase,kind,page,reply})=>{
+      if (phase!=='verify'||kind!=='page') return;
+      if (page===2) return blocking.promise.then(()=>reply());
+      if (page===3) {
+        observed.resolve();
+        return pending.promise.then(()=>reply(revised));
+      }
+    },'id,date_modified_gmt');
+    const result=prepareExactOrderWindowAuditCsv(conn,{
+      ...range,fetcher:run.fetcher,checkpoint,checkpointPages:1,stop:()=>stop,progress:run.onProgress,
+    });
+    const rejected=assert.rejects(result,error=>driftWitness(error,'in_window_revision_changed','verify',205,615,615));
+    try {
+      await observed.promise;
+      if (delivered==='before stop') pending.resolve();
+      await turn();
+      const saved=await checkpoint.load();
+      assert.equal(saved.phase,'verify');
+      stop=true;
+    } finally {
+      pending.resolve();
+      blocking.resolve();
+    }
+    await rejected;
+    assert.equal(checkpoint.clears,1);
+    assert.equal(await checkpoint.load(),null);
+  });
+});
+
+test('falls back to the in-tab census when checkpoint storage fails',async()=>{
+  const initial = records(310);
+  const checkpoint = censusCheckpoint(), failures = [];
+  await interruptExactCensus(initial,checkpoint,'verify');
+  const saved = await checkpoint.load();
+  const run = resumableCensusFixture(initial,undefined,'id,date_modified_gmt');
+  let attempts = 0;
+  let stop=false;
+  checkpoint.save = async()=>{attempts++;throw Error('storage quota details');};
+  await assert.rejects(prepareExactOrderWindowAuditCsv(conn,{
+    ...range,fetcher:run.fetcher,checkpoint,checkpointPages:1,onCheckpointError:operation=>failures.push(operation),
+    stop:()=>stop,progress:({done})=>{if(done===310)stop=true;},
+  }),/census stopped/);
+  assert.equal(attempts,1);
+  assert.deepEqual(failures,['save']);
+  assert.equal(checkpoint.clears,0);
+  assert.deepEqual(await checkpoint.load(),saved);
+});
+
+test('leaves a prior valid checkpoint in place after a transient load error and stopped in-tab fallback',async()=>{
+  const initial=records(310,beforeWindow), checkpoint=censusCheckpoint(), failures=[];
+  await interruptExactCensus(initial,checkpoint,'verify');
+  const readSaved=checkpoint.load;
+  const saved=await readSaved();
+  checkpoint.load=async()=>{throw Error('transient storage error');};
+  const run=fixture(initial);
+  let stop=false;
+  await assert.rejects(prepareExactOrderWindowAuditCsv(conn,{
+    ...range,fetcher:run.fetcher,checkpoint,onCheckpointError:operation=>failures.push(operation),
+    stop:()=>stop,progress:({done})=>{if(done===100)stop=true;},
+  }),/census stopped/);
+  assert.deepEqual(failures,['load']);
+  assert.equal(checkpoint.clears,0);
+  assert.deepEqual(await readSaved(),saved);
+});
 
 test('resumes the exact census and checks drained revisions before and after Retry', {concurrency:6,timeout:12_000}, async t => {
   await Promise.all(['source','verify'].flatMap(failingPhase=>['stable','older','crossed'].map(caseName=>
