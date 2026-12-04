@@ -14,7 +14,8 @@ const COLUMNS=['source_order_id','source_modified_utc','currency','prices_includ
  'item_tax','shipping_line_tax','stored_tax','recomputed_tax','tax_delta','stored_grand','recomputed_grand','grand_delta',
  'fee_total','fee_tax','refund_summary_total','fee_positive_count','fee_negative_count','fee_taxed_count','source_status',
  'discount_representation','discount_positive_amount','discount_single_coupon','discount_coupon_code_format',
- 'discount_coupon_amount_match','discount_whole_minor_unit_gross','discount_proportional_line_allocation'];
+ 'discount_coupon_amount_match','discount_whole_minor_unit_gross','discount_proportional_line_allocation',
+ 'discount_ordered_lines_minor'];
 
 const revisionPattern=/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,3}))?Z?$/;
 const missing=()=>Error('The source financial projection is incomplete.');
@@ -71,7 +72,8 @@ async function projection(row){
    revision,status:ORDER_STATUSES.has(row.status)?row.status:'unknown',
    currency:row.currency,includesTax:row.prices_include_tax,
    stored:Object.fromEntries(HEADER_MONEY.map(key=>[key,cents(row[key])])),
-   items,shipping:subgroup(row.shipping_lines,line=>({total:cents(line.total),tax:cents(line.total_tax)})),
+   items,itemOrder:row.line_items.map(line=>line.id),
+   shipping:subgroup(row.shipping_lines,line=>({total:cents(line.total),tax:cents(line.total_tax)})),
    coupons,couponIdentity,
    fees:subgroup(row.fee_lines,line=>({total:signed(line.total),tax:signed(line.total_tax)})),refunds,
   };
@@ -94,9 +96,19 @@ function discountEvidence({stored,items,coupons,couponIdentity},lineNet){
  return {discount_representation:Object.values(checks).every(value=>value==='passed')?'passed':'review',...checks};
 }
 
+function orderedLineDiscounts(items,order){
+ const byId=new Map(items.map(line=>[line.id,line]));
+ // Each tuple holds one-based position, quantity, gross minor units and discount minor units.
+ return order.map((id,index)=>{
+  const {quantity,subtotal,total}=byId.get(id);
+  return [index+1,quantity,subtotal,subtotal-total].join(':');
+ }).join('|');
+}
+
 function summarize(id,before,after){
  if(before.reason||after.reason)return {source_order_id:id,evidence_state:'unverified',review_reason:before.reason||after.reason};
- if(!sameJson(before,after))return {source_order_id:id,evidence_state:'changed',review_reason:'source_changed'};
+ const {itemOrder:beforeOrder,...beforeTotals}=before,{itemOrder:afterOrder,...afterTotals}=after;
+ if(!sameJson(beforeTotals,afterTotals))return {source_order_id:id,evidence_state:'changed',review_reason:'source_changed'};
  const {revision,status,currency,includesTax,stored,items,shipping,coupons,fees,refunds}=after;
  const subtotal=sum(items,'subtotal'),net=sum(items,'total'),itemTax=sum(items,'tax');
  const shippingNet=sum(shipping,'total'),shippingTax=sum(shipping,'tax');
@@ -123,11 +135,14 @@ function summarize(id,before,after){
  const deltas={shipping:stored.shipping_total-shippingNet,discount:stored.discount_total-discount,
   tax:stored.total_tax-tax,grand:stored.total-grand};
  const discrepancies=Object.keys(deltas).filter(key=>deltas[key]!==0).map(key=>ORDER_TOTAL_DISCREPANCIES[key]);
+ const reconciled=!discrepancies.length&&!hasFees;
+ const orderedLines=reconciled&&discount>0&&coupons.length===1&&coupons[0].discount===discount&&sameJson(beforeOrder,afterOrder)
+  ? orderedLineDiscounts(items,afterOrder):'';
  return {...result,arithmetic_state:discrepancies.length?'different':hasFees?'review':'matched',
   review_reason:hasFees?'unsupported_order_fees':'',source_total_discrepancies:discrepancies.join('|'),
   recomputed_discount:amount(discount),discount_delta:amount(deltas.discount),shipping_delta:amount(deltas.shipping),
   recomputed_tax:amount(tax),tax_delta:amount(deltas.tax),recomputed_grand:amount(grand),grand_delta:amount(deltas.grand),
-  ...(!discrepancies.length&&!hasFees&&discountEvidence(after,net))};
+  ...(reconciled&&discountEvidence(after,net)),discount_ordered_lines_minor:orderedLines};
 }
 
 export async function prepareExactOrderMoneyEvidenceCsv(conn,{
