@@ -9,7 +9,7 @@ import {developmentRepairs} from './order-lifecycle.js';
 import {prepareWooImport,wooRead} from './woo.js';
 import {adminQuery,readDestination,readOrderCatalog,importCatalog,supportsBulkQueries,wooDuplicateMatch} from './admin.js';
 import {readState,beginSession,unfinished,releaseFullRunBatch} from './state.js';
-import {scanAdditional,executeAdditional,additionalCsv,exportOnly,modules,sourcePage,sourcePageFingerprint,sourceWindow,pageCheck,verifyAccess,verifyAdditionalSource,readHistoryLock,resolveBlog} from './additional.js';
+import {scanAdditional,executeAdditional,additionalCsv,exportOnly,modules,sourcePage,sourcePageFingerprint,sourceWindow,pageCheck,verifyAccess,verifyAdditionalSource,readHistoryLock,resolveBlog,wooMenuCategories} from './additional.js';
 import {createShopifyOrderMarkerGuard} from './shopify-order-markers.js';
 
 export const storeModules={products:translate('z3t'),collections:translate('tp'),...modules};
@@ -59,7 +59,11 @@ function sourceWindows(conn,config,fetcher,stop,progress){
     progress?.('Checking WooCommerce order pages '+page+' / '+pages));
  };
 }
-async function previewSourcePage(conn,entity,fetcher,config,proof){
+async function previewSourcePage(conn,entity,fetcher,config,proof,stop){
+ if(entity==='category_menu'){
+  const rows=await wooMenuCategories(wooRead(conn,fetcher),stop);
+  return {total:rows.length,firstSourceFingerprint:await fingerprint(rows)};
+ }
  const size=proof?100:1,window=proof?config.window:{};
  const response=await sourcePage(conn,entity,1,fetcher,window,size,proof);
  const {total}=pageCheck(response,1,size);
@@ -97,8 +101,7 @@ export async function previewFullStore(conn,input,{query=adminQuery,fetcher=fetc
    await verifyAccess(query,entity);
    if(['orders','product_updates'].includes(entity)&&sourceCurrency!==target.currency)throw Error(translate('z45'));
    if(entity==='posts')await resolveBlog(query,config.blogHandle);
-   const source=entity==='configuration'?{total:null}:await previewSourcePage(conn,entity,fetcher,config,await readWindow(entity));
-   if(entity==='category_menu'&&source.total>250)throw Error(translate('y31'));
+   const source=entity==='configuration'?{total:null}:await previewSourcePage(conn,entity,fetcher,config,await readWindow(entity),stop);
    counts.push({entity,...source,export:exportOnly(entity)});
   }catch(e){counts.push({entity,blocked:true,reason:e.message||translate('z48')})}
  }
@@ -290,10 +293,10 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
  const {shop}=await query('query FullStoreIdentity{shop{myshopifyDomain currencyCode}}');
  if(shop.myshopifyDomain!==preview.target.domain||shop.currencyCode!==preview.target.currency)throw Error(translate('z6h'));
  const readWindow=sourceWindows(conn,config,fetcher,stop,onSourceProgress);
- const windows=preview.counts.filter(row=>config.window.modified_after&&windowed(row.entity,config));
+ const windows=preview.counts.filter(row=>row.entity==='category_menu'&&!config.demo||config.window.modified_after&&windowed(row.entity,config));
  for(const expected of windows){
   if(stop())throw Error(translate('y1t'));
-  const current=await previewSourcePage(conn,expected.entity,fetcher,config,await readWindow(expected.entity));
+  const current=await previewSourcePage(conn,expected.entity,fetcher,config,await readWindow(expected.entity),stop);
   if(current.total!==expected.total||current.windowFingerprint!==expected.windowFingerprint||current.firstSourceFingerprint!==expected.firstSourceFingerprint)throw Error(translate('z4k'));
  }
  const active=(await readState(query)).value.active;
@@ -317,6 +320,10 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
     if(!await verifySettledOrders(conn,summary,config,shop,{query,fetcher,stop,windowProof,orderGuard})){
      report.state='paused';break;
     }
+   }
+   if(resume&&summary.entity==='category_menu'&&summary.processed&&!summary.review){
+    const menu=await scanAdditional(conn,{entity:summary.entity,authorized:true,crossCheck:true,stop},query,fetcher);
+    if(menu.sourceFingerprint!==summary.previousPageFingerprint||!menu.records[0]?.skip){report.state='interrupted';break}
    }
    if(resume&&catalog&&settled&&!summary.review){
     if(summary===productAudit){

@@ -72,7 +72,7 @@ export function assertWindow(rows,params){
 }
 export function categoryMenu(categories,collectionMappings,origin){
  if(categories.length>250)throw Error(translate('y31'));
- const ids=new Map(categories.map(c=>[c.id,c])),children=new Map(),issues=[];
+ const ids=new Map(categories.map(c=>[c.id,c])),children=new Map(),issues=[],scopeKeys=[];
  if(ids.size!==categories.length)throw Error(translate('yy33'));
  for(const c of categories){
   if(!Number.isSafeInteger(c.id)||c.id<1||!Number.isSafeInteger(c.parent)||c.parent<0||!text(c.name))throw Error(translate('yy34'));
@@ -85,15 +85,16 @@ export function categoryMenu(categories,collectionMappings,origin){
   for(const c of children.get(parent)||[]){
    if(visited.has(c.id))throw Error(translate('yy35'));
    visited.add(c.id);
-   const m=collectionMappings?.get(sourceIdentity(origin,'woo:category:'+c.id));
+   const key=sourceIdentity(origin,'woo:category:'+c.id),m=collectionMappings?.get(key);
    if(depth>3||!m?.id){issues.push(c.id);continue}
+   scopeKeys.push([m.id,key]);
    out.push({title:text(c.name),type:'COLLECTION',resourceId:m.id,items:tree(c.id,depth+1)});
   }
   return out;
  }
  const items=tree(0,1);
  for(const c of categories)if(!visited.has(c.id)&&!issues.includes(c.id))issues.push(c.id);
- return {items,issues};
+ return {items,issues,scopeKeys};
 }
 const mediaExtensions={
  'image/jpeg':['jpeg','jpg'],'image/png':['png'],'image/webp':['webp'],'image/gif':['gif'],

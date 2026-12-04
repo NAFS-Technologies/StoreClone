@@ -2,11 +2,12 @@ import {build} from 'esbuild';
 import {transform} from '@swc/core';
 import {minify} from 'terser';
 import {tokenizer} from 'acorn';
-import {parse,stripIgnoredCharacters} from 'graphql';
+import {parse,print,stripIgnoredCharacters,visit} from 'graphql';
 import {brotliCompressSync,constants} from 'node:zlib';
 import {mkdir,readFile,readdir,writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
+import {compactAppHomeKeys} from './compact-app-home-keys.mjs';
 const base=new URL('../',import.meta.url);
 const locale=await readFile(new URL('extensions/app-home/locales/en.default.json',base));
 const extensions=[
@@ -82,7 +83,7 @@ const privateProperties=[
 ].join(' ').split(' ');
 // Each request sends one operation without an operationName. Keep original
 // names in the debug map while using anonymous operations in the bundle.
-function compactGraphql(source){
+function compactGraphql(source,compactFragments){
  const names={},parts=[];
  let cursor=0;
  const tokens=[...tokenizer(source,{ecmaVersion:'latest'})];
@@ -96,14 +97,25 @@ function compactGraphql(source){
   const operations=document.definitions.filter(definition=>definition.kind==='OperationDefinition');
   const name=operations[0]?.name;
   if(operations.length!==1||!name)continue;
-  const original=stripIgnoredCharacters(token.value);
+  const fragmentAliases=new Map(compactFragments?document.definitions.filter(item=>item.kind==='FragmentDefinition')
+   .map(({name},index)=>[name.value,bundleIdentifier(index)]):[]);
+  if(fragmentAliases.size)document=visit(document,{
+   FragmentDefinition:aliasFragment,
+   FragmentSpread:aliasFragment
+  });
+  function aliasFragment(item){
+   const alias=fragmentAliases.get(item.name.value);
+   assert.ok(alias,'Expected a declared GraphQL fragment');
+   return {...item,name:{...item.name,value:alias}};
+  }
+  const original=stripIgnoredCharacters(fragmentAliases.size?print(document):token.value);
   const unnamed=original.replace(/^(query|mutation) [A-Za-z_]\w*/,'$1').replace(/^query(?=\{)/,'');
   const compact=Object.hasOwn(names,unnamed)&&names[unnamed]!==name.value?original:unnamed;
   const start=template?tokens[i-1].start:token.start,end=template?tokens[i+1].end:token.end;
   const literal=JSON.stringify(compact),lines=source.slice(start,end).split(/\r\n|[\r\n\u2028\u2029]/);
   if(lines.length===1&&literal.length>lines[0].length)continue;
   names[compact]=name.value;
-  if(compact===unnamed)operations[0].name=undefined;
+  if(compact===unnamed)document.definitions.find(d=>d.kind==='OperationDefinition').name=undefined;
   assert.deepEqual(parse(compact,{noLocation:true}),document);
   // Preserve the following token's line and column for the next compiler pass.
   const padding=lines.length===1?literal.padEnd(lines[0].length):
@@ -146,13 +158,13 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
   platform:'browser',jsx:'automatic',jsxImportSource:'preact',target:'es2022',minify:true,metafile:true,sourcemap:'external',logLevel:'warning'
  });
  // Chain the source maps through both optimizer passes.
- const documents=compactGraphql(result.outputFiles.find(file=>file.path===outfile).text);
+ const documents=compactGraphql(result.outputFiles.find(file=>file.path===outfile).text,appHome);
  const optimized=await transform(documents.code,{
   filename:outfile,swcrc:false,configFile:false,isModule:false,minify:true,sourceMaps:true,
   inputSourceMap:result.outputFiles.find(file=>file.path===outfile+'.map').text,
   jsc:{target:'es2022',minify:{compress,mangle:false}}
  });
- const {code,map}=await minify({[filename]:optimized.code},{
+ const optimizedBundle=await minify({[filename]:optimized.code},{
   ecma:2022,toplevel:true,compress:{...compress,reduce_funcs:true,...(appHome?{passes:4}:{})},format:{quote_style:2},
   mangle:{
    nth_identifier:{get:index=>bundleIdentifier(index,identifiers)},
@@ -160,6 +172,8 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
   },
   sourceMap:{content:optimized.map,filename}
  });
+ const output={code:optimizedBundle.code,map:JSON.parse(optimizedBundle.map)};
+ const {code,map}=appHome?compactAppHomeKeys(output.code,output.map):output;
  const mutations=new Set();
  for(const token of tokenizer(code,{ecmaVersion:'latest'})){
   if(token.type.label!=='string'&&token.type.label!=='template')continue;
@@ -174,7 +188,7 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
  const js=Buffer.from(code),compressed=brotliCompressSync(js,{params:{[constants.BROTLI_PARAM_QUALITY]:11}}).length;
  console.log(title+' bundle: '+js.length+' bytes minified, '+compressed+' bytes Brotli (64 KiB Shopify limit).');
  console.log(keys.size+' native locale messages validated ('+localeBytes+' bytes); '+(64*1024-compressed)+' bytes of bundle headroom.');
- return {dist,outfile,js,debugMap:{...JSON.parse(map),x_storeclone_operations:documents.names},metafile:result.metafile,
+ return {dist,outfile,js,debugMap:{...map,x_storeclone_operations:documents.names},metafile:result.metafile,
   handle,title,compressed,localeDir:handle!=='app-home'?new URL('locales/',root):null};
 }
 

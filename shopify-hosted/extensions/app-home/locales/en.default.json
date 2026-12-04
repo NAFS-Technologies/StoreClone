@@ -43,7 +43,7 @@
 "z14":"Stored record cursor invalid.","z16":"Another session may have changed the checkpoint. Reopen the app.",
 "z17":"Inspect the Shopify write before clearing its checkpoint.",
 "z18":"Close other sessions. Wait 15 minutes before reconciling the write.","z19":"Menu list exceeds lookup limit.",
-"z1a":"Menu handle not verified.","z1b":"Review media status or metadata.","z1d":"Video could not be read or staged.",
+"z1a":"Menu details unverified.","z1b":"Review media status or metadata.","z1d":"Video could not be read or staged.",
 "z1c":"Media filename match ambiguous.",
 "z1e":"Review order discount allocation.",
 "z1f":"Order duplicate lookup ambiguous.","z1g":"Order amounts, links or details differ.",
