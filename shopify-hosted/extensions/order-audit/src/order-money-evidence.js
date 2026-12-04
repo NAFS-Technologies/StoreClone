@@ -1,5 +1,5 @@
-import {cents,ORDER_TOTAL_DISCREPANCIES} from '../../app-home/src/history-normalize.js';
-import {positiveId,sameJson,utf8} from '../../app-home/src/values.js';
+import {cents,ORDER_TOTAL_DISCREPANCIES,orderDiscountCodeFormat,proportionalOrderDiscount,wholeOrderUnitPrice} from '../../app-home/src/history-normalize.js';
+import {boundedText,fingerprint,positiveId,sameJson,utf8} from '../../app-home/src/values.js';
 import {connection,wooRead} from '../../app-home/src/woo.js';
 import {ORDER_STATUSES,readReferenceBatch} from './order-audit.js';
 
@@ -12,7 +12,9 @@ const COLUMNS=['source_order_id','source_modified_utc','currency','prices_includ
  'stored_discount','item_subtotal','item_total','recomputed_discount','discount_delta','stored_discount_tax','item_subtotal_tax',
  'coupon_discount','coupon_discount_tax','stored_shipping','shipping_line_total','shipping_delta','stored_shipping_tax',
  'item_tax','shipping_line_tax','stored_tax','recomputed_tax','tax_delta','stored_grand','recomputed_grand','grand_delta',
- 'fee_total','fee_tax','refund_summary_total','fee_positive_count','fee_negative_count','fee_taxed_count','source_status'];
+ 'fee_total','fee_tax','refund_summary_total','fee_positive_count','fee_negative_count','fee_taxed_count','source_status',
+ 'discount_representation','discount_positive_amount','discount_single_coupon','discount_coupon_code_format',
+ 'discount_coupon_amount_match','discount_whole_minor_unit_gross','discount_proportional_line_allocation'];
 
 const revisionPattern=/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,3}))?Z?$/;
 const missing=()=>Error('The source financial projection is incomplete.');
@@ -40,7 +42,7 @@ function subgroup(rows,project){
  }).sort((a,b)=>a.id-b.id);
 }
 
-function projection(row){
+async function projection(row){
  const revision=utcRevision(row.date_modified_gmt);
  if(revision===null)return {reason:'invalid_revision'};
  let refunds;
@@ -59,15 +61,37 @@ function projection(row){
     subtotalTax:cents(line.subtotal_tax),tax:cents(line.total_tax)};
   });
   if(!items.length)throw missing();
+  const coupons=subgroup(row.coupon_lines,line=>({discount:cents(line.discount),tax:cents(line.discount_tax)}));
+  const code=boundedText(row.coupon_lines[0]?.code);
+  // Compare the normalized single code across reads without retaining it in the report.
+  const couponIdentity=coupons.length===1
+   ? {fingerprint:await fingerprint(code),format:orderDiscountCodeFormat(code)}
+   : null;
   return {
    revision,status:ORDER_STATUSES.has(row.status)?row.status:'unknown',
    currency:row.currency,includesTax:row.prices_include_tax,
    stored:Object.fromEntries(HEADER_MONEY.map(key=>[key,cents(row[key])])),
    items,shipping:subgroup(row.shipping_lines,line=>({total:cents(line.total),tax:cents(line.total_tax)})),
-   coupons:subgroup(row.coupon_lines,line=>({discount:cents(line.discount),tax:cents(line.discount_tax)})),
+   coupons,couponIdentity,
    fees:subgroup(row.fee_lines,line=>({total:signed(line.total),tax:signed(line.total_tax)})),refunds,
   };
  }catch{return {reason:'missing_or_invalid_financial_fields'};}
+}
+
+function discountEvidence({stored,items,coupons,couponIdentity},lineNet){
+ const discount=stored.discount_total;
+ if(!discount&&!coupons.length)return {discount_representation:'not_applicable'};
+ const gross=lineNet+discount;
+ const status=matches=>matches?'passed':'failed';
+ const checks={
+  discount_positive_amount:status(discount>0),
+  discount_single_coupon:status(coupons.length===1),
+  discount_coupon_code_format:couponIdentity?status(couponIdentity.format):'',
+  discount_coupon_amount_match:couponIdentity?status(coupons[0].discount===discount):'',
+  discount_whole_minor_unit_gross:status(items.every(line=>wholeOrderUnitPrice(line.subtotal,line.quantity))),
+  discount_proportional_line_allocation:status(items.every(line=>proportionalOrderDiscount(line.subtotal,line.total,gross,discount))),
+ };
+ return {discount_representation:Object.values(checks).every(value=>value==='passed')?'passed':'review',...checks};
 }
 
 function summarize(id,before,after){
@@ -102,7 +126,8 @@ function summarize(id,before,after){
  return {...result,arithmetic_state:discrepancies.length?'different':hasFees?'review':'matched',
   review_reason:hasFees?'unsupported_order_fees':'',source_total_discrepancies:discrepancies.join('|'),
   recomputed_discount:amount(discount),discount_delta:amount(deltas.discount),shipping_delta:amount(deltas.shipping),
-  recomputed_tax:amount(tax),tax_delta:amount(deltas.tax),recomputed_grand:amount(grand),grand_delta:amount(deltas.grand)};
+  recomputed_tax:amount(tax),tax_delta:amount(deltas.tax),recomputed_grand:amount(grand),grand_delta:amount(deltas.grand),
+  ...(!discrepancies.length&&!hasFees&&discountEvidence(after,net))};
 }
 
 export async function prepareExactOrderMoneyEvidenceCsv(conn,{
@@ -124,7 +149,9 @@ export async function prepareExactOrderMoneyEvidenceCsv(conn,{
    throw Error('WooCommerce did not return every requested order ID exactly once.');
   progress({phase,done:ids.length,total:ids.length});
   checkStop(stop);
-  return rows.map(projection);
+  const projected=await Promise.all(rows.map(projection));
+  checkStop(stop);
+  return projected;
  }
  const before=await readExact('source'),after=await readExact('verify');
  const rows=ids.map((id,index)=>summarize(id,before[index],after[index]));

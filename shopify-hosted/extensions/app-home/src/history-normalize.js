@@ -93,6 +93,11 @@ export function shipmentHistory(o){
  const raw=rows(o.meta_data).find(m=>m.key==='_wc_shipment_tracking_items')?.value;
  return rows(raw).slice(0,20).map(x=>({provider:text(x?.custom_tracking_provider||x?.tracking_provider,60),number:text(x?.tracking_number,100),date:String(x?.date_shipped??'').slice(0,30)})).filter(x=>/^[\w -]{1,100}$/.test(x.number)&&/^[\p{L}\p{N} ._()-]{1,60}$/u.test(x.provider)&&(!x.date||/^\d{4}-\d\d-\d\d$|^\d{9,10}$/.test(x.date)));
 }
+export const orderDiscountCodeFormat=code=>/^[a-z0-9_-]{1,64}$/i.test(code);
+export const wholeOrderUnitPrice=(subtotal,quantity)=>subtotal%quantity===0;
+export const proportionalOrderDiscount=(subtotal,net,gross,discount)=>
+ BigInt(subtotal-net)*BigInt(gross)===BigInt(discount)*BigInt(subtotal);
+
 export function normalizeOrder(o,tag,currency,{terminal=false,refundDetails=[],completeContact}={}){
   if(o.currency!==currency)throw Error(translate('z58'));
   const cancellation=['cancelled','failed'].includes(o.status),refunds=rows(o.refunds);
@@ -129,8 +134,8 @@ export function normalizeOrder(o,tag,currency,{terminal=false,refundDetails=[],c
   }
   const coupons=rows(o.coupon_lines),couponCodes=coupons.map(c=>text(c.code)),gross=lineTotal+sourceDiscount;
   // A single fixed deduction has exact allocations only when each share is proportional to the gross line amount.
-  const nativeDiscount=sourceDiscount>0&&coupons.length===1&&/^[a-z0-9_-]{1,64}$/i.test(couponCodes[0])&&Number(coupons[0].discount)===sourceDiscount/100&&
-    sourceLines.every(({subtotal,net,quantity})=>subtotal%quantity===0&&BigInt(subtotal-net)*BigInt(gross)===BigInt(sourceDiscount)*BigInt(subtotal));
+  const nativeDiscount=sourceDiscount>0&&coupons.length===1&&orderDiscountCodeFormat(couponCodes[0])&&Number(coupons[0].discount)===sourceDiscount/100&&
+    sourceLines.every(({subtotal,net,quantity})=>wholeOrderUnitPrice(subtotal,quantity)&&proportionalOrderDiscount(subtotal,net,gross,sourceDiscount));
   const needsExactNet=sourceLines.some(({net,quantity})=>net%quantity!==0);
   if(needsExactNet&&!nativeDiscount)throw Error(translate('z5h'));
   // Shopify can allocate a native discount across an exact gross unit price even when the net cannot be divided into cents per unit.

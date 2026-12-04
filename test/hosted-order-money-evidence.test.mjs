@@ -45,6 +45,12 @@ function csvRows({files}){
  return lines.map(line=>Object.fromEntries(line.split(',').map((value,index)=>[keys[index],value])));
 }
 
+const discountEvidenceColumns=[
+ 'discount_representation','discount_positive_amount','discount_single_coupon','discount_coupon_code_format',
+ 'discount_coupon_amount_match','discount_whole_minor_unit_gross','discount_proportional_line_allocation',
+];
+const discountEvidence=row=>discountEvidenceColumns.map(key=>row[key]);
+
 test('the two-read report exposes exactly the synthetic discount and grand differences without customer data',async()=>{
  const order=source(492351,{discount_total:'100.01',total:'1067.97'});
  const sourceIds=[order.id],m=fixture(sourceIds,[order],[{...order,billing:{email:'new-private@example.com'}}]),progress=[];
@@ -56,6 +62,7 @@ test('the two-read report exposes exactly the synthetic discount and grand diffe
  assert.equal(row.source_order_id,'492351');
  assert.equal(row.source_modified_utc,'2026-12-01T11:56:06.000Z');
  assert.equal(row.source_total_discrepancies,'discount_total_mismatch|grand_total_mismatch');
+ assert.deepEqual(discountEvidence(row),Array(7).fill(''));
  assert.deepEqual([row.stored_discount,row.item_subtotal,row.item_total,row.recomputed_discount,row.discount_delta],
   ['100.01','1100.55','1000.55','100.00','0.01']);
  assert.deepEqual([row.stored_grand,row.recomputed_grand,row.grand_delta,row.shipping_delta,row.tax_delta],
@@ -90,6 +97,7 @@ test('a balancing positive fee and its tax reconcile while the order stays held'
   ['45.00','3.60','25.93','0.00','1116.58','0.00']);
  assert.deepEqual([row.discount_delta,row.shipping_delta],['0.00','0.00']);
  assert.equal(row.source_status,'completed');
+ assert.deepEqual(discountEvidence(row),Array(7).fill(''));
  assert.doesNotMatch(report.files[0].csv,/private|sensitive|99911/i);
 });
 
@@ -207,4 +215,58 @@ test('the engine bounds explicit IDs and stops on a non-exact response or cancel
  await assert.rejects(prepareExactOrderMoneyEvidenceCsv(conn,{sourceIds:[1],fetcher:valid.fetcher,
   stop:()=>stopped,progress:()=>{stopped=true;}}),/stopped/);
  assert.equal(valid.requests.length,1);
+});
+
+test('exact totals diagnose independent native discount constraints without disclosing codes',async()=>{
+ const line=(id,quantity,subtotal,total)=>({id,name:'Private item',quantity,subtotal,total,subtotal_tax:'0.00',total_tax:'0.00'});
+ const coupon=(code,discount)=>[{id:12,code,discount,discount_tax:'0.00'}];
+ const order=(id,items,coupons,discount='30.00',total='270.00')=>source(id,{
+  line_items:items,coupon_lines:coupons,discount_total:discount,discount_tax:'0.00',
+  shipping_total:'0.00',shipping_tax:'0.00',total_tax:'0.00',shipping_lines:[],total,
+ });
+ const proportional=[line(10,1,'100.00','90.00'),line(11,1,'200.00','180.00')];
+ const valid=order(1,proportional,coupon('  private-coupon  ','30.00'));
+ const rows=[
+  valid,
+  order(2,proportional,coupon('=private coupon','30.00')),
+  order(3,[line(10,3,'100.00','90.00'),proportional[1]],coupon('private-coupon','30.00')),
+  order(4,[line(10,1,'100.00','95.00'),line(11,1,'200.00','175.00')],coupon('private-coupon','30.00')),
+  order(5,proportional,[]),
+  order(6,[line(10,1,'100.00','100.00')],coupon('private-coupon','0.00'),'0.00','100.00'),
+  order(7,[line(10,1,'100.00','100.00')],[],'0.00','100.00'),
+  order(8,proportional,[...coupon('private-coupon','20.00'),{id:13,code:'other-private',discount:'10.00',discount_tax:'0.00'}]),
+  order(9,proportional,coupon('private-coupon','29.99')),
+ ];
+ const sourceIds=rows.map(row=>row.id),m=fixture(sourceIds,rows,rows);
+ const result=await prepareExactOrderMoneyEvidenceCsv(conn,{sourceIds,fetcher:m.fetcher});
+ assert.equal(m.requests.length,2);
+ assert.deepEqual(csvRows(result).map(discountEvidence),[
+  ['passed','passed','passed','passed','passed','passed','passed'],
+  ['review','passed','passed','failed','passed','passed','passed'],
+  ['review','passed','passed','passed','passed','failed','passed'],
+  ['review','passed','passed','passed','passed','passed','failed'],
+  ['review','passed','failed','','','passed','passed'],
+  ['review','failed','passed','passed','passed','passed','passed'],
+  ['not_applicable','','','','','',''],
+  ['review','passed','failed','','','passed','passed'],
+  ['review','passed','passed','passed','failed','passed','passed'],
+ ]);
+ assert.deepEqual(rows.map(row=>Boolean(normalizeOrder(row,'test-owner','BDT').input.discountCode)),
+  [true,false,false,false,false,false,false,false,false]);
+ assert.doesNotMatch(result.files[0].csv,/private|sensitive|@example/i);
+});
+
+test('exact totals blank discount diagnostics for changed source and malformed discount amounts',async()=>{
+ const one=source(1),two=source(2,{coupon_lines:[{id:12,code:'private-coupon',discount:'1e2',discount_tax:'1.00'}]});
+ const sourceIds=[1,2],m=fixture(sourceIds,[one,two],[
+  {...one,coupon_lines:[{...one.coupon_lines[0],code:'changed-private-coupon'}]},two,
+ ]);
+ const report=await prepareExactOrderMoneyEvidenceCsv(conn,{sourceIds,fetcher:m.fetcher});
+ const rows=csvRows(report);
+ assert.deepEqual(rows.map(row=>[row.evidence_state,row.review_reason]),[
+  ['changed','source_changed'],['unverified','missing_or_invalid_financial_fields'],
+ ]);
+ assert.deepEqual(rows.map(discountEvidence),[Array(7).fill(''),Array(7).fill('')]);
+ assert.ok(normalizeOrder(two,'test-owner','BDT').input.discountCode);
+ assert.doesNotMatch(report.files[0].csv,/private|sensitive|@example/i);
 });
