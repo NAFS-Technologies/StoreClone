@@ -99,6 +99,7 @@ test('selected discounts verify a bounded WooCommerce include cohort and preserv
  assert.equal(reportRows(report)[0].shopify_discount_gid,codeId(17));
  assert.equal(reportRows(report)[0].source_original_expiry_utc,'2090-02-01T17:28:05.000Z');
  assert.equal(reportRows(report)[0].native_expiry_match,'metadata_only');
+ assert.equal(reportRows(report)[0].source_hold_reasons,'email_restrictions');
  assert.doesNotMatch(JSON.stringify(report),/fixture-code|private@example|scwoo-|source_absent/i);
 });
 
@@ -492,6 +493,34 @@ test('discount audit cannot claim eligibility parity when WooCommerce excludes e
  ]);
 });
 
+test('coupon hold reasons report independent source gates in a fixed order without exposing values',async()=>{
+ const rows=[
+  source(1,{usage_count:1,individual_use:false}),
+  source(2,{usage_count:3,usage_limit:3,free_shipping:true,exclude_sale_items:true,
+   excluded_product_ids:[12341],excluded_product_categories:[12342],email_restrictions:['private@example.test'],
+   maximum_amount:'123.45',limit_usage_to_x_items:2,usage_limit_per_user:2,date_expires_gmt:'2020-04-01T00:00:00'}),
+  source(3,{discount_type:'fixture-custom-type',amount:'fixture-invalid-amount',date_expires_gmt:'fixture-invalid-expiry'}),
+  source(4),
+  source(5,{maximum_amount:{toString:'fixture-invalid-limit'}}),
+ ];
+ const nativeRows=[native(2,rows[1],[await tag(2),'storeclone-original-expiry-2020-04-01'])];
+ const full=await prepareDiscountAuditCsv(conn,{query:queryFor(nativeRows),fetcher:sourceFetcher(rows)});
+ const exact=await prepareDiscountAuditCsv(conn,{
+  couponIds:[1,2,3,4,5],query:queryFor(nativeRows),fetcher:exactSourceFetcher([{body:rows}]),
+ });
+ const expected=[
+  ['missing','unsupported','prior_usage|stacking_enabled'],
+  ['review','unsupported','expired|prior_usage|usage_limit_exhausted|free_shipping|sale_items_excluded|product_exclusions|category_exclusions|email_restrictions|maximum_spend|item_use_limit|per_buyer_limit'],
+  ['missing','unsupported','malformed_expiry|unsupported_type|unsupported_amount'],
+  ['missing','supported',''],
+  ['missing','unsupported','unsupported_configuration'],
+ ];
+ for(const report of [full,exact]){
+  assert.deepEqual(reportRows(report).map(r=>[r.match,r.source_support,r.source_hold_reasons]),expected);
+  assert.doesNotMatch(JSON.stringify(report),/fixture-code|private@example|fixture-custom-type|fixture-invalid|12341|12342|123\.45/);
+ }
+});
+
 test('discount audit holds noncanonical and multiple owner markers away from new candidates',async()=>{
  const rows=[source(1),source(2),source(3),source(4),source(5)];
  const actual=[
@@ -548,7 +577,7 @@ test('the destination ownership file reports observed source absence and code am
   'source_coupon_hash','match','identity_match','source_support','source_scope_mapping','amount_match','scope_match',
   'buyer_match','minimum_match','combinations_match','usage_limit_match','per_buyer_limit_match','recorded_usage_match',
   'schedule_match','original_expiry_match','native_expiry_match','source_expiry_state','source_original_expiry_utc',
-  'shopify_discount_gid','shopify_starts_at_utc','shopify_ends_at_state','shopify_ends_at_utc','source_coupon_id',
+  'shopify_discount_gid','shopify_starts_at_utc','shopify_ends_at_state','shopify_ends_at_utc','source_coupon_id','source_hold_reasons',
  ].join(','));
  assert.deepEqual(reportRows(report).map(row=>row.source_coupon_id),['1','2','3','4']);
  assert.equal(reportRows(report)[0].identity_match,'matched');

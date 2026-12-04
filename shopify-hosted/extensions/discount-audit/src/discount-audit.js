@@ -10,6 +10,7 @@ const SOURCE_FIELDS='id,code,discount_type,amount,date_expires_gmt,usage_count,i
 const SOURCE_FIELD_KEYS=SOURCE_FIELDS.split(',');
 const SOURCE_PAGE=100;
 const SOURCE_CONCURRENCY=4;
+const DISCOUNT_TYPES=['percent','fixed_cart','fixed_product'];
 const CODE_BATCH=25;
 const NATIVE_CODES=`query DiscountAuditCodes($c0:String!,$c1:String!,$c2:String!,$c3:String!,$c4:String!,$c5:String!,$c6:String!,$c7:String!,$c8:String!,$c9:String!,$c10:String!,$c11:String!,$c12:String!,$c13:String!,$c14:String!,$c15:String!,$c16:String!,$c17:String!,$c18:String!,$c19:String!,$c20:String!,$c21:String!,$c22:String!,$c23:String!,$c24:String!){
  c0:codeDiscountNodeByCode(code:$c0){id}
@@ -311,10 +312,56 @@ function sourceSupport(row,currency,sourceCurrency){
  }catch{return 'unsupported';}
 }
 
+function sourceCents(value){
+ try{return cents(value);}
+ catch{return NaN;}
+}
+
+const sourceNumber=value=>typeof value==='number'||typeof value==='string'?Number(value):NaN;
+
+function sourceHoldReasons(row,{support,scope,expiry,checkedAt,currency,sourceCurrency}){
+ const reasons=[];
+ // These flags describe independent evidence. normalizeCoupon remains the eligibility check.
+ if(support==='unsupported'){
+  const products=list(row.product_ids).length,collections=list(row.product_categories).length;
+  const scoped=products>0||collections>0,typeSupported=DISCOUNT_TYPES.includes(row.discount_type),percent=row.discount_type==='percent';
+  const value=sourceCents(row.amount),currencyMatches=currency===sourceCurrency;
+  const exhausted=Number.isSafeInteger(row.usage_limit)&&row.usage_limit>0&&
+   Number.isSafeInteger(row.usage_count)&&row.usage_count>=row.usage_limit;
+  for(const [applies,reason] of [
+   [Number.isFinite(expiry)&&expiry<=checkedAt,'expired'],
+   [Number.isNaN(expiry),'malformed_expiry'],
+   [sourceNumber(row.usage_count)>0,'prior_usage'],
+   [exhausted,'usage_limit_exhausted'],
+   [row.individual_use===false,'stacking_enabled'],
+   [row.free_shipping,'free_shipping'],
+   [row.exclude_sale_items,'sale_items_excluded'],
+   [list(row.excluded_product_ids).length,'product_exclusions'],
+   [list(row.excluded_product_categories).length,'category_exclusions'],
+   [list(row.email_restrictions).length,'email_restrictions'],
+   [sourceNumber(row.maximum_amount)>0,'maximum_spend'],
+   [sourceNumber(row.limit_usage_to_x_items)>0,'item_use_limit'],
+   [sourceNumber(row.usage_limit_per_user)>1,'per_buyer_limit'],
+   [products>0&&collections>0,'mixed_scope'],
+   [products>250||collections>250,'scope_limit'],
+   [row.discount_type==='fixed_cart'&&scoped,'fixed_cart_scope'],
+   [!typeSupported,'unsupported_type'],
+   [!value||percent&&value>10000,'unsupported_amount'],
+   [typeSupported&&!percent&&!currencyMatches,'currency_mismatch'],
+   [!codeKey(row.code),'missing_code'],
+   [sourceNumber(row.minimum_amount)>0&&(scoped||!currencyMatches||!Number.isFinite(sourceCents(row.minimum_amount))),'unsupported_minimum_spend'],
+  ])if(applies)reasons.push(reason);
+  if(!reasons.length)reasons.push('unsupported_configuration');
+ }
+ if(scope==='unmapped')reasons.push('scope_unmapped');
+ if(scope==='unverified')reasons.push('scope_unverified');
+ return reasons.join('|');
+}
+
 function amountMatch(source,actual,currency,sourceCurrency){
  try{
   const amount=cents(source.amount);
-  if(!amount||!['percent','fixed_cart','fixed_product'].includes(source.discount_type))return 'unsupported';
+  if(!amount||!DISCOUNT_TYPES.includes(source.discount_type))return 'unsupported';
   if(source.discount_type==='percent')return amount<=10000?verdict(valueEqual(actual,{percentage:amount/10000},currency)):'unsupported';
   if(sourceCurrency!==currency)return 'unsupported';
   return verdict(valueEqual(actual,{discountAmount:{amount:source.amount,appliesOnEachItem:source.discount_type==='fixed_product'}},currency));
@@ -444,7 +491,7 @@ export async function prepareDiscountAuditCsv(conn,{couponIds,shopifyDiscountId,
    throw Error('The Shopify discount and WooCommerce coupon do not have a verified source link.');
   }
   if(identity==='matched')linked.add(id);
-  const support=sourceSupport(row,shop.currencyCode,sourceCurrency);
+  const sourceCheckedAt=Date.now(),support=sourceSupport(row,shop.currencyCode,sourceCurrency);
   const scope=expectedScope(row,mapping,conn.url);
   const expiry=sourceExpiry(row.date_expires_gmt),discount=native.rows.get(id);
   const fields=await compare(row,id,discount,scope,shop.currencyCode,sourceCurrency,query,expiry);
@@ -457,7 +504,8 @@ export async function prepareDiscountAuditCsv(conn,{couponIds,shopifyDiscountId,
   const ownerHash=await fingerprint([shop.myshopifyDomain,hash]);
   const owned=identity==='matched'&&typeof id==='string';
   rows.push({source_coupon_hash:ownerHash,match,identity_match:identity,source_support:support,source_scope_mapping:scope.status,
-   ...fields,...scheduleEvidence(expiry,owned?id:'',owned?discount:null),source_coupon_id:row.id});
+   ...fields,...scheduleEvidence(expiry,owned?id:'',owned?discount:null),source_coupon_id:row.id,
+   source_hold_reasons:sourceHoldReasons(row,{support,scope:scope.status,expiry,checkedAt:sourceCheckedAt,currency:shop.currencyCode,sourceCurrency})});
   onProgress({phase:'compare',done:rows.length,total:source.length});
  }
  checkStop(stop);
