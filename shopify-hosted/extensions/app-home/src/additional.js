@@ -14,7 +14,7 @@ import {reviewExtras,orderArchive,cutoverWindow,categoryMenu,mediaInput} from '.
 import {originalImageMatches,readImageProof,unchangedImage} from './image-proof.js';
 import {readWooWindow,readWooWindowPage} from './woo-window.js';
 import {sourceConfiguration} from './configuration.js';
-import {previewMappedProduct,mappedProductAction,productLinkAction,productLinkError,previewCustomerMerge,customerMergeAction,customerProfileMatches,readCustomerProfile,customerFieldChecks,auditFieldsMatch,addressKey,normalizedProductTitle,verifyUniqueVariantSkus} from './mapped-updates.js';
+import {previewMappedProduct,mappedProductAction,productLinkAction,productLinkError,previewCustomerMerge,customerMergeAction,customerProfileMatches,readCustomerProfile,customerFieldChecks,auditFieldsMatch,addressKey,normalizedProductTitle,verifyUniqueVariantSkus,readVariantBarcodes} from './mapped-updates.js';
 import {adminQuery,readDestination,readOrderCatalog,readMappedCollectionMembers,collectionMembershipAction,checkMappingTargets} from './admin.js';
 import {descriptionHtml,normalizedCatalogTitle,publicHttps} from './catalog.js';
 import {normalizeCustomer,normalizeCustomerForImport,unmappedCustomerAuditFields,normalizeOrder,orderContactLoss,normalizeCoupon,normalizedPhone,cents,reviewExport,refundExport,exportCsv,customerSourceTags,orderAddressName,unsupportedCustomerAddress} from './history-normalize.js';
@@ -854,12 +854,12 @@ export async function orderProductMappings(origin,orders,catalog,read,stop){
  for(const group of batches(ids,100)){
   if(stop())throw Error(translate('y1t'));
   try{
-   const rows=await wooPages(read,'products',{cap:100,params:{include:group.join(','),_fields:'id,name,slug,sku,type,virtual'},stop});
+   const rows=await wooPages(read,'products',{cap:100,params:{include:group.join(','),_fields:'id,name,slug,sku,type,virtual,global_unique_id'},stop});
    for(const p of rows){
     if(!group.includes(p.id))continue;
     const identity=key(p.id),mapped=mappings.get(identity);
     const id=catalog.products.get(p.slug),legacyTitle=normalizedProductTitle(p.name);
-    const orderParent=p.type==='simple'&&typeof p.virtual==='boolean'?{sku:text(p.sku),virtual:p.virtual}:null;
+    const orderParent=p.type==='simple'&&typeof p.virtual==='boolean'?{sku:text(p.sku),virtual:p.virtual,barcode:text(p.global_unique_id)}:null;
     if(mapped||!mappings.has(identity)&&id&&legacyTitle)
      mappings.set(identity,{...(mapped||{id,handle:p.slug,legacyTitle}),orderParent});
    }
@@ -870,7 +870,7 @@ export async function orderProductMappings(origin,orders,catalog,read,stop){
   if(!mapped?.id)continue;
   try{
    // An order only names one variation. Its siblings can make that link ambiguous.
-   const rows=await wooPages(read,'products/'+productId+'/variations',{cap:251,params:{_fields:'id,sku,attributes,virtual'},stop});
+   const rows=await wooPages(read,'products/'+productId+'/variations',{cap:251,params:{_fields:'id,sku,attributes,virtual,global_unique_id'},stop});
    if(rows.length>250)continue;
    const variants=new Map();
    let optionNames;
@@ -883,7 +883,7 @@ export async function orderProductMappings(origin,orders,catalog,read,stop){
     const tuple=JSON.stringify(names.map(name=>options.get(name)));
     const sku=text(row.sku);
     const unique=!variants.has(tuple)&&ids.has(row.id)&&sku&&typeof row.virtual==='boolean';
-    variants.set(tuple,unique?[row.id,{sku,options:[...options],virtual:row.virtual}]:null);
+    variants.set(tuple,unique?[row.id,{sku,options:[...options],virtual:row.virtual,barcode:text(row.global_unique_id)}]:null);
    }
    mappings.set(identity,{...mapped,orderVariants:new Map([...variants.values()].filter(Boolean))});
   }catch{if(stop())throw Error(translate('y1t'));}
@@ -891,7 +891,7 @@ export async function orderProductMappings(origin,orders,catalog,read,stop){
  return mappings;
 }
 export async function historicalLines(plan,lines,query,checks){
- const cache=new Map(),unlinked=new Map(),out=[];
+ const cache=new Map(),unlinked=new Map(),legacyBarcodes=[],out=[];
  const hold=(issue,line,message)=>{
   if(checks)Object.assign(checks,{catalog_mapping_issue:issue,catalog_source_product_id:line?.sourceProductId,
    catalog_source_variation_id:line?.sourceVariationId});
@@ -927,12 +927,19 @@ export async function historicalLines(plan,lines,query,checks){
    input.requiresShipping=matches[0].inventoryItem.requiresShipping;
    if(input.requiresShipping===source.virtual)hold('shipping_requirement_conflict',line,translate('q21'));
    input.variantId=matches[0].id;
-   if(!marker)unlinked.set(input.variantId,matches[0]);
+   if(!marker){
+    unlinked.set(input.variantId,matches[0]);
+    if(source.barcode)legacyBarcodes.push([input.variantId,source.barcode,line]);
+   }
   }
   input.properties=historicalLineProperties({sourceProductId,sourceVariationId,originalSubtotal});
   out.push(input);
  }
  if(unlinked.size)await verifyUniqueVariantSkus([...unlinked.values()],query).catch(()=>hold('legacy_sku_unverified',null,translate('z62')));
+ if(legacyBarcodes.length){
+  const values=await readVariantBarcodes([...new Set(legacyBarcodes.map(([id])=>id))],query).catch(()=>hold('legacy_barcode_unverified',null));
+  for(const [id,barcode,line] of legacyBarcodes)if(values.get(id).length&&!values.get(id).includes(barcode))hold('legacy_barcode_conflict',line);
+ }
  if(checks&&lines.some(line=>line.sourceProductId))checks.catalog_source_link_match=unlinked.size?'missing':'matched';
  return out;
 }

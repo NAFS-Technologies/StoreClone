@@ -25,7 +25,7 @@ function source(total,make,entity){
   if(u.pathname.endsWith('woocommerce_currency'))return {ok:true,status:200,json:async()=>({value:'BDT'})};
   if(entity==='orders'&&u.pathname.endsWith('/products/1/variations')){
    assert.equal(u.searchParams.get('include'),null);
-   assert.equal(u.searchParams.get('_fields'),'id,sku,attributes,virtual');
+   assert.equal(u.searchParams.get('_fields'),'id,sku,attributes,virtual,global_unique_id');
    const siblings=[
     {id:2,sku:'SYNTHETIC',attributes:[{name:'Color',option:'Rose'}],virtual:false},
     {id:3,sku:'SYNTHETIC-PEACH',attributes:[{name:'Color',option:'Peach'}],virtual:false},

@@ -96,10 +96,15 @@ function fixture({more=0}={}){
    if(state.renamedConflict&&variants.length)variants.push({...variants[0],id:gid('ProductVariant',991),product:owner(second)});
    return {productVariants:page(variants)};
   }
+  const barcodes=row=>[row.barcode,...row.extraBarcodes??[]].filter(Boolean);
   if(document.startsWith('query StoreCloneVariantIdentifiers')){
    assert.equal(variables.q,'barcode:"036000291452"');
-   return {productVariants:page(destinations.flatMap(row=>row.variants.nodes).filter(row=>row.barcode==='036000291452'))};
+   return {productVariants:page(destinations.flatMap(row=>row.variants.nodes).filter(row=>barcodes(row).includes('036000291452')))};
   }
+  if(document.startsWith('query StoreCloneVariantBarcodes'))return {nodes:variables.ids.map(id=>{
+   const row=destinations.flatMap(product=>product.variants.nodes).find(variant=>variant.id===id);
+   return row&&{id,barcodes:page(barcodes(row).map(value=>({value})))};
+  })};
   if(document.startsWith('query ReadAppField')&&variables.key==='history_pending_v1')
    return {currentAppInstallation:{id:appId,metafield:lock}};
   if(document.startsWith('mutation WriteAppField')&&variables.fields[0].key==='history_pending_v1'){
@@ -357,6 +362,18 @@ test('product link preview exposes verified blockers and sanitizes ambiguous or 
   assert.doesNotMatch(JSON.stringify(preview),/private-backend-detail/);
   assert.deepEqual(f.mutations,[]);
  }
+});
+
+test('exact product linking uses all Shopify barcodes and holds a secondary barcode owned by another variant',async()=>{
+ const f=fixture();
+ const variant=f.first.variants.nodes[0];
+ variant.barcode='0987654321098';
+ variant.extraBarcodes=[f.variation.global_unique_id];
+ const [{status,reason}]=(await f.preview([11])).rows;
+ assert.deepEqual([status,reason],['ready',undefined]);
+ f.second.variants.nodes[0].extraBarcodes=[f.variation.global_unique_id];
+ assert.equal((await f.preview([11])).rows[0].reason,'shopify_barcode_owner_conflict');
+ assert.deepEqual(f.links,[]);
 });
 
 test('new same-handle links hold conflicting barcodes after the claim without invalidating existing ownership',async()=>{

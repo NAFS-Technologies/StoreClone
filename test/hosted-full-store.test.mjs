@@ -426,7 +426,7 @@ test('historical order resumes recheck source dependencies and settled Shopify o
     const useCachedOrders=mode.startsWith('earlier source page')&&options.cache!=='no-store';
     return datedSource('orders',useCachedOrders?cachedOrders:orders)(url,options);
    }
-   assert.equal(u.searchParams.get('_fields'),'id,sku,attributes,virtual');
+   assert.equal(u.searchParams.get('_fields'),'id,sku,attributes,virtual,global_unique_id');
    variationReads++;
    const drift=mode==='drift before first write'&&variationReads>1||mode==='drift while paused'&&resumed;
    return new Response(JSON.stringify([

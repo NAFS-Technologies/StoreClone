@@ -536,14 +536,21 @@ test('historical order writes bypass inventory and receipts, preserve historical
  assert.equal((await executeAdditional(plan,{query:m.query,confirmed:true}))[0].status,'skipped');assert.equal(m.writes,1);
 });
 test('historical parent-only lines require a verified WooCommerce simple product and Shopify default variant',async()=>{
- for(const mode of ['same','matchedBlankSku','unmappedBlankSku','destinationAddedSku','differentTitle','differentSource','duplicateShopSku','shippingMismatch','mappedShippingMismatch','sourceBecameVariable','destinationNamedVariant','sourceChangedSku','sourceMissing','sourceShippingUnknown']){
+ for(const mode of ['same','matchedBlankSku','unmappedBlankSku','destinationAddedSku','differentTitle','differentSource','duplicateShopSku','shippingMismatch','mappedShippingMismatch','sourceBecameVariable','destinationNamedVariant','sourceChangedSku','sourceMissing','sourceShippingUnknown','legacyBarcodeConflict','legacySecondaryBarcodeMatch','legacyIncompleteBarcodes','mappedBarcodeDrift']){
   const m=mock(),productId='gid://shopify/Product/1';
   let virtual=false;
   const marker={value:JSON.stringify([conn.url,'woo:1'])};
   const shippingMismatch=mode==='shippingMismatch'||mode==='mappedShippingMismatch';
   const noSku=['matchedBlankSku','unmappedBlankSku','destinationAddedSku'].includes(mode);
-  const mapped=['mappedShippingMismatch','matchedBlankSku','destinationAddedSku','sourceChangedSku','sourceBecameVariable','sourceMissing','sourceShippingUnknown'].includes(mode);
+  const mapped=['mappedShippingMismatch','matchedBlankSku','destinationAddedSku','sourceChangedSku','sourceBecameVariable','sourceMissing','sourceShippingUnknown','mappedBarcodeDrift'].includes(mode);
+  const sourceBarcode=mode.includes('Barcode')?'0123456789012':'';
   const query=async(q,v)=>{
+   if(q.startsWith('query StoreCloneVariantBarcodes')){
+    assert.deepEqual(v.ids,['gid://shopify/ProductVariant/1']);
+    const values=['9876543210987'];
+    if(mode==='legacySecondaryBarcodeMatch')values.push(sourceBarcode);
+    return {nodes:[{id:v.ids[0],barcodes:{nodes:values.map(value=>({value})),pageInfo:{hasNextPage:mode==='legacyIncompleteBarcodes'}}}]};
+   }
    if(q.startsWith('query Destination'))return {shop};
    if(q.startsWith('query ProductHandles'))return {products:{nodes:[{id:productId,handle:'sample',metafield:mapped?marker:null},{id:'gid://shopify/Product/2',handle:'s1'}],pageInfo:{hasNextPage:false}}};
    if(q.startsWith('query CollectionHandles'))return {collections:{nodes:[],pageInfo:{hasNextPage:false}}};
@@ -567,9 +574,9 @@ test('historical parent-only lines require a verified WooCommerce simple product
    const u=new URL(url);
    if(u.pathname.endsWith('/products')){
     assert.equal(u.searchParams.get('include'),'1');
-    assert.equal(u.searchParams.get('_fields'),'id,name,slug,sku,type,virtual');
+    assert.equal(u.searchParams.get('_fields'),'id,name,slug,sku,type,virtual,global_unique_id');
     if(mode==='sourceMissing')return new Response('[]',{headers:{'X-WP-Total':'0','X-WP-TotalPages':'0'}});
-    return source([{id:1,name:'Sample –  Product',slug:'sample',sku:noSku?'':mode==='sourceChangedSku'?'OTHER':'S1',type:mode==='sourceBecameVariable'?'variable':'simple',virtual:mode==='sourceShippingUnknown'?undefined:virtual}])(url,options);
+    return source([{id:1,name:'Sample –  Product',slug:'sample',sku:noSku?'':mode==='sourceChangedSku'?'OTHER':'S1',type:mode==='sourceBecameVariable'?'variable':'simple',virtual:mode==='sourceShippingUnknown'?undefined:virtual,global_unique_id:sourceBarcode}])(url,options);
    }
    return source([{...order,customer_id:0,billing:{},line_items:[{...order.line_items[0],sku:noSku?'':'S1'}]}])(url,options);
   };
@@ -583,10 +590,11 @@ test('historical parent-only lines require a verified WooCommerce simple product
    virtual=false;
    assert.equal((await confirm())[0].status,'created');
    assert.equal(m.variables.order.lineItems[0].variantId,'gid://shopify/ProductVariant/1');
-  }else if(mode==='matchedBlankSku'){
+  }else if(['matchedBlankSku','legacySecondaryBarcodeMatch','mappedBarcodeDrift'].includes(mode)){
    assert.ifError(p.records[0].issue);
    assert.equal(m.writes,0);
   }else{
+   assert.ok(p.records[0].issue,mode);
    assert.match(p.records[0].issue,mode==='duplicateShopSku'?/Product match is ambiguous/:shippingMismatch?/shipping requirement differs/:/mapping is missing or ambiguous/);
    assert.equal(m.writes,0);
   }
@@ -612,7 +620,7 @@ test('historical order mappings verify all 1,001 distinct simple parents in boun
  };
  const mapping=await orderProductMappings(conn.url,orders,catalog,read,()=>false);
  assert.ok(requests.every(({path,ids})=>path==='products'&&ids.length>0&&ids.length<=100));
- for(const id of ids)assert.deepEqual(mapping.get(key(id))?.orderParent,snapshot(id),'WooCommerce parent '+id);
+ for(const id of ids)assert.deepEqual(mapping.get(key(id))?.orderParent,{...snapshot(id),barcode:''},'WooCommerce parent '+id);
  const requested=requests.flatMap(request=>request.ids);
  assert.equal(requested.length,new Set(requested).size,'Repeated WooCommerce parent ID');
  assert.deepEqual(requested.sort((a,b)=>a-b),ids);

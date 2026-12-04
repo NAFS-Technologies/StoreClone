@@ -294,6 +294,7 @@ function groupedFixture({corrected=false,linked=false,mutation='ok'}={}) {
         return {id,sku:row.sku,barcode:row.barcode??null,barcodes:graphPage(row.extraBarcodes??[])};
       })});
     }
+    if (name==='StoreCloneVariantBarcodes') return {nodes:variables.ids.map(id=>({id,barcodes:graphPage(retained.find(row=>row.id===id).extraBarcodes??[])}))};
     if (name==='StoreCloneVariantIdentifiers') {
       const expected=retained[0];
       assert.equal(variables.q,`barcode:"${expected.barcode}"`);

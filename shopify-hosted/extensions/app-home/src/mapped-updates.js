@@ -189,6 +189,20 @@ export async function verifyUniqueVariantSkus(variants,query,preview=false){
  }
 }
 
+export async function readVariantBarcodes(ids,query){
+ const values=new Map();
+ for(const batch of batches(ids,25)){
+  const {nodes}=await query('query StoreCloneVariantBarcodes($ids:[ID!]!){nodes(ids:$ids){... on ProductVariant{id barcodes(first:20){nodes{value} pageInfo{hasNextPage}}}}}',{ids:batch});
+  if(!Array.isArray(nodes)||nodes.length!==batch.length)throw productLinkError('shopify_barcode_ownership_unverified');
+  for(const [index,id] of batch.entries()){
+   const row=nodes[index],barcodes=row?.barcodes;
+   if(row?.id!==id||barcodes?.pageInfo?.hasNextPage!==false||!Array.isArray(barcodes.nodes)||barcodes.nodes.length>20||barcodes.nodes.some(row=>!text(row?.value)))throw productLinkError('shopify_barcode_ownership_unverified');
+   values.set(id,barcodes.nodes.map(row=>row.value));
+  }
+ }
+ return values;
+}
+
 export async function verifyVariantIdentifierOwners(rows,query){
  const key=(field,value)=>field+':'+(field==='sku'?value.toLowerCase():value);
  const owners=new Map();
@@ -204,9 +218,11 @@ export async function verifyVariantIdentifierOwners(rows,query){
   const q=batch.map(({field,value})=>field+':'+JSON.stringify(value)).join(' OR ');
   const {productVariants}=await query('query StoreCloneVariantIdentifiers($q:String!){productVariants(first:100,query:$q){nodes{id sku barcode} pageInfo{hasNextPage}}}',{q});
   if(productVariants?.pageInfo?.hasNextPage!==false||!Array.isArray(productVariants.nodes))throw productLinkError('shopify_barcode_ownership_unverified');
-  for(const variant of productVariants.nodes)for(const field of ['sku','barcode']){
-   const owner=owners.get(key(field,text(variant[field])));
-   if(owner&&(!owner.id||variant.id!==owner.id))throw productLinkError('shopify_barcode_owner_conflict');
+  const nodes=productVariants.nodes;
+  const barcodes=await readVariantBarcodes(batch.some(v=>v.field==='barcode')?nodes.map(v=>v.id):[],query);
+  for(const {id,sku} of nodes){
+   const keys=[key('sku',text(sku)),...list(barcodes.get(id)).map(value=>key('barcode',value))];
+   if(keys.some(key=>owners.has(key)&&owners.get(key).id!==id))throw productLinkError('shopify_barcode_owner_conflict');
   }
  }
 }
@@ -224,13 +240,12 @@ export async function productLinkAction(payload,query,preview){
   const {product:p}=await query(PRODUCT,{id});
   if(p?.id!==id||p.handle!==handle||p.title!==title||p.variants?.pageInfo?.hasNextPage!==false||
      p.variants.nodes.length!==variantBefore.length)throw productLinkError('shopify_product_changed');
+  const claims=sourceHandle||!p.metafield?variantBefore.filter(v=>v.sourceBarcode):[];
+  const barcodes=await readVariantBarcodes(claims.map(v=>v.id),query);
   for(const variant of variantBefore){
-   const actual=p.variants.nodes.find(row=>row.id===variant.id);
-   if(!variantMatches(variant,actual))throw productLinkError('shopify_product_changed');
-   if(variant.sourceBarcode&&variant.sourceBarcode!==actual.barcode){
-    if(sourceHandle)throw productLinkError('renamed_variant_barcode_mismatch');
-    if(!p.metafield&&text(actual.barcode))throw productLinkError('variant_barcode_conflict');
-   }
+   if(!variantMatches(variant,p.variants.nodes.find(row=>row.id===variant.id)))throw productLinkError('shopify_product_changed');
+   const values=barcodes.get(variant.id);
+   if(values&&(sourceHandle||values.length)&&!values.includes(variant.sourceBarcode))throw productLinkError(sourceHandle?'renamed_variant_barcode_mismatch':'variant_barcode_conflict');
   }
   if(p.metafield?.value===value)return true;
   if(p.metafield)throw productLinkError('source_identity_conflict');

@@ -28,7 +28,7 @@ const CATALOG_ISSUES = new Set([
   'source_product_unverified', 'source_variant_unverified', 'source_sku_conflict',
   'product_mapping_unavailable', 'duplicate_product_marker', 'shopify_product_unavailable', 'shopify_product_provenance',
   'shopify_variant_unverified', 'shopify_variant_missing', 'shopify_variant_sku_conflict', 'variant_options_conflict',
-  'shipping_requirement_conflict', 'legacy_sku_unverified',
+  'shipping_requirement_conflict', 'legacy_sku_unverified', 'legacy_barcode_conflict', 'legacy_barcode_unverified',
 ]);
 const COLUMNS = ['source_order_id', 'source_order_hash', 'match', 'review_reason', ...FIELDS, ...CATALOG_COLUMNS];
 const PREFLIGHT_COLUMNS = ['source_normalization_preflight','catalog_link_preflight','customer_link_preflight','refund_preflight','discount_preflight',

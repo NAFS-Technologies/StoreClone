@@ -227,6 +227,7 @@ async function verifyGroupBarcodeOwners(entries, query) {
   }
   await verifyVariantIdentifierOwners(entries,async (document,variables)=>{
     const result = await query(document,variables);
+    if (Array.isArray(variables.ids)) return result;
     const batch = expected.get(variables.q), nodes = result?.productVariants?.nodes;
     if (!batch || !Array.isArray(nodes) ||
         batch.some(owner=>!nodes.some(row=>row?.id===owner.id && row.barcode===owner.barcode))) {

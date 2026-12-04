@@ -40,6 +40,7 @@ test('legacy product linking records a verified source identity once and leaves 
    assert.ok(v.q.split(' OR ').includes('barcode:"036000291452"'));
    return {productVariants:connectionPage([{id:barcodeOwner,sku:barcodeOwner===variantId?variant.sku:'OTHER',barcode:variant.barcode}])};
   }
+  if(q.startsWith('query StoreCloneVariantBarcodes'))return {nodes:v.ids.map(id=>({id,barcodes:connectionPage([{value:variant.barcode}])}))};
   if((q.startsWith('query ReadAppField')&&v.key==='history_pending_v1'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:lock}};
   if((q.startsWith('mutation WriteAppField')&&v.fields[0].key==='history_pending_v1')){
    assert.equal(v.fields[0].compareDigest,lock?.compareDigest??null);
@@ -302,7 +303,7 @@ test('mapped stock previews hold negative tracked quantity for existing and adde
 
 test('mapped variant additions stop all writes when a SKU or barcode becomes occupied after preview',async t=>{
  const otherVariant='gid://shopify/ProductVariant/2',barcode='036000291452';
- for(const [label,owner] of [['SKU',{id:otherVariant,sku:'TWO',barcode:null}],['barcode',{id:otherVariant,sku:'OTHER',barcode}]]){
+ for(const [label,owner] of [['SKU',{id:otherVariant,sku:'TWO',barcode:null}],['barcode',{id:otherVariant,sku:'OTHER',barcode}],['secondary barcode',{id:otherVariant,sku:'OTHER',barcode:'0987654321098'}]]){
   await t.test(label,async()=>{
    const m=mappedFixture(),{dest}=m;
    dest.options=[{id:'gid://shopify/ProductOption/1',name:'Size'}];
@@ -314,6 +315,10 @@ test('mapped variant additions stop all writes when a SKU or barcode becomes occ
    ]});
    let occupied=false,checks=0;
    const query=async(q,variables)=>{
+    if(q.startsWith('query StoreCloneVariantBarcodes')){
+     const values=label==='SKU'?[]:label==='barcode'?[barcode]:[owner.barcode,barcode];
+     return {nodes:[{id:owner.id,barcodes:connectionPage(values.map(value=>({value})))}]};
+    }
     if(!q.startsWith('query StoreCloneVariantIdentifiers'))return m.query(q);
     const terms=variables.q.split(' OR ');
     assert.deepEqual(new Set(terms),new Set(['sku:"TWO"','barcode:"036000291452"']));
