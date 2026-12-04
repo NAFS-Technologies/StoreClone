@@ -22,6 +22,7 @@ test('redirects require a verified target and a complete unique path read',async
  let published=false,redirects=[],moreRedirects=false,lock=null,revision=0,writes=0;
  const query=async(q,v)=>{
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:['read_products','write_online_store_navigation'].map(handle=>({handle}))}};
+  if(q.startsWith('query ProductHandles'))return {products:{nodes:[target],pageInfo:{hasNextPage:false}}};
   if(q.startsWith('query ReadAppField'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:lock}};
   if(q.startsWith('mutation WriteAppField')){
    assert.equal(v.fields[0].compareDigest,lock?.compareDigest??null);
@@ -44,13 +45,26 @@ test('redirects require a verified target and a complete unique path read',async
  };
  const preview=()=>scanAdditional(conn,{entity:'redirects',authorized:true,crossCheck:true,mappedProducts:new Map([[key,target]])},query,fetcher);
  const apply=plan=>executeAdditional(plan,{query,fetcher,sourceConnection:conn,confirmed:true});
+ const exactFetch=async(url,opts)=>{
+  assert.equal(new URL(url).searchParams.get('include'),'3');
+  assert.equal(opts.cache,'no-store');
+  assert.equal(opts.credentials,'omit');
+  assert.equal(opts.redirect,'error');
+  return Response.json([row],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+ };
+ const previewExact=()=>scanAdditional(conn,{entity:'redirects',authorized:true,crossCheck:true,options:{exactProductIds:[3]}},query,exactFetch);
+ const applyExact=plan=>executeAdditional(plan,{query,fetcher:exactFetch,sourceConnection:conn,confirmed:true});
  const unavailable=await preview();
  assert.match(unavailable.records[0].issue,/Publish reviewed mapped products/);
  assert.equal((await apply(unavailable))[0].status,'review');
  assert.equal(writes,0);
  published=true;
+ const exact=await previewExact();
+ assert.equal(exact.records[0].label,'WooCommerce product 3');
+ assert.deepEqual(exact.records[0].payload.input,{path:redirect.path,target:redirect.target});
  const stale=await preview();
  row.permalink=conn.url+'/product/renamed';
+ await assert.rejects(applyExact(exact),/source/i);
  await assert.rejects(apply(stale),/source/i);
  row.permalink=conn.url+redirect.path;
  published=false;
@@ -73,6 +87,9 @@ test('redirects require a verified target and a complete unique path read',async
  moreRedirects=false;
  redirects=[];
  assert.equal((await apply(await preview()))[0].status,'created');
+ const exactReplay=await previewExact();
+ assert.equal(exactReplay.records[0].skip,true);
+ assert.equal((await applyExact(exactReplay))[0].status,'skipped');
  assert.equal((await apply(await preview()))[0].status,'skipped');
  redirects=[];
  assert.deepEqual((await apply(await preview())).map(({status,reason})=>[status,reason]),[['review','Existing redirect conflict.']]);

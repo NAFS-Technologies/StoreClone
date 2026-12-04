@@ -55,6 +55,7 @@ function DiscountAudit() {
         onProgress: ({phase, done, total}) => {
           if (!active.current || stop.current) return;
           if (phase === 'source') setStatus(`${done} WooCommerce coupons read`);
+          if (phase === 'verify-source') setStatus(`Rechecking ${done} of ${total} starting WooCommerce coupons`);
           if (phase === 'shopify') setStatus(`${done} Shopify discounts read`);
           if (phase === 'compare') setStatus(`${done} of ${total} coupons compared`);
         },
@@ -93,6 +94,11 @@ function DiscountAudit() {
         {busy && <s-text>{status}</s-text>}
         {report && <>
           <s-text>{report.counts.source} {ownership ? 'WooCommerce coupons' : report.counts.source === 1 ? 'selected WooCommerce coupon' : 'selected WooCommerce coupons'} · {report.counts.destination} Shopify discounts</s-text>
+          {report.sourceCohort && <s-text>{report.sourceCohort.startingTotal
+            ? `Starting cohort verified through WooCommerce coupon ID ${report.sourceCohort.highestStartingId}.`
+            : 'No WooCommerce coupons at the start.'}{report.sourceCohort.deferredAtLastRead > 0
+            ? ` ${report.sourceCohort.deferredAtLastRead} later WooCommerce ${report.sourceCohort.deferredAtLastRead === 1 ? 'coupon deferred.' : 'coupons deferred.'}`
+            : ''}</s-text>}
           <s-text>{report.counts.matched} matched · {report.counts.missing} missing · {report.counts.review} need review</s-text>
           <s-text>{report.counts.legacy} unlinked · {report.counts.conflict} identity conflicts · {report.counts.unsupported} unsupported</s-text>
           <s-text>{report.counts.missingScheduledCandidates} missing coupons pass scheduled-import configuration and scope checks.</s-text>
@@ -104,7 +110,7 @@ function DiscountAudit() {
           </>}
           {ownership && <s-text>Shopify discount ownership records to review · {ownership.unmatched}</s-text>}
           {ownershipFile && <>
-            <s-text>Source absence refers to the connected WooCommerce coupon scan.</s-text>
+            <s-text>Source absence refers to the verified starting WooCommerce coupon cohort.</s-text>
             {ownership.files.length > 1 && <s-select label="Shopify discount ownership CSV file" value={String(ownershipPart)} onChange={event => setOwnershipPart(Number(event.currentTarget.value))}>
               {ownership.files.map((row, index) => <s-option key={row.name} value={String(index)}>File {index + 1} · {row.rows} discounts</s-option>)}
             </s-select>}

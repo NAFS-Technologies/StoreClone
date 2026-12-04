@@ -140,7 +140,7 @@ test('rejects exact mode on invalid inputs or wider page, demo, date, and entity
   await assert.rejects(run.preview(ids),/1 to 25 distinct/);
  }
  for(const extra of [{page:2},{demo:true},{entity:'orders'},{windowProof:{}},{options:{exactProductIds:[87],modifiedAfter:'2026-11-01T00:00:00Z'}}]){
-  await assert.rejects(run.preview([87],extra),/exact update preview/);
+  await assert.rejects(run.preview([87],extra),/exact preview/);
  }
  assert.equal(run.reads.length,0);
 });

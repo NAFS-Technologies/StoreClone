@@ -2,11 +2,14 @@ import {adminQuery,readDiscountCatalog} from '../../app-home/src/admin.js';
 import {couponOwnerTags,sameScopedItems,valueEqual} from '../../app-home/src/coupon-sync.js';
 import {cents,exportCsv,normalizeCoupon} from '../../app-home/src/history-normalize.js';
 import {fingerprint,list,positiveId,sameJson,text,utf8} from '../../app-home/src/values.js';
-import {wooPages,wooProductKey,wooRead} from '../../app-home/src/woo.js';
+import {wooProductKey,wooRead} from '../../app-home/src/woo.js';
 
 const SHOP='query DiscountAuditShop{shop{id myshopifyDomain currencyCode} currentAppInstallation{accessScopes{handle}}}';
 const NATIVE='query DiscountAuditDestination($after:String){discountNodes(first:40,sortKey:ID,after:$after){nodes{id discount{__typename ... on DiscountCodeBasic{tags status startsAt endsAt asyncUsageCount usageLimit appliesOncePerCustomer codes(first:2){nodes{code} pageInfo{hasNextPage}} minimumRequirement{__typename ... on DiscountMinimumSubtotal{greaterThanOrEqualToSubtotal{amount currencyCode}}} context{__typename} combinesWith{orderDiscounts productDiscounts shippingDiscounts} customerGets{items{__typename} value{__typename ... on DiscountPercentage{percentage} ... on DiscountAmount{amount{amount currencyCode} appliesOnEachItem}}}} ... on DiscountCodeApp{tags codes(first:2){nodes{code} pageInfo{hasNextPage}}} ... on DiscountCodeBxgy{tags codes(first:2){nodes{code} pageInfo{hasNextPage}}} ... on DiscountCodeFreeShipping{tags codes(first:2){nodes{code} pageInfo{hasNextPage}}}}} pageInfo{hasNextPage endCursor}}}';
 const SOURCE_FIELDS='id,code,discount_type,amount,date_expires_gmt,usage_count,individual_use,product_ids,excluded_product_ids,usage_limit,usage_limit_per_user,limit_usage_to_x_items,free_shipping,product_categories,excluded_product_categories,exclude_sale_items,minimum_amount,maximum_amount,email_restrictions';
+const SOURCE_FIELD_KEYS=SOURCE_FIELDS.split(',');
+const SOURCE_PAGE=100;
+const SOURCE_CONCURRENCY=4;
 const CODE_BATCH=25;
 const NATIVE_CODES=`query DiscountAuditCodes($c0:String!,$c1:String!,$c2:String!,$c3:String!,$c4:String!,$c5:String!,$c6:String!,$c7:String!,$c8:String!,$c9:String!,$c10:String!,$c11:String!,$c12:String!,$c13:String!,$c14:String!,$c15:String!,$c16:String!,$c17:String!,$c18:String!,$c19:String!,$c20:String!,$c21:String!,$c22:String!,$c23:String!,$c24:String!){
  c0:codeDiscountNodeByCode(code:$c0){id}
@@ -48,6 +51,8 @@ const EMPTY_FIELDS={
  usage_limit_match:'',per_buyer_limit_match:'',recorded_usage_match:'',schedule_match:'',original_expiry_match:'',native_expiry_match:''
 };
 const incomplete=()=>Error('The discount census could not be verified.');
+const sourceChanged=()=>Error('The starting WooCommerce coupon cohort changed during the audit. Run it again.');
+const countHeader=value=>typeof value==='string'&&/^(0|[1-9]\d*)$/.test(value)?Number(value):NaN;
 const checkStop=stop=>{if(stop())throw Error('The discount audit was stopped.');};
 const codeKey=code=>text(code).toLowerCase();
 const verdict=ok=>ok?'matched':'review';
@@ -80,15 +85,73 @@ async function verifiedShop(query){
  return shop;
 }
 
+const sourceFields=row=>Object.fromEntries(SOURCE_FIELD_KEYS.filter(key=>Object.hasOwn(row,key)).map(key=>[key,row[key]]));
+
+async function readCouponPage(read,page,size,order,stop){
+ checkStop(stop);
+ const response=await read('coupons',{page,per_page:size,orderby:'id',order,_fields:SOURCE_FIELDS});
+ checkStop(stop);
+ const total=countHeader(response.total),pages=countHeader(response.pages),{body}=response;
+ if(!Number.isSafeInteger(total)||pages!==Math.ceil(total/size)||page>Math.max(1,pages)||
+   !Array.isArray(body)||body.length!==Math.min(size,Math.max(0,total-(page-1)*size))){
+  throw Error('The WooCommerce coupon census did not return a complete page and exact counts.');
+ }
+ return {body,total};
+}
+
+function pinnedPageIds({body,total},pin,expected,previous){
+ if(total<pin.startingTotal||body.length<expected)throw sourceChanged();
+ for(const [index,row] of body.entries()){
+  const id=row?.id;
+  if(!positiveId(id)||id<=previous||(id<=pin.highestStartingId)!==(index<expected))throw sourceChanged();
+  previous=id;
+ }
+ return previous;
+}
+
+async function scanSourceCohort(read,pin,stop,phase,onProgress,observe){
+ const pages=Math.max(1,Math.ceil(pin.startingTotal/SOURCE_PAGE));
+ let previous=0,seen=0,lastObservedTotal=pin.startingTotal;
+ for(let start=1;start<=pages;start+=SOURCE_CONCURRENCY){
+  const wave=await Promise.allSettled(Array.from({length:Math.min(SOURCE_CONCURRENCY,pages-start+1)},(_,offset)=>
+   readCouponPage(read,start+offset,SOURCE_PAGE,'asc',stop)));
+  for(const [offset,result] of wave.entries()){
+   checkStop(stop);
+   if(result.status==='rejected')throw result.reason;
+   const page=start+offset,snapshot=result.value,expected=Math.min(SOURCE_PAGE,pin.startingTotal-seen);
+   previous=pinnedPageIds(snapshot,pin,expected,previous);
+   const rows=snapshot.body.slice(0,expected).map(sourceFields);
+   seen+=rows.length;
+   lastObservedTotal=snapshot.total;
+   if(page===pages){
+    if(seen!==pin.startingTotal||(seen>0&&rows.at(-1)?.id!==pin.highestStartingId))throw sourceChanged();
+    // A full last page does not include the first deferred ID.
+    if(expected===snapshot.body.length&&snapshot.total>pin.startingTotal){
+     const tail=await readCouponPage(read,page+1,SOURCE_PAGE,'asc',stop);
+     pinnedPageIds(tail,pin,0,previous);
+     lastObservedTotal=tail.total;
+    }
+   }
+   await observe(rows,page-1);
+   onProgress({phase,done:seen,total:pin.startingTotal});
+  }
+ }
+ return lastObservedTotal;
+}
+
 async function readSource(read,stop,onProgress){
- return wooPages(async(path,variables)=>{
-  const page=await read(path,variables);
-  const total=Number(page.total),remaining=total-(variables.page-1)*variables.per_page;
-  if(!/^\d+$/.test(page.total)||!/^\d+$/.test(page.pages)||
-    !Array.isArray(page.body)||page.body.length!==Math.min(variables.per_page,remaining))throw incomplete();
-  return page;
- },'coupons',{cap:MAX_DISCOUNTS,params:{_fields:SOURCE_FIELDS},stop,
-  onPage:(done,total)=>onProgress({phase:'source',done,total})});
+ const head=await readCouponPage(read,1,1,'desc',stop);
+ const highestStartingId=head.body[0]?.id??0;
+ if(head.total>MAX_DISCOUNTS||head.total&&(!positiveId(highestStartingId)||highestStartingId<head.total)){
+  throw Error('The WooCommerce coupon census did not return a valid starting cutoff.');
+ }
+ const pin={startingTotal:head.total,highestStartingId},rows=[],digests=[];
+ await scanSourceCohort(read,pin,stop,'source',onProgress,async page=>{
+  rows.push(...page);
+  digests.push(await fingerprint(page));
+ });
+ if(head.total&&!sameJson(sourceFields(head.body[0]),rows.at(-1)))throw sourceChanged();
+ return {pin,rows,digests};
 }
 
 function fullCouponFetch(fetcher){
@@ -303,7 +366,7 @@ function destinationOwnershipRows(native,sourceOwners,codeCounts,sourceCodeIds,l
     const key=codeKey(code);
     return codeCounts.has(key)&&(codeCounts.get(key)>1||native.codes.get(key)===null);
    });
-   reason=ambiguous?'code_ambiguous':sourceCodeIds.has(id)?'owner_marker_mismatch':'source_absent';
+   reason=ambiguous?'code_ambiguous':sourceCodeIds.has(id)?'owner_marker_mismatch':'source_absent_from_starting_cohort';
   }else if(!sourceCode)reason='source_code_unverified';
   else if(codeCounts.get(sourceCode)>1||native.codes.get(sourceCode)===null||manyCodes)reason='code_ambiguous';
   else reason='code_mismatch';
@@ -351,10 +414,10 @@ export async function prepareDiscountAuditCsv(conn,{couponIds,shopifyDiscountId,
  let selected=couponIds===undefined?undefined:exactCouponIds(couponIds);
  const shopifyId=shopifyDiscountId===undefined?undefined:parseShopifyDiscountAuditId(shopifyDiscountId);
  if(selected&&shopifyId)throw Error('Choose one discount audit scope.');
- const shop=await verifiedShop(query),read=wooRead(conn,selected||shopifyId?fullCouponFetch(fetcher):fetcher);
+ const shop=await verifiedShop(query),read=wooRead(conn,fullCouponFetch(fetcher));
  let native=shopifyId?await readNative(query,stop,onProgress):undefined;
- const source=shopifyId?await readSourceForDiscount(read,native,shopifyId,stop):
-  selected?await readExactSource(read,selected,stop):await readSource(read,stop,onProgress);
+ const census=selected||shopifyId?undefined:await readSource(read,stop,onProgress);
+ const source=census?.rows??(shopifyId?await readSourceForDiscount(read,native,shopifyId,stop):await readExactSource(read,selected,stop));
  if(shopifyId)selected=[source[0].id];
  if(selected)onProgress({phase:'source',done:source.length,total:selected.length});
  const sourceCurrency=(await read('settings/general/woocommerce_currency')).body?.value;
@@ -398,17 +461,24 @@ export async function prepareDiscountAuditCsv(conn,{couponIds,shopifyDiscountId,
   onProgress({phase:'compare',done:rows.length,total:source.length});
  }
  checkStop(stop);
+ let sourceCohort;
  if(selected){
   const confirmed=await readExactSource(read,selected,stop);
   if(!sameJson(source,confirmed)||(await read('settings/general/woocommerce_currency')).body?.value!==sourceCurrency){
    throw Error('WooCommerce coupon selection changed during the audit. Run it again.');
   }
+ }else{
+  const lastObservedTotal=await scanSourceCohort(read,census.pin,stop,'verify-source',onProgress,async(page,index)=>{
+   if(await fingerprint(page)!==census.digests[index])throw sourceChanged();
+  });
+  if((await read('settings/general/woocommerce_currency')).body?.value!==sourceCurrency)throw sourceChanged();
+  sourceCohort={...census.pin,deferredAtLastRead:lastObservedTotal-census.pin.startingTotal};
  }
  const current=await verifiedShop(query);
  if(current.id!==shop.id||current.myshopifyDomain!==shop.myshopifyDomain||current.currencyCode!==shop.currencyCode)throw incomplete();
  checkStop(stop);
  if(selected)return {shop,counts,files:csvFiles(rows,'storeclone-discount-audit-exact')};
  const ownership=destinationOwnershipRows(native,sourceOwners,codeCounts,sourceCodeIds,linked);
- return {shop,counts,files:csvFiles(rows,'storeclone-discount-audit'),
+ return {shop,counts,sourceCohort,files:csvFiles(rows,'storeclone-discount-audit'),
   destinationOwnership:{unmatched:ownership.length,files:csvFiles(ownership,'storeclone-discount-ownership')}};
 }

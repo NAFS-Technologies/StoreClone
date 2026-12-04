@@ -194,9 +194,9 @@ function mappedProduct(mapping,origin,id){
 function exactProductSelection(entity,page,demo,options,windowProof){
  const ids=options?.exactProductIds;
  if(ids===undefined)return null;
- if(entity!=='product_updates'||page!==1||demo||options.modifiedAfter||options.modifiedBefore||windowProof||
+ if(!['product_updates','redirects'].includes(entity)||page!==1||demo||options.modifiedAfter||options.modifiedBefore||windowProof||
     !Array.isArray(ids)||!ids.length||ids.length>25||![...ids].every(positiveId)||new Set(ids).size!==ids.length){
-  throw Error('Enter 1 to 25 distinct WooCommerce product IDs for an exact update preview.');
+  throw Error('Enter 1 to 25 distinct WooCommerce product IDs for an exact preview.');
  }
  return [...ids].sort((a,b)=>a-b);
 }

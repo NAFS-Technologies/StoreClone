@@ -36,7 +36,8 @@ function sourceFetcher(rows,total=rows.length,observed){
   assert.equal(url.searchParams.get('orderby'),'id');
   observed?.push(Number(url.searchParams.get('page')));
   const page=Number(url.searchParams.get('page')),perPage=Number(url.searchParams.get('per_page'));
-  return Response.json(rows.slice((page-1)*perPage,page*perPage),{headers:{'X-WP-Total':String(total),'X-WP-TotalPages':String(Math.ceil(total/perPage))}});
+  const ordered=url.searchParams.get('order')==='desc'?[...rows].reverse():rows;
+  return Response.json(ordered.slice((page-1)*perPage,page*perPage),{headers:{'X-WP-Total':String(total),'X-WP-TotalPages':String(Math.ceil(total/perPage))}});
  };
 }
 const queryFor=(rows,{lookup={},target=shop,scopes=['read_discounts']}={})=>async(document,vars)=>{
@@ -333,7 +334,7 @@ test('discount audit verifies all Woo and Shopify pages, fails closed on a gap, 
  const actual=Array.from({length:41},(_,i)=>({id:'gid://shopify/DiscountAutomaticNode/'+(i+1),discount:{__typename:'DiscountAutomaticBasic'}}));
  const observed=[];
  const result=await prepareDiscountAuditCsv(conn,{query:queryFor(actual),fetcher:sourceFetcher(rows,101,observed)});
- assert.deepEqual(observed,[1,2]);
+ assert.deepEqual(observed,[1,1,2,1,2]);
  assert.equal(result.counts.missing,101);
  assert.equal(result.counts.missingScheduledCandidates,101);
  assert.equal(result.counts.destination,41);
@@ -345,6 +346,79 @@ test('discount audit verifies all Woo and Shopify pages, fails closed on a gap, 
   query:queryFor(actual),fetcher:sourceFetcher(rows),stop:()=>stopped,
   onProgress:event=>{if(event.phase==='compare')stopped=true}
  }),/stopped/);
+});
+
+test('the full discount audit pins the starting cutoff and defers a growing tail',async()=>{
+ const rows=Array.from({length:100},(_,i)=>source((i+1)*2));
+ const tail=[source(201),source(205),source(210)];
+ const deferred=[native(999,tail[0],[await tag(201)])];
+ const requests=[];
+ const report=await prepareDiscountAuditCsv(conn,{query:queryFor(deferred),fetcher:(raw,options)=>{
+  const url=new URL(raw);
+  if(url.pathname.endsWith('/woocommerce_currency'))return Response.json({value:'BDT'});
+  const order=url.searchParams.get('order');
+  requests.push([order,Number(url.searchParams.get('page')),Number(url.searchParams.get('per_page'))]);
+  const live=order==='desc'?rows:rows.concat(tail.slice(0,requests.length-1));
+  return sourceFetcher(live)(raw,options);
+ }});
+ assert.deepEqual(requests,[['desc',1,1],['asc',1,100],['asc',2,100],['asc',1,100],['asc',2,100]]);
+ assert.deepEqual(report.sourceCohort,{startingTotal:100,highestStartingId:200,deferredAtLastRead:3});
+ assert.equal(reportRows(report).at(-1).source_coupon_id,'200');
+ assert.equal(report.counts.source,100);
+ assert.deepEqual(reportRows(report.destinationOwnership),[
+  {shopify_discount_gid:codeId(999),reason:'source_absent_from_starting_cohort'},
+ ]);
+ assert.doesNotMatch(JSON.stringify(report),/fixture-code|scwoo-/);
+});
+
+test('the full discount audit rejects earlier deletions, field edits, boundary omissions, and incomplete headers',async()=>{
+ const rows=Array.from({length:100},(_,i)=>source((i+1)*2));
+ for(const fault of ['deletion','id replacement','source field edit','boundary omission','missing headers']){
+  let reads=0;
+  const fetcher=async(raw,options)=>{
+   const url=new URL(raw);
+   if(url.pathname.endsWith('/woocommerce_currency'))return Response.json({value:'BDT'});
+   const order=url.searchParams.get('order'),page=Number(url.searchParams.get('page'));
+   if(order==='desc')return sourceFetcher(rows)(raw,options);
+   reads++;
+   if(fault==='deletion')return sourceFetcher(rows.slice(1).concat(source(202)))(raw,options);
+   if(fault==='boundary omission'){
+    const tail=page===2?source(200):source(202);
+    return sourceFetcher(rows.concat(tail))(raw,options);
+   }
+   if(fault==='source field edit'&&reads>1){
+    return sourceFetcher([{...rows[0],amount:'9.00'},...rows.slice(1)])(raw,options);
+   }
+   if(fault==='id replacement'&&reads>1)return sourceFetcher([source(1),...rows.slice(1)])(raw,options);
+   const response=await sourceFetcher(rows)(raw,options);
+   if(fault==='missing headers')response.headers.delete('X-WP-TotalPages');
+   return response;
+  };
+  await assert.rejects(prepareDiscountAuditCsv(conn,{query:queryFor([]),fetcher}),/coupon.*census|coupon.*cohort/i,fault);
+ }
+});
+
+test('full coupon scans limit concurrent reads to four and verify pages in rank order',async()=>{
+ const rows=Array.from({length:401},(_,i)=>source(i+1));
+ const fetch=sourceFetcher(rows),finished=[],progress=[];
+ let active=0,peak=0;
+ const report=await prepareDiscountAuditCsv(conn,{query:queryFor([]),onProgress:event=>progress.push(event),fetcher:async(raw,options)=>{
+  const params=new URL(raw).searchParams;
+  if(params.get('order')!=='asc')return fetch(raw,options);
+  const page=Number(params.get('page'));
+  peak=Math.max(peak,++active);
+  await new Promise(setImmediate);
+  if(page===1)await new Promise(setImmediate);
+  active--;
+  finished.push(page);
+  return fetch(raw,options);
+ }});
+ assert.equal(peak,4);
+ assert.deepEqual(finished,[2,3,4,1,5,2,3,4,1,5]);
+ for(const phase of ['source','verify-source']){
+  assert.deepEqual(progress.filter(event=>event.phase===phase).map(event=>event.done),[100,200,300,400,401]);
+ }
+ assert.equal(reportRows(report).at(-1).source_coupon_id,'401');
 });
 
 test('discount audit resolves exact product and collection scope and reports unmapped scope independently',async()=>{
@@ -459,6 +533,7 @@ test('the destination ownership file reports observed source absence and code am
  });
  assert.deepEqual(nativeReads,['query DiscountAuditShop','query DiscountAuditDestination','query DiscountAuditShop']);
  assert.deepEqual(wooReads,[
+  '/wp-json/wc/v3/coupons','/wp-json/wc/v3/coupons','/wp-json/wc/v3/settings/general/woocommerce_currency',
   '/wp-json/wc/v3/coupons','/wp-json/wc/v3/settings/general/woocommerce_currency',
  ]);
  assert.equal(report.destinationOwnership.unmatched,3);
@@ -466,7 +541,7 @@ test('the destination ownership file reports observed source absence and code am
  assert.deepEqual(reportRows(report.destinationOwnership),[
   {shopify_discount_gid:codeId(12),reason:'code_ambiguous'},
   {shopify_discount_gid:codeId(13),reason:'source_code_unverified'},
-  {shopify_discount_gid:codeId(14),reason:'source_absent'},
+  {shopify_discount_gid:codeId(14),reason:'source_absent_from_starting_cohort'},
  ]);
  assert.equal(report.files[0].name,'storeclone-discount-audit-1.csv');
  assert.equal(report.files[0].csv.split('\r\n')[0],[
