@@ -1079,12 +1079,13 @@ async function action(plan,row,query,fetcher,preview){
  if(entity==='redirects'){
   const {products}=await query('query HistoryRedirectProduct($q:String!){products(first:1,query:$q){nodes{id handle status metafield(namespace:"$app",key:"storeclone_source_identity"){value}} pageInfo{hasNextPage}}}',{q:'id:'+p.id.split('/').at(-1)+' published_status:published'});
   const [product]=products.nodes;
-  if(products.pageInfo.hasNextPage!==false||product?.id!==p.id||product.status!=='ACTIVE'||
-     '/products/'+product.handle!==p.input.target||product.metafield?.value!==wooProductKey(plan.origin,p.sourceId))throw Error(translate('z4a'));
+  if(products.pageInfo.hasNextPage!==false||product?.id!==p.id||product.status!=='ACTIVE')throw review(translate('z4a'));
+  if('/products/'+product.handle!==p.input.target||product.metafield?.value!==wooProductKey(plan.origin,p.sourceId))throw review(translate('z4e'));
   const {urlRedirects}=await query('query HistoryRedirect($q:String!){urlRedirects(first:10,query:$q){nodes{id path target} pageInfo{hasNextPage}}}',{q:'path:'+quote(p.input.path)});
-  const match=urlRedirects.nodes.find(x=>x.path===p.input.path);
-  if(match?.target===p.input.target)return null;
-  if(match||urlRedirects.pageInfo.hasNextPage)throw Error(translate('z1l'));
+  const matches=urlRedirects.nodes.filter(x=>x.path===p.input.path);
+  const [match]=matches;
+  if(urlRedirects.pageInfo.hasNextPage!==false||matches.length>1||match&&match.target!==p.input.target)throw review(translate('z1l'));
+  if(match)return null;
   return async()=>{const r=checked(await query('mutation HistoryRedirectCreate($input:UrlRedirectInput!){urlRedirectCreate(urlRedirect:$input){urlRedirect{id path target} userErrors{field}}}',{input:p.input}),'urlRedirectCreate','urlRedirect');if(r.path!==p.input.path||r.target!==p.input.target)throw Error(translate('z1m'));return r;};
  }
  throw Error(translate('z1n'));
@@ -1173,7 +1174,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
  const emit=result=>{results.push(result);progress([...results])};
  const advance=status=>cursor?{...cursor,outcomes:cursor.outcomes+({created:'c',skipped:'s',review:'r'}[status])}:lock.cursor;
  const collectionMerge=standaloneAdditional&&plan.entity==='collection_merge';
- const recheck=collectionMerge?'z4h':{orders:'zx',pages:'z1i',posts:'z1i',customers:'z73',media:'z1b',redirects:'z4a',...(productLinkScope?{product_links:'z62'}:{})}[plan.entity];
+ const recheck=collectionMerge?'z4h':{orders:'zx',pages:'z1i',posts:'z1i',customers:'z73',media:'z1b',redirects:'z1l',...(productLinkScope?{product_links:'z62'}:{})}[plan.entity];
  const merging=plan.entity==='customer_merge';
  if(customerWitnessTarget&&witness)await witness.verify(cursor,(row,_entity,kind)=>readCustomerResumeOwner(destinationPlan,row,kind,{query,stop}));
  else if(recheck||merging)for(const [index,{status}] of results.entries()){

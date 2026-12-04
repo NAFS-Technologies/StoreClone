@@ -14,12 +14,12 @@ const conn=connection('https://source.example.com','ck_'+'a'.repeat(40),'cs_'+'b
 const shop={myshopifyDomain:'target.myshopify.com',currencyCode:'BDT'};
 const customer={id:1,email:'test@example.com',first_name:'Demo',last_name:'Person',billing:{address_1:'123 Demo',country:'BD',city:'Dhaka'},shipping:{}};
 const order={id:5,number:'1005',currency:'BDT',status:'completed',customer_id:1,date_created_gmt:'2020-01-01T12:00:00',date_paid_gmt:'2020-01-01T12:10:00',date_completed_gmt:'2020-01-02T12:10:00',billing:{email:customer.email},total:'105.00',total_tax:'5.00',discount_total:'0.00',shipping_total:'0.00',line_items:[{name:'Product',quantity:1,total:'100.00',subtotal:'100.00',total_tax:'5.00',product_id:1,variation_id:0,sku:'S1'}],shipping_lines:[],fee_lines:[],refunds:[]};
-test('redirects hold an active unpublished target and a changed source owner',async()=>{
+test('redirects require a verified target and a complete unique path read',async()=>{
  const id='gid://shopify/Product/12',key=JSON.stringify([conn.url,'woo:3']);
  const target={id,handle:'serum',status:'ACTIVE',metafield:{value:key}};
  const redirect={id:'gid://shopify/UrlRedirect/1',path:'/product/serum',target:'/products/serum'};
  const row={id:3,permalink:conn.url+redirect.path},fetcher=source([row]);
- let published=false,existing=null,lock=null,revision=0,writes=0;
+ let published=false,redirects=[],moreRedirects=false,lock=null,revision=0,writes=0;
  const query=async(q,v)=>{
   if(q.startsWith('query HistoryPermissions'))return {shop,currentAppInstallation:{accessScopes:['read_products','write_online_store_navigation'].map(handle=>({handle}))}};
   if(q.startsWith('query ReadAppField'))return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:lock}};
@@ -33,12 +33,12 @@ test('redirects hold an active unpublished target and a changed source owner',as
    assert.equal(v.q,'id:12 published_status:published');
    return {products:{nodes:published?[target]:[],pageInfo:{hasNextPage:false}}};
   }
-  if(q.startsWith('query HistoryRedirect'))return {urlRedirects:{nodes:existing?[existing]:[],pageInfo:{hasNextPage:false}}};
+  if(q.startsWith('query HistoryRedirect'))return {urlRedirects:{nodes:redirects,pageInfo:{hasNextPage:moreRedirects}}};
   if(q.startsWith('mutation HistoryRedirectCreate')){
    assert.deepEqual(v.input,{path:redirect.path,target:redirect.target});
    writes++;
-   existing=redirect;
-   return {urlRedirectCreate:{urlRedirect:existing,userErrors:[]}};
+   redirects=[redirect];
+   return {urlRedirectCreate:{urlRedirect:redirect,userErrors:[]}};
   }
   throw Error('Unexpected query: '+q);
  };
@@ -57,11 +57,25 @@ test('redirects hold an active unpublished target and a changed source owner',as
  assert.equal((await apply(stale))[0].status,'review');
  published=true;
  target.metafield={value:JSON.stringify([conn.url,'woo:4'])};
- assert.equal((await apply(stale))[0].status,'review');
+ assert.match((await preview()).records[0].issue,/No verified app-owned mapping/);
+ assert.deepEqual((await apply(stale)).map(({status,reason})=>[status,reason]),[['review','No verified app-owned mapping.']]);
  assert.equal(writes,0);
  target.metafield={value:key};
+ const conflicting={...redirect,id:'gid://shopify/UrlRedirect/2',target:'/products/other'};
+ redirects=[conflicting];
+ assert.match((await preview()).records[0].issue,/Existing redirect conflict/);
+ assert.deepEqual((await apply(stale)).map(({status,reason})=>[status,reason]),[['review','Existing redirect conflict.']]);
+ redirects=[redirect,conflicting];
+ assert.match((await preview()).records[0].issue,/Existing redirect conflict/);
+ redirects=[redirect];
+ moreRedirects=true;
+ assert.match((await preview()).records[0].issue,/Existing redirect conflict/);
+ moreRedirects=false;
+ redirects=[];
  assert.equal((await apply(await preview()))[0].status,'created');
  assert.equal((await apply(await preview()))[0].status,'skipped');
+ redirects=[];
+ assert.deepEqual((await apply(await preview())).map(({status,reason})=>[status,reason]),[['review','Existing redirect conflict.']]);
  assert.equal(writes,1);
 });
 function source(rows){
