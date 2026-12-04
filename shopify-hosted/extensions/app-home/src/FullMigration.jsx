@@ -9,7 +9,7 @@ import {exportCsv} from './history-normalize.js';
 import {previewFullStore,executeFullStore,storeModules,initialModules,additionalOptions,defaultFields} from './full-store.js';
 import {CsvExport} from './CsvExport.jsx';
 import {readReviewManifests,reviewManifest} from './review-delta.js';
-import {mappedGroups,selectMappedGroups} from './mapped-updates.js';
+import {mappedGroups,selectExactMappedGroups,selectMappedGroups} from './mapped-updates.js';
 import {developmentRepairs} from './order-lifecycle.js';
 import {readState,unfinished as catalogUnfinished} from './state.js';
 import {NativeAdditionalContext} from './native-additional-context.js';
@@ -33,29 +33,37 @@ function exactMappedIds(value){
  return ids.sort((a,b)=>a-b);
 }
 const stockSelectionKey=(position,itemId)=>position+':stock:'+itemId;
+const variantSelectionKey=(position,id)=>position+':variant:'+id;
 function exactVariantChanges({payload,position},locked,excluded,choose){
  const patches=new Map(payload.patches.map(patch=>[patch.id,patch]));
  const quantities=new Map(payload.quantities.map(quantity=>[quantity.inventoryItemId,quantity]));
  const selectStock=payload.quantities.filter(q=>q.quantity!==q.changeFromQuantity).length>1;
- const stockSelected=!excluded.has(position)&&!excluded.has(position+':stock');
+ const hasStock=q=>q&&q.quantity!==q.changeFromQuantity;
+ const selectVariants=patches.size>0&&payload.variantBefore.filter(v=>patches.has(v.id)||hasStock(quantities.get(v.inventoryItemId))).length>1;
+ const productSelected=!excluded.has(position);
  return payload.variantBefore.flatMap(variant=>{
   const patch=patches.get(variant.id),item=patch?.inventoryItem,stock=quantities.get(variant.inventoryItemId);
-  const selectQuantity=selectStock&&stock&&stock.quantity!==stock.changeFromQuantity;
+  const selectQuantity=selectStock&&hasStock(stock);
   const variantLabel=['Shopify variant '+variant.id.split('/').at(-1),variant.sku].filter(Boolean).join(' · ');
   const changes=[['Price',variant.price,patch?.price],['Compare-at price',variant.compareAtPrice,patch?.compareAtPrice],
    ['Cost',variant.cost,item?.cost],['Requires shipping',variant.requiresShipping,item?.requiresShipping],
    ['Backorder policy',variant.inventoryPolicy,patch?.inventoryPolicy],['Available quantity',stock?.changeFromQuantity,selectQuantity?undefined:stock?.quantity]]
    .filter(([,before,after])=>after!==undefined&&before!==after)
    .map(([label,before,after])=>`${label} ${before??'None'} → ${after??'None'}`);
-  if(selectQuantity){
-   const key=stockSelectionKey(position,stock.inventoryItemId);
-   return <s-stack key={variant.id} gap="small">
-    <s-checkbox label={`${variantLabel} · Available quantity ${stock.changeFromQuantity} → ${stock.quantity}`}
-     checked={stockSelected&&!excluded.has(key)} disabled={locked||!stockSelected} onChange={e=>choose(key,e.currentTarget.checked)}/>
-    {changes.length>0&&<s-text>{changes.join(' · ')}</s-text>}
-   </s-stack>;
-  }
-  return changes.length?<s-text key={variant.id}>{[variantLabel,...changes].join(' · ')}</s-text>:[];
+  if(!changes.length&&!selectQuantity)return [];
+  const selectVariant=selectVariants&&(patch||!selectQuantity);
+  if(!selectVariant&&!selectQuantity)return <s-text key={variant.id}>{[variantLabel,...changes].join(' · ')}</s-text>;
+  const variantKey=variantSelectionKey(position,variant.id);
+  const variantSelected=productSelected&&!excluded.has(variantKey);
+  const stockSelected=variantSelected&&!excluded.has(position+':stock');
+  const stockKey=stockSelectionKey(position,variant.inventoryItemId);
+  return <s-stack key={variant.id} gap="small">
+   {selectVariant&&<s-checkbox label={`Include changes for ${variantLabel}`} checked={variantSelected}
+    disabled={locked||!productSelected} onChange={e=>choose(variantKey,e.currentTarget.checked)}/>}
+   {selectQuantity&&<s-checkbox label={`${variantLabel} · Available quantity ${stock.changeFromQuantity} → ${stock.quantity}`}
+    checked={stockSelected&&!excluded.has(stockKey)} disabled={locked||!stockSelected} onChange={e=>choose(stockKey,e.currentTarget.checked)}/>}
+   {changes.length>0&&<s-text>{changes.join(' · ')}</s-text>}
+  </s-stack>;
  });
 }
 function CollectionMemberPreview({members,collectionId}){
@@ -134,8 +142,9 @@ export function FullMigration({identity,locations=[],disabled=false,targeted:tar
 
  async function run(){if(cutover&&!cutoverReady(form.selected,form.demo,form.frozen))return;if(!form.confirmed||!preview||!conn.current||(targeted?pending&&!exportOnly(form.entity):preview.counts.some(r=>r.blocked)))return;await work('run',async()=>{setStep('activity');try{
   if(targeted){
-   const p={...preview,records:preview.records.filter(r=>!excluded.has(r.position)).map(r=>form.entity==='product_updates'&&r.payload?{...r,payload:selectMappedGroups(r.payload,k=>!excluded.has(r.position+':'+k),
-    nativeAction&&exactMappedInput?itemId=>!excluded.has(stockSelectionKey(r.position,itemId)):undefined)}:r)};
+   const p={...preview,records:preview.records.filter(r=>!excluded.has(r.position)).map(r=>form.entity==='product_updates'&&r.payload?{...r,payload:nativeAction&&exactMappedInput?
+    selectExactMappedGroups(r.payload,k=>!excluded.has(r.position+':'+k),itemId=>!excluded.has(stockSelectionKey(r.position,itemId)),id=>!excluded.has(variantSelectionKey(r.position,id))):
+    selectMappedGroups(r.payload,k=>!excluded.has(r.position+':'+k),undefined)}:r)};
    if(nativeAction&&p.options.linkedCollectionMembers){
     const holds=p.records.flatMap(r=>r.collectionMembers??[]).filter(member=>member.state==='unmapped').length;
     if(holds)setStatus(`${holds} source ${holds===1?'product needs':'products need'} verified links.`);

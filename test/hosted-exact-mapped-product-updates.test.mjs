@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {executeAdditional, scanAdditional} from '../shopify-hosted/extensions/app-home/src/additional.js';
-import {selectMappedGroups} from '../shopify-hosted/extensions/app-home/src/mapped-updates.js';
+import {selectExactMappedGroups,selectMappedGroups} from '../shopify-hosted/extensions/app-home/src/mapped-updates.js';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 
 const conn=connection('https://exact-source.example.com','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
@@ -19,7 +19,7 @@ function fixture({productReply}={}) {
  const products=ids.map(id=>({id:gid('Product',id),handle:'exact-'+id,title:'Existing '+id,status:'ACTIVE',updatedAt:'2026-11-01T00:00:00Z',
   metafield:{value:marker(id)},variants:page([{id:gid('ProductVariant',id),sku:'EXACT-'+id,price:'5.00',inventoryPolicy:'DENY',
    inventoryItem:{id:gid('InventoryItem',id),tracked:true}}])}));
- const calls=[], writes=[], reads=[], inventoryWrites=[];
+ const calls=[], writes=[], reads=[], inventoryWrites=[], variantWrites=[], variations=[];
  const stock=new Map(ids.map(id=>[gid('InventoryItem',id),0]));
  let journal=null,currency='BDT',validCatalog=true,scopes=['write_products','write_inventory'];
  const query=async(document,vars)=>{
@@ -50,6 +50,16 @@ function fixture({productReply}={}) {
    writes.push(vars.product);
    return {productUpdate:{product:{id},userErrors:[]}};
   }
+  if(operation==='CutoverPrices'){
+   variantWrites.push(vars.variants);
+   const variants=products.find(product=>product.id===vars.id).variants.nodes;
+   for(const {id,inventoryItem,...fields} of vars.variants){
+    const variant=variants.find(row=>row.id===id);
+    Object.assign(variant,fields);
+    Object.assign(variant.inventoryItem,inventoryItem);
+   }
+   return {productVariantsBulkUpdate:{productVariants:vars.variants.map(({id})=>({id})),userErrors:[]}};
+  }
   if(operation==='CutoverInventory'){
    assert.match(document,/@idempotent\(key:\$key\)/);
    assert.match(vars.key,/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
@@ -69,6 +79,7 @@ function fixture({productReply}={}) {
   assert.equal(options.cache,'no-store');
   assert.equal(options.method,'GET');
   if(target.pathname.endsWith('/woocommerce_currency'))return Response.json({value:currency});
+  if(target.pathname==='/wp-json/wc/v3/products/87/variations')return response(variations);
   assert.equal(target.pathname,'/wp-json/wc/v3/products');
   assert.equal(target.searchParams.get('page'),'1');
   assert.equal(target.searchParams.get('per_page'),'100');
@@ -79,7 +90,7 @@ function fixture({productReply}={}) {
   const rows=source.filter(row=>requested?.split(',').includes(String(row.id)));
   return productReply?.(rows,source)??response(rows);
  };
- return {source,products,calls,writes,reads,inventoryWrites,stock,set currency(value){currency=value;},set validCatalog(value){validCatalog=value;},
+ return {source,products,calls,writes,reads,inventoryWrites,variantWrites,variations,stock,set currency(value){currency=value;},set validCatalog(value){validCatalog=value;},
   set scopes(value){scopes=value;},
   get pending(){return JSON.parse(journal?.value??'null')?.pending;},
   preview:(ids=[87,88],extra={})=>scanAdditional(conn,{entity:'product_updates',authorized:true,crossCheck:true,
@@ -220,6 +231,91 @@ test('exact mapped selection retains the target quantity and policy while exclud
  assert.deepEqual(selected.variantBefore,payload.variantBefore);
  assert.equal(selected.changeCount,3);
  assert.deepEqual(payload.quantities,[target,sibling]);
+});
+
+const targetVariantId=gid('ProductVariant',87), siblingVariantId=gid('ProductVariant',8702);
+const siblingItemId=gid('InventoryItem',8702);
+function variantCorrectionFixture(){
+ const run=fixture();
+ const [source]=run.source,[product]=run.products;
+ const [target]=product.variants.nodes;
+ const [optionId,optionName]=[gid('ProductOption',87),'Color'];
+ Object.assign(source,{type:'variable',sku:'',attributes:[{name:optionName,variation:true}],variations:[8701,8702]});
+ product.options=[{id:optionId,name:optionName}];
+ const sibling={...structuredClone(target),id:siblingVariantId,sku:'EXACT-sibling'};
+ sibling.inventoryItem.id=siblingItemId;
+ product.variants.nodes.push(sibling);
+ for(const [i,variant] of product.variants.nodes.entries()){
+  const shade=['Black','Blue'][i];
+  variant.selectedOptions=[{name:optionName,value:shade}];
+  variant.inventoryItem.requiresShipping=false;
+  run.variations.push({id:source.variations[i],sku:variant.sku,status:'publish',virtual:false,manage_stock:true,backorders:'no',
+   stock_quantity:i===0?24:-1,stock_status:i===0?'instock':'outofstock',attributes:[{name:optionName,option:shade}]});
+ }
+ run.stock.set(siblingItemId,18);
+ return {run,target,sibling};
+}
+const stockAndShipping=run=>run.preview([87],{options:{exactProductIds:[87],location:locationId,updateFields:{requiresShipping:true}}});
+const selectVariant=(plan,target=targetVariantId,groups=()=>true,stockItems=()=>true)=>({...plan,records:plan.records.map(row=>({...row,
+ payload:selectExactMappedGroups(row.payload,groups,stockItems,id=>id===target)}))});
+
+test('exact mapped variant selection writes only the selected shipping and quantity and replays without sibling writes',async()=>{
+ const {run,target,sibling}=variantCorrectionFixture();
+ const plan=selectVariant(await stockAndShipping(run));
+ const inventory={inventoryItemId,locationId,quantity:24,changeFromQuantity:0};
+ const shipping=[{id:targetVariantId,inventoryItem:{requiresShipping:true}}];
+ assert.deepEqual(plan.records[0].payload.patches,shipping);
+ assert.deepEqual(plan.records[0].payload.quantities,[inventory]);
+ assert.deepEqual(plan.records[0].payload.variantBefore,[{id:targetVariantId,sku:target.sku,
+  selectedOptions:target.selectedOptions,requiresShipping:false,inventoryItemId}]);
+ sibling.inventoryItem.requiresShipping=true;
+ sibling.inventoryPolicy='CONTINUE';
+ run.stock.set(siblingItemId,20);
+ assert.deepEqual((await run.apply(plan)).map(result=>result.status),['created']);
+ assert.deepEqual(run.variantWrites,[shipping]);
+ assert.deepEqual(run.inventoryWrites,[{name:'available',reason:'correction',quantities:[inventory]}]);
+ assert.equal(target.inventoryItem.requiresShipping,true);
+ assert.equal(run.stock.get(siblingItemId),20);
+ sibling.inventoryItem.requiresShipping=false;
+ sibling.inventoryPolicy='DENY';
+ const replay=selectVariant(await stockAndShipping(run));
+ assert.equal(replay.records[0].payload.changeCount,0);
+ assert.deepEqual((await run.apply(replay)).map(result=>result.status),['skipped']);
+ assert.equal(run.variantWrites.length,1);
+ assert.equal(run.inventoryWrites.length,1);
+});
+
+test('exact selection holds changed shipping and quantity before writing either field',async t=>{
+ for(const [name,change] of [
+  ['shipping',({target})=>{target.inventoryItem.requiresShipping=true;}],
+  ['quantity',({run})=>{run.stock.set(inventoryItemId,1);}],
+ ])await t.test(name,async()=>{
+  const fixture=variantCorrectionFixture();
+  const {run}=fixture;
+  const plan=selectVariant(await stockAndShipping(run));
+  change(fixture);
+  assert.deepEqual((await run.apply(plan)).map(result=>result.status),['review']);
+  assert.deepEqual(run.variantWrites,[]);
+  assert.deepEqual(run.inventoryWrites,[]);
+ });
+});
+
+test('exact row selection keeps per-item stock controls and signed-quantity policy checks',async()=>{
+ const {run,sibling}=variantCorrectionFixture();
+ const plan=await stockAndShipping(run);
+ const shippingOnly=selectVariant(plan,targetVariantId,()=>true,()=>false).records[0].payload;
+ assert.deepEqual(shippingOnly.quantities,[]);
+ assert.deepEqual(shippingOnly.patches,[{id:targetVariantId,inventoryItem:{requiresShipping:true}}]);
+ assert.ok(!Object.hasOwn(shippingOnly.variantBefore[0],'inventoryItemId'));
+ const signedOnly=selectVariant(plan,siblingVariantId,group=>group==='stock');
+ assert.deepEqual(signedOnly.records[0].payload.quantities,[{inventoryItemId:siblingItemId,locationId,quantity:-1,changeFromQuantity:18}]);
+ assert.deepEqual(signedOnly.records[0].payload.patches,[]);
+ assert.deepEqual(signedOnly.records[0].payload.variantBefore,[{id:siblingVariantId,sku:sibling.sku,
+  selectedOptions:sibling.selectedOptions,inventoryPolicy:'DENY',inventoryItemId:siblingItemId}]);
+ sibling.inventoryPolicy='CONTINUE';
+ assert.deepEqual((await run.apply(signedOnly)).map(result=>result.status),['review']);
+ assert.deepEqual(run.variantWrites,[]);
+ assert.deepEqual(run.inventoryWrites,[]);
 });
 
 const signedStock=(run,quantity,stockStatus,backorders='no')=>{

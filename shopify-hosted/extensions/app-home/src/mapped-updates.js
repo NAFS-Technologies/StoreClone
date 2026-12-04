@@ -409,3 +409,20 @@ export function selectMappedGroups(p,accept,acceptStockItem){
  q.changeCount=Object.keys(q.scalar).length+q.patches.length+stockChanges(q.quantities).length+q.additions.length+q.images.length;
  return q;
 }
+
+export function selectExactMappedGroups(p,accept,acceptStockItem,acceptVariant){
+ const variantBefore=p.variantBefore.filter(v=>acceptVariant(v.id));
+ const items=new Set(variantBefore.map(v=>v.inventoryItemId));
+ const selected=selectMappedGroups({...p,variantBefore,patches:p.patches.filter(v=>acceptVariant(v.id)),
+  quantities:stockChanges(p.quantities).filter(q=>items.has(q.inventoryItemId))},accept,acceptStockItem);
+ const patches=new Map(selected.patches.map(v=>[v.id,v]));
+ const quantities=new Map(selected.quantities.map(q=>[q.inventoryItemId,q]));
+ selected.variantBefore=selected.variantBefore.flatMap(v=>{
+  const patch=patches.get(v.id),quantity=quantities.get(v.inventoryItemId);
+  if(!patch&&!quantity)return [];
+  return [Object.fromEntries(Object.entries(v).filter(([key])=>['id','sku','selectedOptions'].includes(key)||
+   Object.hasOwn(patch??{},key)||Object.hasOwn(patch?.inventoryItem??{},key)||
+   quantity&&(key==='inventoryItemId'||key==='inventoryPolicy'&&quantity.quantity<0)))];
+ });
+ return selected;
+}
