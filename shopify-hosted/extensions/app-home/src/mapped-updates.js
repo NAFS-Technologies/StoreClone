@@ -227,7 +227,10 @@ export async function productLinkAction(payload,query,preview){
   for(const variant of variantBefore){
    const actual=p.variants.nodes.find(row=>row.id===variant.id);
    if(!variantMatches(variant,actual))throw productLinkError('shopify_product_changed');
-   if(sourceHandle&&variant.sourceBarcode&&variant.sourceBarcode!==actual.barcode)throw productLinkError('renamed_variant_barcode_mismatch');
+   if(variant.sourceBarcode&&variant.sourceBarcode!==actual.barcode){
+    if(sourceHandle)throw productLinkError('renamed_variant_barcode_mismatch');
+    if(!p.metafield&&text(actual.barcode))throw productLinkError('variant_barcode_conflict');
+   }
   }
   if(p.metafield?.value===value)return true;
   if(p.metafield)throw productLinkError('source_identity_conflict');

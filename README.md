@@ -98,7 +98,7 @@ Shopify can change a customer's default address when an order is created with an
 
 ## Incremental migration
 
-For existing Shopify products that lack a StoreClone source ID, use **Products → More actions → StoreClone link products by Woo ID**. Preview exact IDs or a source page. StoreClone requires matching titles, complete variant options and unique Shopify SKUs before recording the link. Open **Products → More actions → StoreClone Additional data** and choose **Update explicitly mapped products** for a separate preview of price, stock and other field changes.
+For existing Shopify products that lack a StoreClone source ID, use **Products → More actions → StoreClone link products by Woo ID**. Preview exact IDs or a source page. StoreClone requires matching titles, complete variant options and unique Shopify SKUs before recording the link. Conflicting variant barcodes require review when both stores provide a barcode. Open **Products → More actions → StoreClone Additional data** and choose **Update explicitly mapped products** for a separate preview of price, stock and other field changes.
 
 When several SKUs on one retained Shopify product each have a verified zero-stock duplicate, use **Verify retained products**. Enter all duplicate variant pairs for the product. After tracking corrections pass verification, select one retained product and confirm its source link.
 

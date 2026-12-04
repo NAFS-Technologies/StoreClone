@@ -345,6 +345,7 @@ test('product link preview exposes verified blockers and sanitizes ambiguous or 
   ['source_sku_missing',f=>{f.variation.sku=''}],
   ['shopify_sku_ownership_unverified',f=>{f.state.skuOmitted=true}],
   ['shopify_barcode_owner_conflict',f=>{f.second.variants.nodes[0].barcode=f.variation.global_unique_id}],
+  ['variant_barcode_conflict',f=>{f.first.variants.nodes[0].barcode='040000291452'}],
   ['source_identity_duplicate',f=>{f.first.metafield=f.second.metafield={value:marker(11)}}],
   ['match_unverified',f=>{f.state.productError='private-backend-detail'}],
  ];
@@ -356,10 +357,19 @@ test('product link preview exposes verified blockers and sanitizes ambiguous or 
   assert.doesNotMatch(JSON.stringify(preview),/private-backend-detail/);
   assert.deepEqual(f.mutations,[]);
  }
+});
+
+test('new same-handle links hold conflicting barcodes after the claim without invalidating existing ownership',async()=>{
  const f=fixture();
- f.first.variants.nodes[0].barcode='040000291452';
- assert.equal((await f.preview([11])).rows[0].status,'ready');
- assert.deepEqual(f.mutations,[]);
+ f.first.variants.nodes[0].barcode=null;
+ const plan=await f.preview([11]);
+ assert.equal(plan.rows[0].status,'ready');
+ f.state.onClaim=()=>{f.first.variants.nodes[0].barcode='040000291452'};
+ assert.deepEqual(selectedStatuses(await f.apply(plan)),[[11,'review']]);
+ assert.deepEqual(f.links,[]);
+ assert.equal(f.first.metafield,null);
+ f.first.metafield={value:marker(11)};
+ assert.equal((await f.preview([11])).rows[0].status,'linked');
 });
 
 test('product link preview reports when multiple WooCommerce products resolve to one Shopify target',async()=>{

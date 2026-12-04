@@ -39,6 +39,7 @@ const reviewReasons=new Map([
   ['source_barcode_duplicate','More than one WooCommerce variant uses the same barcode.'],
   ['shopify_barcode_owner_conflict','A different Shopify variant uses a WooCommerce barcode.'],
   ['shopify_barcode_ownership_unverified','Shopify barcode ownership could not be verified.'],
+  ['variant_barcode_conflict','The WooCommerce and Shopify variants have different barcodes.'],
   ['renamed_variant_barcode_mismatch','A variant barcode differs on the renamed Shopify product.'],
   ['variant_options_mismatch','The WooCommerce and Shopify variant options differ.'],
   ['variant_sku_unverified','Each WooCommerce variant needs one exact SKU match on this Shopify product.'],
