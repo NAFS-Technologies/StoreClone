@@ -595,7 +595,7 @@ export async function preflightMissingHistoricalOrders({rows,origin,shop,read,qu
    verdict.customer_link_preflight=customer?customer.id?'passed':'guest':'review';
    if(!catalog)verdict.catalog_link_preflight='not_applicable';
    else if(mapping){
-    const lines=await attempt(()=>historicalLines({origin,mapping},payload.lineItems,query));
+    const lines=await attempt(()=>historicalLines({origin,mapping},payload.lineItems,query,verdict));
     verdict.catalog_link_preflight=lines?'passed':'review';
    }
   }

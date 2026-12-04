@@ -198,14 +198,15 @@ function csvOutput(maxBytes, name, extra = [], columns = COLUMNS) {
   return {append,files,flush};
 }
 
-function appendVerdict(output, counts, identity, record, modified, extra = []) {
+function appendVerdict(output, counts, identity, record, modified, extra = [], preflight) {
   const fields = FIELDS.map(key => modified === null || !record[key] ? '' : VERDICTS.has(record[key]) ? record[key] : 'review');
   const matchedFields = fields.every(value => !value || value === 'matched');
   const reason = modified === null ? 'unverifiable_revision' : REASONS.has(record.reason) ? record.reason : '';
   const match = reason || !VERDICTS.has(record.match) || record.match === 'matched' && !matchedFields ? 'review' : record.match;
-  const issue = !reason && record.catalog_mapping_match === 'review' && CATALOG_ISSUES.has(record.catalog_mapping_issue)
-    ? record.catalog_mapping_issue : '';
-  const sourceIds = CATALOG_COLUMNS.slice(1).map(key => issue && positiveId(record[key]) ? record[key] : '');
+  const catalogEvidence = record.catalog_mapping_match === 'review' ? record :
+    preflight?.catalog_link_preflight === 'review' ? preflight : null;
+  const issue = !reason && CATALOG_ISSUES.has(catalogEvidence?.catalog_mapping_issue) ? catalogEvidence.catalog_mapping_issue : '';
+  const sourceIds = CATALOG_COLUMNS.slice(1).map(key => issue && positiveId(catalogEvidence[key]) ? catalogEvidence[key] : '');
   output.append([...identity, match, reason, ...fields, issue, ...sourceIds,...extra]);
   counts[match]++;
   counts.audited++;
@@ -420,16 +421,18 @@ async function prepareSourceOrderAuditCsv(conn, {
       if (row.record) coverage.details++;
       else coverage.indexedMissing++;
     }
-    const preflight = sourceIds ? PREFLIGHT_COLUMNS.map(key=>{
-      if (reason || !verifiedMissingCandidate(row)) return '';
-      const value = row.preflight?.[key];
-      if (key==='source_normalization_reason') return row.preflight?.source_normalization_preflight==='review'&&isOrderNormalizationReason(value) ? value : '';
-      if (key==='source_total_discrepancies') return row.preflight?.source_normalization_reason==='unreconciled_order_totals'&&Array.isArray(value)
+    const missingCandidate = sourceIds && !reason && verifiedMissingCandidate(row);
+    const preflight = missingCandidate ? row.preflight : undefined;
+    const cells = sourceIds ? PREFLIGHT_COLUMNS.map(key=>{
+      if (!missingCandidate) return '';
+      const value = preflight?.[key];
+      if (key==='source_normalization_reason') return preflight?.source_normalization_preflight==='review'&&isOrderNormalizationReason(value) ? value : '';
+      if (key==='source_total_discrepancies') return preflight?.source_normalization_reason==='unreconciled_order_totals'&&Array.isArray(value)
         ? Object.values(ORDER_TOTAL_DISCREPANCIES).filter(flag=>value.includes(flag)).join('|') : '';
       return PREFLIGHT_VERDICTS.has(value) ? value : 'unverified';
     }) : [];
-    if (sourceIds) preflight.push(reason ? '' : row.customerType ?? 'unverified');
-    appendVerdict(output,counts,[id,row.hash],reason?{match:'review',reason}:row.record||{match:'missing'},reason?undefined:modified,preflight);
+    if (sourceIds) cells.push(reason ? '' : row.customerType ?? 'unverified');
+    appendVerdict(output,counts,[id,row.hash],reason?{match:'review',reason}:row.record||{match:'missing'},reason?undefined:modified,cells,preflight);
   }
   coverage.complete=coverage.sourceVerified===source.length;
   output.flush();

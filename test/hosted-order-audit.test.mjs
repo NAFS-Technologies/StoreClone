@@ -127,6 +127,7 @@ test('exact missing orders preflight actual links while keeping identity and uns
   const customerTag = 'scwoo-'+(await fingerprint([conn.url,'customers',7])).slice(0,48);
   const marker = {value:JSON.stringify([conn.url,'woo:58'])}, list = nodes => ({nodes,pageInfo:{hasNextPage:false}});
   const customer = {id:customerId,firstName:'Private',lastName:'Buyer',tags:[customerTag],addressesV2:list([])};
+  let requiresShipping = true;
   const query = async (document,variables) => {
     assert.match(document,/^query /);
     switch (document.match(/^query (\w+)/)[1]) {
@@ -135,7 +136,7 @@ test('exact missing orders preflight actual links while keeping identity and uns
       case 'HistoryVariants':
         assert.equal(variables.id,productId);
         return {product:{id:productId,metafield:marker,variants:list([{id:variantId,sku:line.sku,
-          selectedOptions:[{name:'Finish',value:'Matte'}],inventoryItem:{requiresShipping:true}}])}};
+          selectedOptions:[{name:'Finish',value:'Matte'}],inventoryItem:{requiresShipping}}])}};
       case 'HistoryCustomer':
         assert.ok(variables.q.includes(customerTag));
         return {customers:list([customer])};
@@ -147,7 +148,8 @@ test('exact missing orders preflight actual links while keeping identity and uns
   };
   const loadIdentity=async()=>({hasCandidate:()=>false,verify:async()=>{}});
   const fields = ['source_normalization_preflight','catalog_link_preflight','customer_link_preflight','refund_preflight','discount_preflight'];
-  for (const drift of [false,true]) {
+  for (const [drift, conflictingShipping] of [[false,false],[false,true],[true,true]]) {
+    requiresShipping = !conflictingShipping;
     const woo = source(drafts);
     let variations = 0;
     const fetcher = (url,options) => {
@@ -163,12 +165,18 @@ test('exact missing orders preflight actual links while keeping identity and uns
     assert.equal(variations,2);
     const records = readCsv(value.files);
     assert.deepEqual(records.map(record=>fields.map(key=>record[key])),[
-      drift ? Array(5).fill('unverified') : Array(5).fill('passed'),
+      drift ? Array(5).fill('unverified') : ['passed',conflictingShipping?'review':'passed','passed','passed','passed'],
       ['passed','not_applicable','guest','passed','passed'],
       ['review','unverified','unverified','review','unverified'],
       ['passed','not_applicable','guest','passed','review'],
     ]);
     assert.deepEqual(records.map(record=>record.source_normalization_reason),['','','unsupported_status_or_refunds','']);
+    assert.deepEqual(records.map(record=>[
+      record.catalog_mapping_issue,record.catalog_source_product_id,record.catalog_source_variation_id,record.catalog_mapping_match,
+    ]),[
+      conflictingShipping&&!drift ? ['shipping_requirement_conflict','58','59',''] : ['', '', '', ''],
+      ['', '', '', ''], ['', '', '', ''], ['', '', '', ''],
+    ]);
     assert.ok(records.every(row=>row.match==='missing'));
     assert.deepEqual(woo.requests.map(({include})=>include),Array.from({length:4},()=>[4,8,12,16]));
     assert.doesNotMatch(value.files[0].csv,/Private|buyer@example\.com|1712345678|gid:\/\//);
