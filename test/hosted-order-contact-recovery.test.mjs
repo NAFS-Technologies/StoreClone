@@ -31,8 +31,8 @@ function nativeAddress(input){
   return {company:null,address2:null,province:'Texas',...fields,countryCodeV2:countryCode};
 }
 
-async function fixture(){
-  const sources=[41,42].map(id=>({
+async function fixture(orderCount=2){
+  const sources=Array.from({length:orderCount},(_,index)=>41+index).map(id=>({
     id,number:String(id),customer_id:0,currency:shop.currencyCode,status:'completed',total:'10.00',total_tax:'0.00',discount_total:'0.00',shipping_total:'0.00',
     date_created_gmt:created,date_modified_gmt:sourceRevision,date_paid_gmt:paid,date_completed_gmt:completed,
     payment_method:'fixture',payment_method_title:'Fixture payment',refunds:[],
@@ -60,7 +60,7 @@ async function fixture(){
   const defaultAddress=nativeAddress({...shipping,id:gid('MailingAddress',100),phone:otherPhone,address1:'Private Recovery Profile Road'});
   const customer={id:customerId,updatedAt:before,firstName:'Jordan',lastName:'Synthetic',tags:[],defaultEmailAddress:{emailAddress:email},
     defaultPhoneNumber:{phoneNumber:otherPhone},defaultAddress:{id:defaultAddress.id},addressesV2:page([defaultAddress]),wooDistricts:null};
-  const state={shop:{...shop},scopes,rejectField:null,afterClaim:()=>{},afterWrite:()=>{}};
+  const state={shop:{...shop},scopes,rejectField:null,afterClaim:()=>{},afterWrite:()=>{},onInvariantRead:()=>{}};
   const wooReads=[],writes=[],journalWrites=[];
   let journal=null,revision=0;
   const fetcher=async(input,options)=>{
@@ -81,7 +81,9 @@ async function fixture(){
       case 'HistoryPermissions': return {shop:{...state.shop},currentAppInstallation:{id:appId,accessScopes:scopes}};
       case 'StoreCloneContactRecoveryPermissions': return {shop:{...state.shop},currentAppInstallation:{accessScopes:state.scopes}};
       case 'StoreCloneOrderContactOrders': return {nodes:structuredClone(variables.ids.map(id=>contactNode(readOrder(id))))};
-      case 'StoreCloneContactRecoveryInvariant': return {order:structuredClone(invariantNode(readOrder(variables.id)))};
+      case 'StoreCloneContactRecoveryInvariant':
+        state.onInvariantRead(variables.id);
+        return {order:structuredClone(invariantNode(readOrder(variables.id)))};
       case 'StoreCloneContactRecoveryFulfillmentLines': {
         const order=orders.find(row=>row.fulfillmentOrders.nodes.some(fulfillment=>fulfillment.id===variables.id));
         return {node:{id:variables.id,lineItems:page([{id:gid('FulfillmentOrderLineItem',1),totalQuantity:1,remainingQuantity:0,
@@ -252,6 +254,35 @@ test('outstanding fulfillment work blocks selected shipping before any mutation'
   f.orders[0].lineItems.nodes[0].requiresShipping=true;
   const result=await f.apply(plan,[{sourceId:41,fields:['shippingAddress']}]);
   assert.deepEqual(result.results,[{sourceId:41,fields:{shippingAddress:'review'},reason:'fulfillment_unverified'}]);
+  assert.deepEqual(f.writes,[]);
+  assert.deepEqual(f.journalWrites,[]);
+});
+
+test('preview holds shipping with incomplete or unreadable fulfillment coverage and keeps phone selectable',async()=>{
+  const f=await fixture(43),[uncovered,unreadable]=f.orders,reads=[];
+  uncovered.lineItems.nodes[0].requiresShipping=true;
+  f.state.onInvariantRead=id=>{
+    reads.push(id);
+    if(id===unreadable.id)throw Error('Synthetic invariant read failure');
+  };
+  const plan=await f.preview();
+  assert.deepEqual(plan.candidates.filter(row=>row.fields.length===1).map(row=>[row.sourceId,row.fields]),[
+    [41,['phone']],[42,['phone']],
+  ]);
+  assert.equal(plan.counts.phoneEligible,43);
+  assert.equal(plan.counts.shippingEligible,41);
+  assert.equal(plan.counts.held,2);
+  assert.deepEqual(reads,f.orders.map(order=>order.id));
+  await assert.rejects(f.apply(plan,[{sourceId:41,fields:['shippingAddress']}]),/Select fields from the current preview/);
+  assert.deepEqual(f.writes,[]);
+  assert.deepEqual(f.journalWrites,[]);
+});
+
+test('stopping during fulfillment proof aborts the preview before reading the next order',async()=>{
+  const f=await fixture(),reads=[];
+  f.state.onInvariantRead=id=>reads.push(id);
+  await assert.rejects(f.preview({stop:()=>reads.length>0}));
+  assert.deepEqual(reads,[f.orders[0].id]);
   assert.deepEqual(f.writes,[]);
   assert.deepEqual(f.journalWrites,[]);
 });

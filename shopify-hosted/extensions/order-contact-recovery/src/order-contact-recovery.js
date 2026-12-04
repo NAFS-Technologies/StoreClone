@@ -35,8 +35,14 @@ export async function previewOrderContactRecovery(conn,{query=adminQuery,fetcher
   const report=await prepareImportedOrderAuditCsv(conn,{query,fetcher,loadReferences,stop,expectedDomain:shop.myshopifyDomain,
     progress:({done,total})=>progress(done,total),contactPreview:true,
     reviewPage:options=>reviewOrderContacts({...options,onEvidence:async (source,reference,order,verdict)=>{
+      if (orderAuditRevision(source.date_modified_gmt)===null) return;
+      if (verdict.shipping_address==='eligible') {
+        const invariants=await orderContactInvariants(options.query,order,true).catch(()=>null);
+        if (stop()) throw Error('Order audit stopped.');
+        if (!invariants?.shippingSafe) verdict.shipping_address='review';
+      }
       const fields=FIELDS.filter(field=>verdict[KEYS[field]]==='eligible');
-      if (!fields.length || orderAuditRevision(source.date_modified_gmt)===null) return;
+      if (!fields.length) return;
       candidates.push({sourceId:source.id,orderId:order.id,tag:reference.tag,fields,updatedAt:order.updatedAt,
         sourceProof:await fingerprint(source),orderProof:await fingerprint(order),stableProof:await fingerprint(comparableOrder(order)),
         contactProofs:Object.fromEntries(await Promise.all(FIELDS.map(async field=>[field,await fingerprint([Object.hasOwn(order,field),order[field]])])))});
