@@ -23,7 +23,7 @@ function parseSourceOrderIds(value, max = 100) {
   return ids;
 }
 
-function feeCensusProgress({phase, done, total}) {
+function censusProgress({phase, done, total}) {
   const recheck = phase === 'verify';
   return `Pass ${recheck ? 2 : 1} of 2 · ${done} of ${total} WooCommerce orders ${recheck ? 'rechecked' : 'read'}`;
 }
@@ -59,6 +59,7 @@ function OrderAudit() {
   const shopifyAccess = scope === 'shopify-access';
   const filteredWindow = scope === 'filtered-window';
   const censusWindow = scope === 'census-window';
+  const resumableCensus = feeCensus || censusWindow;
   const orderWindow = filteredWindow || censusWindow || scope === 'window';
   const nativeReferences = references || shopifyLines;
   const canAudit = shopifyAccess || nativeReferences || !!connection;
@@ -81,7 +82,7 @@ function OrderAudit() {
 
   function retryRead() {
     if (!retryDecision.current || stop.current) return;
-    setStatus(`${feeCensusProgress(pausedRead)} · Retrying page ${pausedRead.page}`);
+    setStatus(`${censusProgress(pausedRead)} · Retrying page ${pausedRead.page}`);
     setPausedRead(null);
     settleRetry(true);
   }
@@ -107,7 +108,7 @@ function OrderAudit() {
     running.current = true;
     stop.current = false;
     setBusy(true);
-    setStatus(shopifyAccess || nativeReferences ? 'Checking Shopify order access' : censusWindow || feeCensus ? 'Reading the starting WooCommerce order count' :
+    setStatus(shopifyAccess || nativeReferences ? 'Checking Shopify order access' : resumableCensus ? 'Reading the starting WooCommerce order count' :
       exactFees ? 'Reading the selected WooCommerce order fee lines' : exactMoney ? 'Reading selected WooCommerce order amounts' : orderWindow ? 'Verifying the WooCommerce order datastore' : 'Checking historical order access');
     try {
       if (shopifyAccess) {
@@ -121,7 +122,7 @@ function OrderAudit() {
       const options = {
         ...(orderWindow ? {modifiedAfter, modifiedBefore} : {}),
         ...(sourceIdScope ? {sourceIds:ids} : {}),
-        ...(feeCensus ? {onRetry: page => new Promise(resolve => {
+        ...(resumableCensus ? {onRetry: page => new Promise(resolve => {
           if (!active.current || stop.current) { resolve(false); return; }
           retryDecision.current = resolve;
           setPausedRead(page);
@@ -129,7 +130,7 @@ function OrderAudit() {
         stop: () => stop.current,
         progress: ({phase, done, total}) => {
           if (!active.current || stop.current) return;
-          if (feeCensus) { setStatus(feeCensusProgress({phase, done, total})); return; }
+          if (resumableCensus) { setStatus(censusProgress({phase, done, total})); return; }
           const label = {
             destination: 'Shopify order identities read',
             source: 'WooCommerce orders read',
@@ -205,8 +206,8 @@ function OrderAudit() {
         <s-text-field label="Modified before (UTC, exclusive)" value={modifiedBefore} placeholder="YYYY-MM-DDTHH:mm:ssZ" disabled={busy}
           onInput={event => { setModifiedBefore(event.currentTarget.value); clearReport(); }} />
       </>}
-      {pausedRead && <s-banner tone="warning" heading="WooCommerce fee census paused">
-        {feeCensusProgress(pausedRead)}. Retry to continue from page {pausedRead.page}. Keep this dialog open to retain progress.
+      {pausedRead && <s-banner tone="warning" heading={feeCensus ? 'WooCommerce fee census paused' : 'WooCommerce order census paused'}>
+        {censusProgress(pausedRead)}. Retry to continue from page {pausedRead.page}. Keep this dialog open to retain progress.
       </s-banner>}
       {busy && !pausedRead && <s-text>{status}</s-text>}
       {report && <>

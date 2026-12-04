@@ -933,10 +933,16 @@ try{
          const rows=[present,absent].map(({id,date_modified_gmt})=>({id,date_modified_gmt,fee_lines:id===74?[{id:201,name:'Private fixture fee',total:'5.00'}]:[]}));
          return Response.json(rows,{headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
        }
-       if(fields==='id,date_modified_gmt'&&sessionStorage.getItem('mock-order-window')==='yes'){
+       const windowCensusFailures=sessionStorage.getItem('mock-order-window');
+       if(fields==='id,date_modified_gmt'&&windowCensusFailures!==null){
          if(opts.cache!=='no-store'||include)throw Error('The exact order window must re-read the source census');
-         const size=Number(params.get('per_page'));
-         const sorted=params.get('order')==='desc'?[absent,present]:[present,absent];
+         const size=Number(params.get('per_page')), head=params.get('order')==='desc';
+         if(head?size!==1:size!==50&&size!==100)throw Error('Unexpected exact order census request');
+         if(!head&&Number(windowCensusFailures)>0){
+           sessionStorage.setItem('mock-order-window',String(Number(windowCensusFailures)-1));
+           throw TypeError('Synthetic temporary network outage');
+         }
+         const sorted=head?[absent,present]:[present,absent];
          const rows=sorted.slice(0,size).map(({id,date_modified_gmt})=>({id,date_modified_gmt}));
          return Response.json(rows,{headers:{'X-WP-Total':String(sorted.length),'X-WP-TotalPages':String(Math.ceil(sorted.length/size))}});
        }
@@ -2134,16 +2140,27 @@ try{
   match:'review',review_reason:'',buyer_phone:'eligible',shipping_address:'tax_review',billing_address:'native_write_unavailable'}]);
  const contactEvidence=await page.evaluate(()=>({ids:window.__orderContactIds,woo:window.__orderSourceReads.slice(-2),writes:window.__writes}));
  assert.deepEqual(contactEvidence,{ids:[['gid://shopify/Order/73']],woo:[{fields:null,include:'73'},{fields:null,include:'73'}],writes:[]});
- await page.evaluate(()=>sessionStorage.setItem('mock-order-window','yes'));
+ const beforeExactCensus=await page.evaluate(()=>{
+  sessionStorage.setItem('mock-order-window','4');
+  return window.__orderSourceReads.length;
+ });
  await field('Orders to audit','census-window');
  await contactDownload.waitFor({state:'detached'});
  await field('Modified from (UTC, inclusive)','2020-01-02T12:00:00Z');
  await field('Modified before (UTC, exclusive)','2020-01-02T12:00:01Z');
  await action('Audit exact order IDs');
+ const pausedExactCensus=page.locator('s-banner[heading="WooCommerce order census paused"]');
+ const exactWindowDownload=page.locator('s-button[download="storeclone-pinned-order-window.csv"]');
+ await pausedExactCensus.waitFor({state:'attached'});
+ assert.match(await pausedExactCensus.innerText(),/Pass 1 of 2.*0 of 2 WooCommerce orders read.*page 1/is);
+ assert.equal(await exactWindowDownload.count(),0);
+ await action('Retry');
+ await pausedExactCensus.waitFor({state:'detached'});
  await page.getByText('1 modified order verified · 2 starting orders rechecked',{exact:true}).waitFor({state:'attached'});
  await page.getByText('Highest starting WooCommerce order ID 74',{exact:true}).waitFor({state:'attached'});
- const exactWindowDownload=page.locator('s-button[download]').filter({hasText:'Download order window CSV'});
  assert.deepEqual(await csvRows(exactWindowDownload),[{source_order_id:'73',modified_utc:'2020-01-02T12:00:00.000Z'}]);
+ const exactCensusReads=await page.evaluate(start=>window.__orderSourceReads.slice(start),beforeExactCensus);
+ assert.deepEqual(exactCensusReads,Array(7).fill({fields:'id,date_modified_gmt',include:null}));
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await page.evaluate(()=>{
   sessionStorage.removeItem('mock-order-window');
@@ -2161,7 +2178,7 @@ try{
  await page.evaluate(()=>sessionStorage.removeItem('mock-order-filter'));
  const beforeExactFields=await page.evaluate(()=>window.__orderSourceReads.length);
  await field('Orders to audit','source-ids');
- await exactWindowDownload.waitFor({state:'detached'});
+ await filteredWindowDownload.waitFor({state:'detached'});
  await field('WooCommerce order IDs','74, 74');
  await action('Audit selected order fields');
  assert.equal(await page.locator('s-text-area[label="WooCommerce order IDs"]').getAttribute('error'),'Enter 1 to 100 distinct numeric WooCommerce order IDs.');

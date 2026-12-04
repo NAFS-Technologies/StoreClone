@@ -257,7 +257,7 @@ test('full fee footprint rechecks the starting ID cohort and holds only uncertai
 
 const feeRows = count => records(count).map(entry=>({...entry,fee_lines:[]}));
 
-function resumableFeeFixture(initial, alter = () => {}) {
+function resumableCensusFixture(initial, alter = () => {}, fields = feeFields) {
   const reads = [], progress = [];
   let phase = 'source';
   return {
@@ -275,7 +275,7 @@ function resumableFeeFixture(initial, alter = () => {}) {
       assert.equal(options.redirect,'error');
       assert.equal(options.cache,'no-store');
       assert.equal(params.orderby,'id');
-      assert.equal(params._fields,feeFields);
+      assert.equal(params._fields,fields);
       assert.ok(['asc','desc'].includes(params.order));
       const page = Number(params.page), size = Number(params.per_page);
       const ids = params.include?.split(',').map(Number);
@@ -295,6 +295,43 @@ function resumableFeeFixture(initial, alter = () => {}) {
 
 const retryableResponse = () => new Response(null,{status:503});
 
+test('resumes the exact census from a verified boundary and rejects drained revision drift', {concurrency:4,timeout:12_000}, async t => {
+  await Promise.all(['source','verify'].flatMap(failingPhase=>[false,true].map(drift=>
+    t.test(`${failingPhase} ${drift ? 'revision drift' : 'clean retry'}`,async()=>{
+      const initial = records(410,beforeWindow);
+      initial[0] = row(3,inside);
+      const revised = initial.map((entry,index)=>index===300 ? row(entry.id,inside) : entry);
+      const prefix = Promise.withResolvers(), offers = [];
+      const run = resumableCensusFixture(initial,({phase,kind,page,size,reply})=>{
+        if (phase!==failingPhase || kind!=='page' || size!==100 || offers.length) return;
+        if (page===3) return prefix.promise.then(retryableResponse);
+        if (page===4 && drift) return reply(revised);
+      },'id,date_modified_gmt');
+      const result = prepareExactOrderWindowAuditCsv(conn,{
+        ...range,fetcher:run.fetcher,
+        progress(value) {
+          run.onProgress(value);
+          if (value.phase===failingPhase && value.done===200) prefix.resolve();
+        },
+        onRetry:async details=>{offers.push(details);return true;},
+      });
+      const expectedOffer = {phase:failingPhase,page:3,done:200,total:410};
+      if (drift) {
+        await assert.rejects(result,/IDs or revisions changed/);
+        assert.deepEqual(offers,failingPhase==='source' ? [expectedOffer] : []);
+        return;
+      }
+      const report = await result;
+      assert.deepEqual(offers,[expectedOffer]);
+      assert.equal(report.sourceTotal,410);
+      assert.equal(report.sourceUpperId,1230);
+      assert.equal(report.count,1);
+      assert.match(report.files[0].csv,/"3","2026-01-02T00:11:12.345Z"/);
+      assert.equal(run.reads.filter(read=>read.kind==='head').length,1);
+      assert.deepEqual(run.reads.filter(read=>read.phase===failingPhase && read.size===50).map(read=>read.page),[5,6]);
+    }))));
+});
+
 test('resumes both full fee footprint passes at the same pinned cohort after temporary loss', {timeout:15_000}, async () => {
   const initial = feeRows(510);
   initial[400].fee_lines = [{id:80001,name:'synthetic private fee'}];
@@ -305,7 +342,7 @@ test('resumes both full fee footprint passes at the same pinned cohort after tem
     prefix:Promise.withResolvers(),offered:Promise.withResolvers(),answer:Promise.withResolvers(),
   }]));
   let values=initial, settled=false;
-  const run = resumableFeeFixture(initial, ({phase,kind,page,size,reply}) => {
+  const run = resumableCensusFixture(initial, ({phase,kind,page,size,reply}) => {
     const checkpoint = checkpoints[phase];
     if (kind==='page' && size===100 && page===checkpoint.failedPage && !checkpoint.resumed) return checkpoint.prefix.promise.then(()=>{
       if (phase==='source') throw TypeError('Synthetic lost network');
@@ -369,7 +406,7 @@ test('drains in-flight proof pages before offering a retry and rejects simultane
   const altered = initial.map((entry,index)=>index===300?{...entry,id:entry.id+1}:entry);
   const prefix = Promise.withResolvers(), temporary = Promise.withResolvers(), hard = Promise.withResolvers();
   let attempts=0;
-  const run = resumableFeeFixture(initial,({phase,kind,page,reply})=>{
+  const run = resumableCensusFixture(initial,({phase,kind,page,reply})=>{
     if (phase!=='verify' || kind!=='page') return;
     if (page===3) return prefix.promise.then(()=>{
       if (++attempts===4) temporary.resolve();
@@ -411,7 +448,7 @@ test('preserves conflicting fee evidence from drained pages after a clean retry'
     const prefix = Promise.withResolvers(), exhausted = Promise.withResolvers(), drained = Promise.withResolvers();
     const offers=[];
     let attempts=0, changedReads=0;
-    const run = resumableFeeFixture(initial,({phase,kind,page,reply})=>{
+    const run = resumableCensusFixture(initial,({phase,kind,page,reply})=>{
       if (phase!==failingPhase || kind!=='page' || offers.length) return;
       if (page===3) return prefix.promise.then(()=>{
         if (++attempts===4) exhausted.resolve();
@@ -468,7 +505,7 @@ test('retries interrupted 200 response bodies but holds received malformed JSON'
   await Promise.all(variants.map(([cause,recoverable])=>t.test(cause.name,async()=>{
     const initial = feeRows(210), prefix = Promise.withResolvers(), offers=[];
     let attempts=0;
-    const run = resumableFeeFixture(initial,({phase,kind,page,reply})=>{
+    const run = resumableCensusFixture(initial,({phase,kind,page,reply})=>{
       if (phase!=='source' || kind!=='page' || page!==2 || offers.length) return;
       const response=reply();
       response.json=async()=>{
@@ -508,7 +545,7 @@ test('rejects a changed committed boundary or a declined retry without exposing 
     const shifted = initial.map((entry,index)=>index===12?{...entry,fee_lines:[{id:83012}]}:entry);
     const prefix = Promise.withResolvers(), offers=[];
     let decision=-1;
-    const run = resumableFeeFixture(initial,({kind,page,reply})=>{
+    const run = resumableCensusFixture(initial,({kind,page,reply})=>{
       if (kind==='page' && page===2 && decision<0) return prefix.promise.then(retryableResponse);
       if (decision>=0) return reply(shifted);
     });
@@ -555,7 +592,7 @@ test('splits a transient retry boundary and reads only the needed half of the pi
   const appended=[...initial,...Array.from({length:12},(_,index)=>({...row(729+index*3,inside),fee_lines:[]}))];
   const offers=[];
   let resumeIndex=-1;
-  const run=resumableFeeFixture(initial,({phase,kind,page,size,reply})=>{
+  const run=resumableCensusFixture(initial,({phase,kind,page,size,reply})=>{
     if (kind==='page' && size===100 && phase==='source' && (page===3 || page===2 && offers.length)) {
       return retryableResponse();
     }
@@ -586,7 +623,7 @@ test('holds count shrinkage, a duplicated split seam, or a shifted verify ID', {
   await Promise.all(cases.map(([label,targetPhase,targetPage,alter])=>t.test(label,async()=>{
     const initial=feeRows(211), shifted=alter(initial), offers=[];
     let shiftedReads=0;
-    const run=resumableFeeFixture(initial,({phase,kind,page,size,reply})=>{
+    const run=resumableCensusFixture(initial,({phase,kind,page,size,reply})=>{
       if (kind==='page' && phase==='source' && page===2 && size===100) return retryableResponse();
       if (kind==='page' && phase===targetPhase && page===targetPage && size===50) { shiftedReads++;return reply(shifted); }
     });
@@ -602,7 +639,7 @@ test('holds count shrinkage, a duplicated split seam, or a shifted verify ID', {
 test('preserves conflicting first-half evidence when the second half also needs a Retry', {timeout:15_000}, async()=>{
   const initial=feeRows(211), conflicting=initial.map((entry,index)=>index===110?{...entry,fee_lines:[{id:81234}]}:entry);
   const offers=[];
-  const run=resumableFeeFixture(initial,({phase,kind,page,size,reply})=>{
+  const run=resumableCensusFixture(initial,({phase,kind,page,size,reply})=>{
     if (kind!=='page' || phase!=='source') return;
     if (size===100 && page===2 || size===50 && page===4 && offers.length===1) return retryableResponse();
     if (size===50 && page===3 && offers.length===1) return reply(conflicting);

@@ -12,8 +12,8 @@ const CSV_PART_ROWS = 10_000;
 const changed = () => Error('WooCommerce order IDs or revisions changed during the census.');
 const stopped = () => Error('WooCommerce order census stopped.');
 const RETRYABLE = new Set([429,502,503,504]);
-class RecoverableFeeRead extends Error {
-  constructor() { super('WooCommerce did not complete this fee census read.'); }
+class RecoverableOrderRead extends Error {
+  constructor() { super('WooCommerce did not complete this order census read.'); }
 }
 const countHeader = value => typeof value === 'string' && /^(0|[1-9]\d*)$/.test(value) ? Number(value) : NaN;
 
@@ -61,7 +61,7 @@ function orderReader(conn, fetcher, stop, fields, recover = false) {
       response = await transport('orders', {page,per_page:size,orderby:'id',order,_fields:fields,
         ...(ids ? {include:ids.join(',')} : {})});
     } catch (error) {
-      if (transient) throw new RecoverableFeeRead();
+      if (transient) throw new RecoverableOrderRead();
       throw error;
     } finally { checkStop(); }
     const total = countHeader(response.total), pages = countHeader(response.pages);
@@ -164,7 +164,9 @@ async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false
         const ordinal = offset + relative, [id] = row, earlier = previous.rows[ordinal];
         const source = phase === 'verify' ? cohort[start+ordinal] : undefined;
         if (earlier && earlier[0] !== id || phase === 'verify' && source?.[0] !== id) throw changed();
-        if (earlier && feeState(earlier,row) === 'unverified' ||
+        if (!scanFees) {
+          if (earlier && earlier[1] !== row[1] || source && source[1] !== row[1]) throw changed();
+        } else if (earlier && feeState(earlier,row) === 'unverified' ||
             source && feeState(source,row) === 'unverified') previous.uncertain.add(id);
         previous.rows[ordinal] ??= row;
       }
@@ -181,7 +183,7 @@ async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false
       if (!splitPages.has(boundary)) {
         try { compare(await pinnedFragment(boundary)); return; }
         catch (error) {
-          if (!(error instanceof RecoverableFeeRead)) throw error;
+          if (!(error instanceof RecoverableOrderRead)) throw error;
           splitPages.add(boundary);
         }
       }
@@ -195,7 +197,7 @@ async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false
       let observedId = lastId;
       for (const [offset,[ok,value]] of queued.entries()) {
         const index = page + offset;
-        if (!ok && !(value instanceof RecoverableFeeRead)) throw value;
+        if (!ok && !(value instanceof RecoverableOrderRead)) throw value;
         const rows = ok ? value : drained.get(index)?.rows;
         if (!rows?.length) continue;
         const isCompleteTail = index === pages && rows.length === sourceTotal - (index - 1)*PAGE;
@@ -212,7 +214,7 @@ async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false
           await verifyRetryBoundary();
           break;
         } catch (error) {
-          if (!(error instanceof RecoverableFeeRead)) throw error;
+          if (!(error instanceof RecoverableOrderRead)) throw error;
         }
       }
       splitPages.add(page);
@@ -225,7 +227,7 @@ async function readPinnedCohort({readPage,checkStop}, progress, scanFees = false
         const [ok,value] = await pending[0];
         checkStop();
         if (!ok) {
-          if (!onRetry || !(value instanceof RecoverableFeeRead)) throw value;
+          if (!onRetry || !(value instanceof RecoverableOrderRead)) throw value;
           await resume();
           continue;
         }
@@ -285,14 +287,16 @@ function writeCensusCsv(records, filename) {
 }
 
 export async function prepareExactOrderWindowAuditCsv(conn, {
-  modifiedAfter, modifiedBefore, fetcher = fetch, stop = () => false, progress = () => {},
+  modifiedAfter, modifiedBefore, fetcher = fetch, stop = () => false, progress = () => {}, onRetry,
 } = {}) {
   const after = utcTime(modifiedAfter), before = utcTime(modifiedBefore);
   if (!Number.isFinite(after) || !Number.isFinite(before) || !modifiedAfter.endsWith('Z') ||
       !modifiedBefore.endsWith('Z') || after >= before || before > Date.now()) {
     throw Error('Enter a closed UTC order window with an inclusive start and an exclusive end.');
   }
-  const {cohort,...scope} = await readPinnedCohort(orderReader(conn,fetcher,stop,FIELDS),progress);
+  const retry = typeof onRetry === 'function' ? onRetry : undefined;
+  const reader = orderReader(conn,fetcher,stop,FIELDS,Boolean(retry));
+  const {cohort,...scope} = await readPinnedCohort(reader,progress,false,retry);
   function* records() {
     for (const [id,time] of cohort) if (time >= after && time < before) {
       yield {source_order_id:id,modified_utc:new Date(time).toISOString()};
