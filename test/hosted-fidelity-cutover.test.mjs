@@ -31,6 +31,17 @@ test('cutover windows fail closed if source does not honor UTC modified filter',
  assert.throws(()=>assertWindow([{date_modified_gmt:'2019-01-02T00:00:00'}],params),/did not honor/);
  assert.throws(()=>cutoverWindow('2020-01-01T00:00:00Z',''),/both UTC/);
 });
+test('cutover windows reject a nonexistent lower UTC calendar day',()=>{
+ assert.throws(()=>cutoverWindow('2021-02-29T00:00:00Z','2021-03-02T00:00:00Z'),/Invalid cutover window/);
+});
+test('cutover windows reject a nonexistent upper UTC calendar day',()=>{
+ assert.throws(()=>cutoverWindow('2020-04-30T00:00:00Z','2020-04-31T00:00:00Z'),/Invalid cutover window/);
+});
+test('cutover windows preserve a valid UTC leap day and normalize fractional seconds',()=>{
+ assert.deepEqual(cutoverWindow('2020-02-29T12:34:56Z','2020-02-29T12:34:56.1Z'),{
+  modified_after:'2020-02-29T12:34:56.000Z',modified_before:'2020-02-29T12:34:56.100Z',dates_are_gmt:true,
+ });
+});
 test('historical terminal order data is opt-in and refunds must reconcile exactly',()=>{
  const r={...order,status:'refunded',refunds:[{id:1,total:'-100.00'}]};
  assert.throws(()=>normalizeOrder(r,'tag','BDT'),/reconciliation/);

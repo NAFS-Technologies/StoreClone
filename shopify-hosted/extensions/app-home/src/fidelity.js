@@ -56,7 +56,11 @@ export function cutoverWindow(after,before){
  if(!after&&!before)return {};
  if(typeof after!=='string'||typeof before!=='string'||!after.endsWith('Z')||!before.endsWith('Z'))throw Error(translate('y2z'));
  const a=new Date(after),b=new Date(before);
- if(!Number.isFinite(a.getTime())||!Number.isFinite(b.getTime())||a>=b||b.getTime()>Date.now()+60000)throw Error(translate('yy32'));
+ const invalidDay=value=>{
+  const date=/^(?:\d{4}|[+-]\d{6})-\d\d-(\d\d)/.exec(value);
+  return date&&new Date(date[0]).getUTCDate()!==Number(date[1]);
+ };
+ if(!Number.isFinite(a.getTime())||!Number.isFinite(b.getTime())||a>=b||b.getTime()>Date.now()+60000||invalidDay(after)||invalidDay(before))throw Error(translate('yy32'));
  return {modified_after:a.toISOString(),modified_before:b.toISOString(),dates_are_gmt:true};
 }
 export function assertWindow(rows,params){
