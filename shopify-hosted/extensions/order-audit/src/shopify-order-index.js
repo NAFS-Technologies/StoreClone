@@ -1,8 +1,12 @@
 import {adminQuery} from '../../app-home/src/admin.js';
 import {publicHttps} from '../../app-home/src/catalog.js';
-import {fingerprint, positiveId} from '../../app-home/src/values.js';
+import {exportCsv} from '../../app-home/src/history-normalize.js';
 import {scanShopifyOrderPages} from '../../app-home/src/shopify-order-census.js';
+import {batches, fingerprint, positiveId, utf8} from '../../app-home/src/values.js';
 
+const SHOP = 'query StoreCloneOrderIdentityShop{shop{id myshopifyDomain currencyCode}}';
+const EXPORT_FILENAME = 'storeclone-shopify-order-identities';
+const FILE_BYTES = 512 * 1024;
 const ORDERS = `query StoreCloneOrderIndexPage($first:Int!,$filter:String) {
   shop{id myshopifyDomain currencyCode}
   orders(first:$first,sortKey:ID,query:$filter){
@@ -54,6 +58,11 @@ function numberKeys(key) {
 function moneyKey(day, amount, currency) {
   return `${day}:${currency}:${amount}`;
 }
+export {dateDay, amountKey, numberKey, numberKeys, moneyKey};
+
+function identityIndex() {
+  return {markerOwners:new Map(), numbers:new Set(), money:new Set(), complete:true, markersComplete:true};
+}
 
 function readEvidence(row, index) {
   const {name, sourceIdentifier, tags, processedAt, totalPriceSet, currentTotalPriceSet} = row;
@@ -63,11 +72,16 @@ function readEvidence(row, index) {
   const orderName = numberKey(name);
   const source = numberKey(sourceIdentifier);
   const day = dateDay(processedAt);
-  const markers = [source, ...(Array.isArray(tags) ? tags.filter(tag => typeof tag === 'string').map(tag => tag.trim().toLowerCase()) : [])];
-  for (const marker of markers) {
+  const markers = new Map();
+  for (const raw of [sourceIdentifier, ...(Array.isArray(tags) ? tags : [])]) {
+    const marker = numberKey(raw);
     if (!OWN_TAG.test(marker)) continue;
+    markers.set(marker, raw === marker && markers.get(marker) !== false);
+  }
+  for (const [marker, exact] of markers) {
     const previous = index.markerOwners.get(marker);
-    index.markerOwners.set(marker, previous === undefined || previous === row.id ? row.id : null);
+    const unambiguous = exact && markers.size === 1 && (previous === undefined || previous === row.id);
+    index.markerOwners.set(marker, unambiguous ? row.id : null);
   }
   if (!validMarkers || !orderName || !day || !dateDay(row.updatedAt) || (sourceIdentifier?.trim() && !source)) return false;
   for (const key of [...numberKeys(orderName), ...numberKeys(source)]) if (key && !OWN_TAG.test(key)) index.numbers.add(key);
@@ -100,7 +114,7 @@ export async function loadShopifyOrderIndex({query = adminQuery, shop, origin, s
   if (origin !== source.origin + source.pathname.replace(/\/+$/, '')) {
     throw Error('Verify the WooCommerce connection before auditing historical orders.');
   }
-  const index = {markerOwners: new Map(), numbers: new Set(), money: new Set(), complete: true, markersComplete: true};
+  const index = identityIndex();
   const options = {query, shop, stop, progress};
   const snapshot = await scanShopifyOrderCensus(options, index);
   async function classify(row, expectedHash) {
@@ -123,4 +137,70 @@ export async function loadShopifyOrderIndex({query = adminQuery, shop, origin, s
     return current.fingerprint;
   }
   return {...snapshot, classify, hasCandidate: async (row, hash) => (await classify(row, hash)).candidate, verify};
+}
+
+function* identityEvidence(index) {
+  for (const [marker, owner] of index.markerOwners) yield [owner ? 'marker' : 'marker_conflict', marker, owner || ''];
+  for (const number of index.numbers) yield ['legacy_number', number, ''];
+  for (const amount of index.money) yield ['legacy_day_amount', amount, ''];
+}
+
+export function compareEvidence(left, right) {
+  for (let i = 0; i < left.length; i++) {
+    if (left[i] < right[i]) return -1;
+    if (left[i] > right[i]) return 1;
+  }
+  return 0;
+}
+
+export async function prepareShopifyOrderIdentityCsv({query = adminQuery, stop = () => false, progress = () => {}} = {}) {
+  const checkStop = () => { if (stop()) throw Error('Order audit stopped.'); };
+  checkStop();
+  const {shop} = await query(SHOP) || {};
+  if (!/^gid:\/\/shopify\/Shop\/[1-9]\d*$/.test(shop?.id || '')) {
+    throw Error('Verify the Shopify store before auditing historical orders.');
+  }
+  const scan = (phase, collect) => scanShopifyOrderCensus({query, shop, stop, progress:(done,total) => progress({phase,done,total})}, collect);
+  const index = identityIndex();
+  const snapshot = await scan('destination', index);
+  if (!index.complete || !index.markersComplete) throw Error('Shopify returned incomplete historical order evidence.');
+  if ((await scan('verify')).fingerprint !== snapshot.fingerprint) {
+    throw Error('The Shopify historical order evidence changed during the audit.');
+  }
+
+  const sourceMarkers = index.markerOwners.size;
+  const conflicts = [...index.markerOwners.values()].filter(owner => !owner).length;
+  const evidence = [...identityEvidence(index)];
+  for (const batch of batches(evidence,128)) {
+    checkStop();
+    await Promise.all(batch.map(async tuple => {
+      const [type, key] = tuple;
+      if (type.startsWith('legacy_')) tuple[1] = await fingerprint([type,key]);
+    }));
+  }
+  checkStop();
+  evidence.sort(compareEvidence);
+  const metadata = {shopify_domain:shop.myshopifyDomain, snapshot_sha256:snapshot.fingerprint, shopify_orders:snapshot.count,
+    evidence_rows:evidence.length, evidence_sha256:await fingerprint(evidence)};
+  checkStop();
+  evidence.unshift(['snapshot', '', '']);
+  const files = [];
+  function writePart(rows) {
+    const csv = exportCsv(rows);
+    const bytes = utf8(csv).length;
+    if (bytes > FILE_BYTES) {
+      if (rows.length === 1) throw Error('An order identity row exceeds the CSV size limit.');
+      const midpoint = Math.ceil(rows.length / 2);
+      writePart(rows.slice(0, midpoint));
+      writePart(rows.slice(midpoint));
+      return;
+    }
+    files.push({name:`${EXPORT_FILENAME}-${files.length + 1}.csv`, rows:rows.length, bytes, csv});
+  }
+  for (const batch of batches(evidence,2500)) {
+    checkStop();
+    writePart(batch.map(([record_type, evidence_key, shopify_order_id]) => ({...metadata, record_type, evidence_key, shopify_order_id})));
+  }
+  checkStop();
+  return {files, orderIdentity:{shopifyOrders:snapshot.count, sourceMarkers, conflicts}};
 }

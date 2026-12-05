@@ -418,7 +418,7 @@ try{
        else if((orderAction||isOrderAuditFixture())&&query.startsWith('query StoreCloneOrderIndexCount')){
          data={shop:auditShop,ordersCount:exactOne,currentAppInstallation:{id:'gid://shopify/AppInstallation/1',accessScopes:historicalScopes}};
        }
-       else if(orderAction&&query.startsWith('query StoreCloneOrderReferenceShop')){
+       else if(orderAction&&(query.startsWith('query StoreCloneOrderReferenceShop')||query.startsWith('query StoreCloneOrderIdentityShop'))){
          data={shop:auditShop};
        }
        else if(orderAction&&query.startsWith('query StoreCloneOrderReferenceTargets')){
@@ -2369,6 +2369,20 @@ try{
  assert.equal(await feeDownload.count(),0);
  await page.evaluate(()=>sessionStorage.removeItem('mock-fee-census'));
  assert.equal(await page.evaluate(()=>window.__closed),true);
+ await page.goto(base+'/order-audit');
+ await page.locator('s-admin-action[heading="StoreClone order audit"]').waitFor({state:'attached'});
+ await field('Orders to audit','shopify-identities');
+ assert.equal(await page.getByText('Unlock saved connection',{exact:true}).count(),0);
+ await action('Audit Shopify order identities');
+ await page.getByText('Shopify orders verified · 1. Source markers · 1. Conflicts · 0.',{exact:true}).waitFor({state:'attached'});
+ const identityDownload=page.locator('s-button[download]').filter({hasText:'Download Shopify order identities CSV'});
+ const identityRows=await csvRows(identityDownload);
+ assert.equal(identityRows.filter(row=>row.record_type==='snapshot').length,1);
+ assert.deepEqual(identityRows.filter(row=>row.record_type==='marker').map(row=>[row.evidence_key,row.shopify_order_id]),[[auditTag,'gid://shopify/Order/73']]);
+ assert.ok(identityRows.every(row=>row.shopify_domain==='destination.myshopify.com'&&/^[a-f0-9]{64}$/.test(row.snapshot_sha256)&&/^[a-f0-9]{64}$/.test(row.evidence_sha256)));
+ assert.doesNotMatch(JSON.stringify(identityRows),/fixture-buyer@example\.com|Private fixture|"#73"|"10\.00"/);
+ assert.deepEqual(await page.evaluate(()=>({source:window.__orderSourceReads,writes:window.__writes})),{source:[],writes:[]});
+ await action('Close');
  await page.goto(base+'/order-contact-recovery');
  const recoveryPanel=page.locator('s-admin-action[heading="Recover WooCommerce order contacts"]');
  await recoveryPanel.waitFor({state:'attached'});
