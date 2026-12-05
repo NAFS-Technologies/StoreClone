@@ -60,8 +60,8 @@ async function fixture(orderCount=2){
   const defaultAddress=nativeAddress({...shipping,id:gid('MailingAddress',100),phone:otherPhone,address1:'Private Recovery Profile Road'});
   const customer={id:customerId,updatedAt:before,firstName:'Jordan',lastName:'Synthetic',tags:[],defaultEmailAddress:{emailAddress:email},
     defaultPhoneNumber:{phoneNumber:otherPhone},defaultAddress:{id:defaultAddress.id},addressesV2:page([defaultAddress]),wooDistricts:null};
-  const state={shop:{...shop},scopes,rejectField:null,afterClaim:()=>{},afterWrite:()=>{},onInvariantRead:()=>{}};
-  const wooReads=[],writes=[],journalWrites=[];
+  const state={shop:{...shop},scopes,rejectField:null,afterClaim:()=>{},afterWrite:()=>{},onContactRead:nodes=>nodes,onInvariantRead:()=>{}};
+  const wooReads=[],writes=[],writeOptions=[],journalWrites=[];
   let journal=null,revision=0;
   const fetcher=async(input,options)=>{
     const {origin,pathname,searchParams:params}=new URL(input);
@@ -75,12 +75,12 @@ async function fixture(orderCount=2){
     return Response.json(rows,{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':String(Number(!!rows.length))}});
   };
   const readOrder=id=>orders.find(order=>order.id===id)??null;
-  const query=async(document,variables)=>{
+  const query=async(document,variables,options)=>{
     const name=/^(query|mutation) (\w+)/.exec(document)?.[2];
     switch(name){
       case 'HistoryPermissions': return {shop:{...state.shop},currentAppInstallation:{id:appId,accessScopes:scopes}};
       case 'StoreCloneContactRecoveryPermissions': return {shop:{...state.shop},currentAppInstallation:{accessScopes:state.scopes}};
-      case 'StoreCloneOrderContactOrders': return {nodes:structuredClone(variables.ids.map(id=>contactNode(readOrder(id))))};
+      case 'StoreCloneOrderContactOrders': return {nodes:structuredClone(state.onContactRead(variables.ids.map(id=>contactNode(readOrder(id)))))};
       case 'StoreCloneContactRecoveryInvariant':
         state.onInvariantRead(variables.id);
         return {order:structuredClone(invariantNode(readOrder(variables.id)))};
@@ -117,6 +117,7 @@ async function fixture(orderCount=2){
         assert.ok(journal&&JSON.parse(journal.value).pending,'A history CAS must precede any contact update');
         assert.deepEqual(patch[field],field==='phone'?phone:shipping);
         writes.push(structuredClone(variables.input));
+        writeOptions.push(options);
         if(state.rejectField===field)return {orderUpdate:{order:null,userErrors:[{field:[field],message:'Synthetic rejected field'}]}};
         native[field]=field==='phone'?phone:nativeAddress(shipping);
         native.updatedAt=after;
@@ -133,7 +134,7 @@ async function fixture(orderCount=2){
   };
   const preview=options=>previewOrderContactRecovery(conn,{query,fetcher,loadReferences,...options});
   const apply=(plan,selections=[{sourceId:41,fields:['phone']}],options={})=>applyOrderContactRecovery(plan,conn,{query,fetcher,loadReferences,selections,confirmed:true,...options});
-  return {orders,sources,customer,state,writes,wooReads,journalWrites,preview,apply};
+  return {orders,sources,customer,state,writes,writeOptions,wooReads,journalWrites,preview,apply};
 }
 
 test('recovery only updates the selected field and exact replay does not write again',async()=>{
@@ -307,6 +308,39 @@ test('a rejected shipping update preserves verified phone recovery and never com
   assert.equal(result.uncertain,false);
   assert.equal(f.journalWrites.at(-1).pending,null);
   assert.doesNotMatch(JSON.stringify(result),contactData);
+});
+
+test('contact recovery verifies a delayed commit with read-only retries even after a lost mutation reply',async()=>{
+  const f=await fixture(),plan=await f.preview();
+  const stale=contactNode(structuredClone(f.orders[0]));
+  let readbacks=0;
+  f.state.afterWrite=()=>{throw Error('Synthetic lost mutation reply');};
+  f.state.onContactRead=nodes=>{
+    if (!f.writes.length) return nodes;
+    readbacks++;
+    if (readbacks===1) throw Error(email);
+    if (readbacks===2) return [stale];
+    return nodes;
+  };
+  const result=await f.apply(plan);
+  assert.deepEqual(result,{results:[{sourceId:41,fields:{phone:'verified'}}],stopped:false,uncertain:false});
+  assert.equal(readbacks,3);
+  assert.deepEqual(f.writes,[{id:f.orders[0].id,phone}]);
+  assert.deepEqual(f.writeOptions,[{retryThrottles:false}]);
+  assert.equal(f.journalWrites.at(-1).pending,null);
+  assert.doesNotMatch(JSON.stringify(result),contactData);
+});
+
+test('unchanged post-mutation readback without an explicit rejection keeps the claim and stops the batch',async()=>{
+  const f=await fixture(),plan=await f.preview();
+  let readbacks=0;
+  f.state.afterWrite=order=>{order.phone=null;order.updatedAt=before;};
+  f.state.onContactRead=nodes=>{if (f.writes.length) readbacks++;return nodes;};
+  const result=await f.apply(plan,[{sourceId:41,fields:['phone']},{sourceId:42,fields:['phone']}]);
+  assert.equal(readbacks,3);
+  assert.deepEqual(result,{results:[{sourceId:41,fields:{phone:'review'},reason:'write_unverified'}],stopped:true,uncertain:true});
+  assert.deepEqual(f.writes,[{id:f.orders[0].id,phone}]);
+  assert.ok(f.journalWrites.at(-1).pending);
 });
 
 test('an altered invariant after a native write stays uncertain and halts remaining selections',async()=>{

@@ -1,7 +1,7 @@
 import {adminQuery} from '../../app-home/src/admin.js';
 import {readHistoryLock,writeHistoryLock} from '../../app-home/src/additional.js';
 import {normalizeOrder,normalizedPhone} from '../../app-home/src/history-normalize.js';
-import {fingerprint,positiveId} from '../../app-home/src/values.js';
+import {fingerprint,positiveId,sleep} from '../../app-home/src/values.js';
 import {wooRead} from '../../app-home/src/woo.js';
 import {readImportedOrderReferences} from '../../order-audit/src/imported-order-source.js';
 import {orderAuditRevision,prepareImportedOrderAuditCsv,readReferenceBatch} from '../../order-audit/src/order-audit.js';
@@ -12,6 +12,7 @@ const UPDATE = 'mutation StoreCloneOrderContactRecovery($input:OrderInput!){orde
 const PERMISSIONS = 'query StoreCloneContactRecoveryPermissions{shop{myshopifyDomain currencyCode} currentAppInstallation{accessScopes{handle}}}';
 const KEYS = {phone:'buyer_phone',shippingAddress:'shipping_address'};
 const FIELDS = Object.keys(KEYS);
+const READBACK_DELAYS = [0,150,450];
 const review = (fields,reason) => ({fields:Object.fromEntries(fields.map(field => [field,'review'])),reason});
 
 async function destination(query,expected) {
@@ -69,14 +70,22 @@ function matchesField(field,expected,actual) {
 }
 
 async function saveField(query,field,expected,current,invariants,includeShipping) {
+  const protectedProof=await fingerprint(comparableOrder(current,[field]));
   let response;
-  try { response=(await query(UPDATE,{input:{id:current.id,[field]:expected}})).orderUpdate; }
+  try { response=(await query(UPDATE,{input:{id:current.id,[field]:expected}},{retryThrottles:false})).orderUpdate; }
   catch { /* Shopify can commit an update even if its reply is lost. */ }
-  const [after]=await readOrderContactNodes(query,[current.id]);
-  if (after?.id!==current.id || await fingerprint(comparableOrder(after,[field]))!==await fingerprint(comparableOrder(current,[field])) ||
-      (await orderContactInvariants(query,after,includeShipping)).proof!==invariants.proof) return {uncertain:true};
-  if (matchesField(field,expected,after[field])) return {after,status:'verified'};
-  if (response?.order===null && response.userErrors?.length && await fingerprint(current)===await fingerprint(after)) return {after,status:'review'};
+  for (const delay of READBACK_DELAYS) {
+    if (delay) await sleep(delay);
+    try {
+      const [after]=await readOrderContactNodes(query,[current.id]);
+      if (!after) continue;
+      if (after.id!==current.id || await fingerprint(comparableOrder(after,[field]))!==protectedProof ||
+          (await orderContactInvariants(query,after,includeShipping)).proof!==invariants.proof) return {uncertain:true};
+      if (matchesField(field,expected,after[field])) return {after,status:'verified'};
+      if (after[field]!==current[field]) return {uncertain:true};
+      if (response?.order===null && response.userErrors?.length && await fingerprint(current)===await fingerprint(after)) return {after,status:'review'};
+    } catch { /* Retry reads only when Shopify could not provide a complete proof. */ }
+  }
   return {uncertain:true};
 }
 
