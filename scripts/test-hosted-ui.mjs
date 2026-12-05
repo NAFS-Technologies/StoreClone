@@ -593,6 +593,18 @@ try{
          ? {...customerAuditProfile,defaultAddress:{id:customerAuditProfile.addressesV2.nodes[0].id}} : customerAuditProfile;
         data={nodes:[profile]};
        }
+       else if(additionalAction&&sessionStorage.getItem('mock-customer-selection-preview')==='exact'&&query.startsWith('mutation HistoryCustomerCreate')){
+        const {input}=variables;
+        const districts=input.metafields?.[0];
+        if(input.email!=='selection-only@example.test'||input.addresses?.length!==1||input.addresses[0].provinceCode||
+           districts?.namespace!=='$app'||districts?.key!=='woo_address_districts')throw Error('Unexpected selected customer write');
+        const address={...input.addresses[0],id:'gid://shopify/MailingAddress/501'};
+        customer={id:'gid://shopify/Customer/501',firstName:input.firstName,lastName:input.lastName,tags:input.tags,
+         defaultEmailAddress:{emailAddress:input.email},addressesV2:closedPage([address]),defaultAddress:{id:address.id},
+         wooDistricts:{jsonValue:JSON.parse(districts.value)}};
+        writes.push({customer:203});
+        data={customerCreate:{customer:{id:customer.id},userErrors:[]}};
+       }
        else if(query.startsWith('mutation HistoryCustomerCreate')){const input=variables.input;writes.push({customer:true});customer={id:'gid://shopify/Customer/1',firstName:input.firstName,lastName:input.lastName,tags:input.tags,defaultEmailAddress:{emailAddress:input.email},addressesV2:{nodes:input.addresses,pageInfo:{hasNextPage:false}}};data={customerCreate:{customer:{id:customer.id},userErrors:[]}}}
        else if(query.startsWith('query StockLocations'))data={locations:{
         nodes:catalogAction||exactMappedPreview?[{id:warehouse,name:'Audit warehouse',isActive:true},{id:'gid://shopify/Location/45',name:'Other warehouse',isActive:true}]:
@@ -816,8 +828,17 @@ try{
        const params=new URL(url).searchParams,per=Number(params.get('per_page')),page=Number(params.get('page'));
        const billing=customerAction||districtAction?{address_1:'District Fixture Road',city:'Dhaka',country:'BD',state:'BD-13',postcode:'1207'}:{};
        let rows=[{id:1,email:'fixture@example.com',first_name:'Test',last_name:'Person',billing,shipping:{}}];
-       if(additionalAction&&sessionStorage.getItem('mock-customer-selection-preview')==='yes'){
-        rows.push({id:203,email:'selection-only@example.test',first_name:'Private selection fixture',last_name:'Person',billing:{},shipping:{}});
+       const customerSelection=additionalAction&&sessionStorage.getItem('mock-customer-selection-preview');
+       if(customerSelection){
+        const billing=customerSelection==='exact'?{address_1:'District Fixture Road',city:'Dhaka',country:'BD',state:'BD-13',postcode:'1207'}:{};
+        rows.push({id:203,email:'selection-only@example.test',first_name:'Private selection fixture',last_name:'Person',billing,shipping:{}});
+        const include=params.get('include');
+        (window.__customerSelectionReads??=[]).push([include,page,opts.cache]);
+        if(customerSelection==='exact'){
+         if(include!=='1,203'||page!==1||opts.cache!=='no-store')throw Error('Exact customer preview must read only the requested WooCommerce IDs');
+         rows.push({id:309,email:'unselected@example.test',billing:{},shipping:{}});
+         rows=rows.filter(({id})=>include.split(',').includes(String(id)));
+        }
        }
        if(customerAction&&sessionStorage.getItem('mock-customer-page-address-detail')==='yes'){
         if(page!==1||per!==100||params.get('order')!=='asc'||params.has('_fields'))throw Error('Detailed customer audit scanned outside the exact source page');
@@ -1421,7 +1442,21 @@ try{
  assert.equal(await page.locator('s-checkbox[label="Keep Bangladesh district metadata"]').evaluate(el=>el.checked),false);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await page.evaluate(()=>sessionStorage.setItem('mock-customer-selection-preview','yes'));
+ const customerIdsLabel='WooCommerce customer IDs';
+ const customerIdsField=page.locator(`s-text-area[label="${customerIdsLabel}"]`);
+ const sourcePageField=page.locator('s-number-field[label="Source page (100 records)"]');
+ assert.equal(await customerIdsField.count(),1);
+ assert.equal(await sourcePageField.count(),1);
+ await field(customerIdsLabel,'203, 203');
+ assert.equal(await sourcePageField.count(),0);
+ assert.equal(await page.locator('s-checkbox[label="Demo: five records"]').count(),0);
+ await action('Preview selected customers');
+ assert.equal(await customerIdsField.getAttribute('error'),'Enter up to 50 different WooCommerce customer IDs.');
+ assert.deepEqual(await page.evaluate(()=>window.__customerSelectionReads||[]),[]);
+ await field(customerIdsLabel,'  ');
+ assert.equal(await sourcePageField.count(),1);
  await action('Scan source page');
+ assert.deepEqual(await page.evaluate(()=>window.__customerSelectionReads.map(([include,page])=>[include,page])),[[null,1]]);
  const customerReview=page.locator('s-section[heading="Review migration batch"]');
  await customerReview.waitFor({state:'attached'});
  const firstCustomer='Record 1 · WooCommerce customer 1 — eligible';
@@ -1445,6 +1480,30 @@ try{
  assert.deepEqual(await customerOptions.evaluateAll(rows=>rows.map(row=>row.checked)),[false,true]);
  assert.equal(await importCustomers.evaluate(el=>el.disabled),true);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await action('Discard preview');
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await page.evaluate(()=>sessionStorage.setItem('mock-customer-selection-preview','exact'));
+ await field('Demo: five records',true);
+ await field('Keep Bangladesh district metadata',true);
+ await field(customerIdsLabel,'203\n1');
+ await action('Preview selected customers');
+ await customerReview.getByText('2 selected source customers',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__customerSelectionReads.slice(1)),[['1,203',1,'no-store']]);
+ assert.deepEqual(await customerOptions.evaluateAll(rows=>rows.map(row=>row.checked)),[true,true]);
+ assert.doesNotMatch(await customerReview.evaluate(el=>el.outerHTML),/309|Private selection fixture|@example\./);
+ assert.equal(await importCustomers.evaluate(el=>el.disabled),true);
+ await field(firstCustomer,false);
+ await field(customerConfirmation,true);
+ assert.deepEqual(await customerOptions.evaluateAll(rows=>rows.map(row=>row.checked)),[false,true]);
+ assert.equal(await importCustomers.evaluate(el=>el.disabled),false);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await action('Import selected records');
+ const customerResults=page.locator('s-section[heading="Results"]');
+ await customerResults.getByText('1 saved · 0 skipped · 1 review',{exact:true}).waitFor({state:'attached'});
+ await customerResults.getByText('Record 2 · Saved · District in metadata. Review the native address.',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await customerResults.locator('s-link').getAttribute('href'),'shopify:admin/customers/501');
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[{customer:203}]);
  await page.evaluate(()=>sessionStorage.removeItem('mock-customer-selection-preview'));
  await page.goto(base+'/customer-audit');
  await page.locator('s-admin-action[heading="StoreClone customer audit"]').waitFor({state:'attached'});
