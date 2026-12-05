@@ -46,6 +46,7 @@ const CREATE_COLLECTION = `mutation CreateCollection($collection: CollectionCrea
     userErrors { field message }
   }
 }`;
+export {CREATE_COLLECTION,collectionSources};
 
 export async function adminQuery(query, variables, {retryThrottles = true} = {}) {
   for (let attempt = 0; attempt < 5; attempt++) {
