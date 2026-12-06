@@ -37,6 +37,8 @@ Open **Products → More actions → StoreClone link products by Woo ID** to pre
 
 For exact product IDs, **Check products with a different Shopify handle** can find a candidate when Shopify has no product at the WooCommerce handle. StoreClone checks the title, the complete variant set and options, matching source barcodes where present, and exact SKU ownership in both catalogs. The preview shows both handles for confirmation. Saving records the source identity and preserves the Shopify product fields.
 
+In the same action, choose **Fill missing short descriptions** to preview up to 25 exact WooCommerce product IDs. Select and confirm the fields to save. StoreClone rechecks the product links and creates only missing `woocommerce.short_description` metafields. Existing values that differ are held for review.
+
 Select **Shopify storefront** as the source platform for a comparison to a public Shopify source. The report separates exact source links, legacy candidates, and the source catalog outside the observed import footprint. It can check members of corresponding collections. Public data leaves exact stock, hidden records, native video and image byte identity unverified.
 
 For WooCommerce, **Include product redirects** verifies stored Shopify paths and targets for current mapped product permalinks. Public redirect delivery and historical plugin rules are outside the comparison.

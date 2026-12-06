@@ -67,6 +67,7 @@ try{
    const catalogAction=location.pathname==='/catalog-audit';
    let cutoverHeadReads=0;
    const targetedLinkAction=location.pathname==='/targeted-product-links';
+   const shortDescriptionFixture=targetedLinkAction&&sessionStorage.getItem('mock-short-description-repair')==='yes';
    const additionalAction=location.pathname==='/additional-data-action';
    const historyFixture=JSON.parse(sessionStorage.getItem('mock-migration-history')||'null');
    if(historyFixture){fullRun=historyFixture;fullDigest='migration-history-start'}
@@ -145,6 +146,12 @@ try{
    const legacy={id:'gid://shopify/Product/87',handle:targetedLinkAction?'shopify-legacy-cream':linkSource.slug,title:linkSource.name,descriptionHtml:'',vendor:'',productType:'',updatedAt:'before',metafield:shippingFixture||exactMappedPreview?{value:JSON.stringify(['https://source.example.com','woo:87'])}:null,variants:{nodes:[linkVariant],pageInfo:{hasNextPage:false}}};
    const draftRedirect={id:'gid://shopify/Product/89',handle:'draft-cream',status:'DRAFT',metafield:{value:JSON.stringify(['https://source.example.com','woo:89'])}};
    const auditShop={...shop,id:'gid://shopify/Shop/1'},catalogStamp='2026-11-29T08:00:00Z';
+   const shortDescriptionSources=[411,412].map((id,index)=>({id,status:'publish',date_modified_gmt:'2026-11-29T08:00:00',
+    short_description:index===0?'<p>First approved excerpt.</p>':'<p>Second approved excerpt.</p>'}));
+   const shortDescriptionTargets=shortDescriptionSources.map(({id})=>({
+    id:'gid://shopify/Product/9'+id,handle:'short-description-'+id,status:'ACTIVE',
+    metafield:{value:JSON.stringify(['https://source.example.com','woo:'+id])},shortDescription:null,
+   }));
    const warehouse='gid://shopify/Location/44',inventoryItem='gid://shopify/InventoryItem/87';
    const mappedStock=new Map([[inventoryItem,2],['gid://shopify/InventoryItem/88',4]]);
    const mappedVariations=[];
@@ -318,6 +325,7 @@ try{
          targetedLinks.mutations.push({name:/^mutation (\w+)/.exec(query)?.[1],fields:variables.fields});
          if(!/^mutation StoreCloneLinkSource\b/.test(query)&&
             !/^mutation StoreCloneEnableDuplicateTracking\b/.test(query)&&
+            !(shortDescriptionFixture&&/^mutation StoreCloneSaveShortDescriptions\b/.test(query))&&
             !(/^mutation WriteAppField\b/.test(query)&&variables.fields?.[0]?.key==='history_pending_v1'))throw Error('Targeted links admitted an unrelated write');
        }
        if(catalogAction&&/^query StoreClone(?:Catalog|Collection|Redirect|StockAudit|TargetedStock|StockTracking)/.test(query))catalogReads.push({name:/^query (\w+)/.exec(query)[1],variables});
@@ -617,7 +625,7 @@ try{
         pageInfo:{hasNextPage:false}
        }};
        else if(query.startsWith('query ProductHandles'))data={products:{nodes:isCollectionFixture()?collectionProducts:isOrderAuditFixture()?[orderCatalogProduct]:
-        targetedLinkAction?[legacy,...correctionGroups.flatMap(({variants})=>variants.map(row=>row.product))]:exactRedirectPreview?[legacy,draftRedirect]:isLinkFixture()?[legacy]:[],pageInfo:{hasNextPage:false}}};
+        shortDescriptionFixture?shortDescriptionTargets:targetedLinkAction?[legacy,...correctionGroups.flatMap(({variants})=>variants.map(row=>row.product))]:exactRedirectPreview?[legacy,draftRedirect]:isLinkFixture()?[legacy]:[],pageInfo:{hasNextPage:false}}};
        else if(exactRedirectPreview&&query.startsWith('query HistoryRedirectProduct')){
         if(!['id:87 published_status:published','id:89 published_status:published'].includes(variables.q))throw Error('Unexpected published redirect target lookup');
         data={products:{nodes:variables.q.startsWith('id:87 ')?[{...legacy,status:'ACTIVE'}]:[],pageInfo:{hasNextPage:false}}};
@@ -686,6 +694,26 @@ try{
        else if(targetedLinkAction&&query.startsWith('query StoreCloneDuplicateTrackingScope')){
          data={shop:{id:auditShop.id,myshopifyDomain:auditShop.myshopifyDomain},
           currentAppInstallation:{id:correctionInstall,accessScopes:[{handle:'write_inventory'},{handle:'write_products'}]}};
+       }
+       else if(shortDescriptionFixture&&query.startsWith('query StoreCloneShortDescriptionScope')){
+        data={shop:{id:auditShop.id,myshopifyDomain:auditShop.myshopifyDomain},
+         currentAppInstallation:{id:'gid://shopify/AppInstallation/1',accessScopes:[{handle:'write_products'}]}};
+       }
+       else if(shortDescriptionFixture&&query.startsWith('query StoreCloneShortDescriptionTargets')){
+        const ids=variables.ids;
+        if(!Array.isArray(ids)||!['gid://shopify/Product/9411','gid://shopify/Product/9411,gid://shopify/Product/9412'].includes(ids.join()))
+         throw Error('Unexpected Shopify short-description selection');
+        data={nodes:ids.map(id=>shortDescriptionTargets.find(target=>target.id===id))};
+       }
+       else if(shortDescriptionFixture&&query.startsWith('mutation StoreCloneSaveShortDescriptions')){
+        const [field]=variables.fields??[],target=shortDescriptionTargets[0];
+        if(variables.fields?.length!==1||Object.keys(field??{}).length!==6||field.ownerId!==target.id||
+           field.namespace!=='woocommerce'||field.key!=='short_description'||field.type!=='multi_line_text_field'||
+           field.value!=='First approved excerpt.'||field.compareDigest!==null||target.shortDescription!==null)
+         throw Error('Unexpected short-description write');
+        target.shortDescription={type:field.type,value:field.value};
+        writes.push(field);
+        data={metafieldsSet:{metafields:[{owner:{id:target.id},namespace:field.namespace,key:field.key,...target.shortDescription}],userErrors:[]}};
        }
        else if(targetedLinkAction&&query.startsWith('query StoreCloneLinkedStockScope')){
          if(variables.id!==warehouse)throw Error('Unexpected linked stock location');
@@ -1073,6 +1101,17 @@ try{
        {id:2,name:'Other catalog category',slug:'other-catalog-category'},
      ]),{status:200,headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
      if(url.includes('/wp-json/wc/v3/products')){
+       if(shortDescriptionFixture){
+        const {pathname,searchParams,origin}=new URL(url),include=searchParams.get('include');
+        if(origin!=='https://source.example.com'||pathname!=='/wp-json/wc/v3/products'||opts.method!=='GET'||opts.cache!=='no-store'||
+           opts.credentials!=='omit'||opts.redirect!=='error'||!['411,412','411'].includes(include)||
+           searchParams.get('per_page')!=='25'||searchParams.get('page')!=='1'||searchParams.get('orderby')!=='id'||
+           searchParams.get('order')!=='asc'||searchParams.get('status')!=='publish'||
+           searchParams.get('_fields')!=='id,status,date_modified_gmt,short_description')throw Error('Unexpected WooCommerce short-description scope');
+        targetedLinks.includes.push(include);
+        const rows=shortDescriptionSources.filter(row=>include.split(',').includes(String(row.id)));
+        return Response.json(rows,{status:200,headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':'1'}});
+       }
        const fixture=sessionStorage.getItem('mock-source-changed')==='yes'?{...linkSource,virtual:true}:linkSource;
        if(exactMappedPreview){
          const {pathname,searchParams,origin}=new URL(url);
@@ -1946,6 +1985,55 @@ try{
   ownerId:groupedProductId,namespace:'$app',key:'storeclone_source_identity',type:'json',compareDigest:null,value:groupedProductMarker,
  }]}]);
  await page.evaluate(()=>sessionStorage.removeItem('mock-retained-groups'));
+ await action('Close');
+ assert.equal(await page.evaluate(()=>window.__closed),true);
+ await page.evaluate(()=>sessionStorage.setItem('mock-short-description-repair','yes'));
+ await page.reload();await heading('Link WooCommerce products by ID');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await field('Task','short-descriptions');
+ await heading('Fill missing short descriptions');
+ await field('WooCommerce product IDs','412, 411');
+ await action('Preview short descriptions');
+ const shortDescriptions=page.locator('s-admin-action[heading="Fill missing short descriptions"]');
+ const shortReview=shortDescriptions.locator('s-section[heading="Review short descriptions"]');
+ await shortReview.getByText('2 ready · 0 already present · 0 source empty · 0 need review',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await shortReview.locator('s-paragraph').allTextContents(),['First approved excerpt.','Second approved excerpt.']);
+ const selectAllDescriptions='Select all ready products';
+ const firstDescription='WooCommerce product 411 · Shopify product 9411';
+ const secondDescription='WooCommerce product 412 · Shopify product 9412';
+ const confirmDescriptions='I confirm the selected short descriptions and Shopify destination';
+ const selectedDescriptions=shortReview.locator(`s-checkbox[label="${firstDescription}"],s-checkbox[label="${secondDescription}"]`);
+ const saveDescriptions=shortDescriptions.getByText('Save selected short descriptions',{exact:true});
+ assert.deepEqual(await selectedDescriptions.evaluateAll(rows=>rows.map(row=>row.checked)),[false,false]);
+ assert.equal(await saveDescriptions.evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>window.__targetedLinks),{includes:['411,412'],mutations:[],readback:[]});
+ await field(selectAllDescriptions,true);
+ assert.deepEqual(await selectedDescriptions.evaluateAll(rows=>rows.map(row=>row.checked)),[true,true]);
+ await field(secondDescription,false);
+ assert.deepEqual(await selectedDescriptions.evaluateAll(rows=>rows.map(row=>row.checked)),[true,false]);
+ assert.equal(await saveDescriptions.evaluate(el=>el.disabled),true);
+ await field(confirmDescriptions,true);
+ await action('Save selected short descriptions');
+ const shortResult=shortDescriptions.locator('s-section[heading="Short description results"]');
+ await shortResult.getByText('1 saved · 0 already present',{exact:true}).waitFor({state:'attached'});
+ await shortResult.getByText(firstDescription+' · Saved',{exact:true}).waitFor({state:'attached'});
+ const expectedDescriptionWrite={ownerId:'gid://shopify/Product/9411',namespace:'woocommerce',key:'short_description',
+  type:'multi_line_text_field',value:'First approved excerpt.',compareDigest:null};
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[expectedDescriptionWrite]);
+ assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.mutations),
+  [{name:'StoreCloneSaveShortDescriptions',fields:[expectedDescriptionWrite]}]);
+ await action('Preview short descriptions');
+ await shortReview.getByText('1 ready · 1 already present · 0 source empty · 0 need review',{exact:true}).waitFor({state:'attached'});
+ await shortReview.getByText(firstDescription+' · Already present',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await selectedDescriptions.evaluateAll(rows=>rows.map(row=>row.checked)),[false]);
+ assert.equal(await saveDescriptions.evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.includes),['411,412','411','411,412']);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[expectedDescriptionWrite]);
+ assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.mutations),
+  [{name:'StoreCloneSaveShortDescriptions',fields:[expectedDescriptionWrite]}]);
+ await page.evaluate(()=>sessionStorage.removeItem('mock-short-description-repair'));
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);
  await page.goto(base+'/catalog-audit');

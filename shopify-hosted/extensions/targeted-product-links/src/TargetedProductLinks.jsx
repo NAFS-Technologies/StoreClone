@@ -5,6 +5,7 @@ import {exportCsv} from '../../app-home/src/history-normalize.js';
 import {csvDownloadUrl} from '../../app-home/src/workspace.js';
 import {DuplicateStockCorrection} from './DuplicateStockCorrection.jsx';
 import {LinkedStockRepair} from './LinkedStockRepair.jsx';
+import {ShortDescriptionRepair} from './ShortDescriptionRepair.jsx';
 import {applyDuplicateStockBatch,parseDuplicateStockBatch,previewDuplicateStockBatch,previewRetainedProductBatch} from './duplicate-stock-batch.js';
 import {applyRetainedProductGroup} from './duplicate-stock-correction.js';
 import {applyProductLinks,parseProductLinkIds,parseProductLinkPage,previewProductLinks,productLinkReviewText} from './targeted-product-links.js';
@@ -156,7 +157,8 @@ function TargetedProductLinks(){
 
  const retainedLink=task==='retain';
  const linkedRepair=task==='linked-stock';
- return <s-admin-action heading={task==='link'?'Link WooCommerce products by ID':linkedRepair?'Repair linked stock':stockBatch?'Correct duplicate stock in bulk':retainedBatch?'Verify retained products':retainedLink?
+ const shortDescriptions=task==='short-descriptions';
+ return <s-admin-action heading={task==='link'?'Link WooCommerce products by ID':linkedRepair?'Repair linked stock':shortDescriptions?'Fill missing short descriptions':stockBatch?'Correct duplicate stock in bulk':retainedBatch?'Verify retained products':retainedLink?
   'Link retained product after correction':'Correct duplicate stock tracking'}>
   <s-stack gap="base">
    {task==='link'&&<s-paragraph>Preview matches, then save the WooCommerce source identity on selected Shopify products.</s-paragraph>}
@@ -170,6 +172,7 @@ function TargetedProductLinks(){
     }}>
      <s-option value="link">Link products</s-option>
      <s-option value="linked-stock">Repair linked stock</s-option>
+     <s-option value="short-descriptions">Fill missing short descriptions</s-option>
      <s-option value="correct">Correct duplicate stock tracking</s-option>
      <s-option value="stock-batch">Correct duplicate stock in bulk</s-option>
      <s-option value="retain-batch">Verify retained products</s-option>
@@ -308,6 +311,7 @@ function TargetedProductLinks(){
   {connection&&(task==='correct'||retainedLink)&&<DuplicateStockCorrection connection={connection}
    linkMode={retainedLink} running={running} stop={stop} onBusyChange={setCorrectionBusy}/>}
   {connection&&linkedRepair&&<LinkedStockRepair connection={connection} running={running} stop={stop} onBusyChange={setCorrectionBusy}/>}
+  {connection&&shortDescriptions&&<ShortDescriptionRepair connection={connection} running={running} stop={stop} onBusyChange={setCorrectionBusy}/>}
   {connection&&batch&&(selectedStockPairs?<s-button slot="primary-action" variant="primary" disabled={!!busy||!confirmed}
    onClick={applyStockBatch}>Enable tracking on selected duplicates</s-button>:
    selectedRetained?<s-button slot="primary-action" variant="primary" disabled={!!busy||!confirmed}
@@ -319,6 +323,6 @@ function TargetedProductLinks(){
    <s-button slot="primary-action" variant="primary" disabled={!!busy} loading={!!busy} onClick={preview}>
     {busy==='apply'?'Saving product links':'Preview product links'}
    </s-button>)}
-  <s-button slot="secondary-actions" disabled={batch&&busy==='apply'} onClick={()=>{stop.current=true;globalThis.shopify.close()}}>Close</s-button>
+  <s-button slot="secondary-actions" disabled={batch&&busy==='apply'||shortDescriptions&&correctionBusy} onClick={()=>{stop.current=true;globalThis.shopify.close()}}>Close</s-button>
  </s-admin-action>;
 }
