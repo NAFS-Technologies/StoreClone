@@ -18,10 +18,10 @@ const reply=(rows,{total=rows.length,status=200,headers={}}={})=>Response.json(r
 
 function fixture(count=3){
  const source=Array.from({length:count},(_,i)=>wooCustomer(i+101));
- const profiles=[],calls=[],reads=[],creates=[];
+ const profiles=[],calls=[],reads=[],creates=[],createOptions=[];
  let journal=null;
- const model={source,profiles,calls,reads,creates};
- const query=async(document,variables)=>{
+ const model={source,profiles,calls,reads,creates,createOptions};
+ const query=async(document,variables,options)=>{
   const operation=/^(?:query|mutation) (\w+)/.exec(document)?.[1];
   calls.push(operation);
   if(operation==='HistoryPermissions')return {shop,currentAppInstallation:{id:installation,accessScopes:[{handle:'write_customers'}]}};
@@ -44,6 +44,9 @@ function fixture(count=3){
   if(operation==='HistoryCustomerCreate'){
    const {input}=variables,id=customerId(1000+creates.length);
    creates.push(structuredClone(input));
+   createOptions.push(options);
+   const outcome=await model.createReply?.(input);
+   if(outcome!==undefined)return outcome;
    const profile=shopifyCustomerFixture(id,input);
    model.changeCreated?.(profile);
    profiles.push(profile);
@@ -187,6 +190,43 @@ test('failed exact customer address verification leaves the uncertain write clai
  assert.ok(m.journal().pending);
  await assert.rejects(m.apply(plan),/reconciliation/);
  assert.equal(m.creates.length,1);
+});
+
+const rejectedPhone=(...field)=>({customerCreate:{customer:null,userErrors:[{field}]}});
+
+test('a definitive exact customer phone rejection verifies absence and continues without resending',async()=>{
+ const m=fixture(),plan=await m.preview([101,102]),sequence=[];
+ m.lookup=nodes=>{sequence.push('owner');return {nodes,pageInfo:{hasNextPage:false}};};
+ m.createReply=()=>{sequence.push('create');return m.creates.length===1?rejectedPhone('phone'):undefined;};
+ const result=await m.apply(plan);
+ assert.deepEqual(result.map(row=>[row.position,row.status,row.id]),[[1,'review',undefined],[2,'created',customerId(1001)]]);
+ assert.ok(result[0].reason);
+ assert.doesNotMatch(JSON.stringify(result),/@example\.com|Billing Street|Shipping Street|\+880/);
+ assert.deepEqual(sequence,['owner','create','owner','owner','create']);
+ assert.deepEqual(m.createOptions,[{retryThrottles:false},{retryThrottles:false}]);
+ assert.deepEqual(m.journal().recent,[plan.records[1].token]);
+ assert.equal(m.journal().pending,null);
+});
+
+test('uncertain exact customer responses and owner evidence retain the claim without a retry',async t=>{
+ for(const [label,createReply] of [
+  ['transport failure',()=>{throw Error('fixture transport');}],
+  ['partial rejection',()=>({customerCreate:{customer:null,userErrors:[{field:['phone']},{}]}})],
+  ['unrecognized phone path',()=>rejectedPhone('input','phone')],
+  ['unrelated rejection',()=>rejectedPhone('input','email')],
+  ['returned customer alongside a phone error',()=>({customerCreate:{customer:{id:customerId(1000)},userErrors:[{field:['phone']}]}})],
+  ['late contact owner',async m=>{await m.existing(m.source[0],{linked:false});return rejectedPhone('phone');}],
+  ['late source marker owner',async m=>{await m.existing(m.source[0]);return rejectedPhone('phone');}],
+  ['unreadable owner probe',m=>{m.lookup=()=>{throw Error('fixture owner probe');};return rejectedPhone('phone');}],
+ ])await t.test(label,async()=>{
+  const m=fixture(),plan=await m.preview([101,102]);
+  m.createReply=()=>createReply(m);
+  assert.deepEqual(await m.apply(plan),[{position:1,status:'review'}]);
+  assert.equal(m.creates.length,1);
+  assert.ok(m.journal().pending);
+  await assert.rejects(m.apply(plan),/reconciliation/);
+  assert.equal(m.creates.length,1);
+ });
 });
 
 test('exact customer confirmation rechecks the full source roster after claiming each row',async t=>{

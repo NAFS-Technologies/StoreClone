@@ -1184,6 +1184,23 @@ async function action(plan,row,query,fetcher,preview){
    throw review(translate('z73'));
   }
   if(p.addresses.some(unsupportedCustomerAddress))throw review(translate('z73'));
+  if(customerWitnessTarget&&exact)return async()=>{
+   const input={...p.input,addresses:p.addresses,...(p.districts?{metafields:[districtInput(p.districts)]}:{})};
+   const data=await query('mutation HistoryCustomerCreate($input:CustomerInput!){customerCreate(input:$input){customer{id} userErrors{field}}}',{input},{retryThrottles:false});
+   const result=data?.customerCreate;
+   if(!result||Object.keys(data).length!==1||Object.keys(result).length!==2||!Array.isArray(result.userErrors))throw Error(translate('z73'));
+   const {customer,userErrors}=result;
+   if(input.phone&&customer===null&&userErrors.length&&[...userErrors].every(error=>
+    Array.isArray(error?.field)&&Object.keys(error).length===1&&error.field.length===1&&error.field[0]==='phone')){
+    // A validation error never clears a claim if a Shopify owner has appeared.
+    if(await verifiedExactCustomer(query,p.input)!==null)throw Error(translate('z73'));
+    return {reviewReason:'Shopify rejected the WooCommerce customer phone.'};
+   }
+   const created=checked(data,'customerCreate','customer');
+   if(!/^gid:\/\/shopify\/Customer\/[1-9]\d*$/.test(created.id)||Object.keys(created).length!==1||
+      !await customerProfileMatches(p,created.id,query,true))throw Error(translate('z73'));
+   return districtReview?{...created,reviewReason:districtReview}:created;
+  };
   return async()=>{
    const input={...p.input,addresses:p.addresses,...(p.districts?{metafields:[districtInput(p.districts)]}:{})};
    const created=checked(await query('mutation HistoryCustomerCreate($input:CustomerInput!){customerCreate(input:$input){customer{id} userErrors{field}}}',{input}),'customerCreate','customer');
