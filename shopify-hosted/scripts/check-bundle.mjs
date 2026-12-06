@@ -19,7 +19,8 @@ const extensions=[
  {handle:'catalog-audit',title:'Catalog audit action',entry:'CatalogAudit.jsx',target:'admin.product-index.action.render',minimumKeys:0,auditOnly:true},
  {handle:'order-audit',title:'Order audit action',entry:'OrderAudit.jsx',target:'admin.order-index.action.render',minimumKeys:0,auditOnly:true},
  {handle:'order-contact-recovery',title:'Order contact recovery action',entry:'OrderContactRecovery.jsx',target:'admin.order-index.action.render',minimumKeys:0,allowedMutations:['StoreCloneOrderContactRecovery','WriteAppField']},
- {handle:'discount-audit',title:'Discount audit action',entry:'DiscountAudit.jsx',target:'admin.discount-index.action.render',minimumKeys:0,auditOnly:true}
+ {handle:'discount-audit',title:'Discount audit action',entry:'DiscountAudit.jsx',target:'admin.discount-index.action.render',minimumKeys:0,auditOnly:true},
+ {handle:'wordpress-image-witness',title:'WordPress image action',entry:'WordPressImageWitnessAction.jsx',target:'admin.product-index.action.render',minimumKeys:0,allowedMutations:['StoreCloneStageVideo','StoreCloneSharedImage','WriteAppField']}
 ];
 const emit=process.argv.includes('--emit');
 

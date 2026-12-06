@@ -45,6 +45,8 @@ Use **Audit data** in the same action to check public WordPress pages and posts 
 
 Enter up to 25 **WordPress attachment IDs** to compare a sample without scanning all Shopify Files. StoreClone reports IDs unavailable from the public API and checks the expected StoreClone and original filenames for the attachments it finds. The CSV identifies unavailable Shopify originals and unreadable bytes separately. A missing filename leaves other names unexamined.
 
+Open **Products → More actions → StoreClone WordPress images** to preview up to 25 public WordPress images using a snapshot CSV with `id,url,bytes,sha256` columns. StoreClone checks the expected StoreClone filename and the WordPress basename, then verifies any matching Shopify original. To save an image with no match in that scope, add its local original and confirm. StoreClone stages the verified local bytes and checks Shopify’s original after creation. A renamed file outside the checked filenames requires separate alias evidence.
+
 If a storefront feed or file lookup stops partway, the report retains completed checks and flags the outstanding records. A capped product feed limits collection membership comparisons to observed product links. Full membership and publication require complete source evidence.
 
 Open **Orders → More actions → StoreClone order audit** for the read-only historical comparison. The audit reconciles source orders against a verified Shopify order census. CSVs contain source identifiers and field verdicts. They omit names, contact details and addresses.

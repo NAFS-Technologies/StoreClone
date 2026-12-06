@@ -31,6 +31,8 @@ jobs:
         run: npm ci --prefix shopify-hosted
       - name: Test Shopify-hosted App Home in Chromium (mock APIs)
         run: node scripts/test-hosted-ui.mjs
+      - name: Test WordPress image selection in Chromium (mock APIs)
+        run: node scripts/test-wordpress-image-witness-ui.mjs
 
   hosted:
     name: Shopify-hosted App Home bundle

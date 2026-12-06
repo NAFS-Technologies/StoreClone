@@ -1,0 +1,11 @@
+api_version = "2026-10"
+
+[[extensions]]
+name = "StoreClone WordPress images"
+handle = "wordpress-image-witness"
+uid = "5afcd785-e660-40c7-aefa-e7902b16641d"
+type = "ui_extension"
+
+[[extensions.targeting]]
+module = "./src/WordPressImageWitnessAction.jsx"
+target = "admin.product-index.action.render"
