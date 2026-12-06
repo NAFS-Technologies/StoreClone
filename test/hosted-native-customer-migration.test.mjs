@@ -8,6 +8,7 @@ import {shopifyCustomerFixture} from './helpers/shopify-customer-fixture.mjs';
 const conn=connection('https://shop.example.com','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
 const shop={myshopifyDomain:'fixture.myshopify.com',currencyCode:'BDT'};
 const RUN='full_run_v2', PROOF='customer_resume_v1', HISTORY='history_pending_v1';
+const CONTACT_FIELDS='id,email,billing,shipping';
 const id=value=>`gid://shopify/Customer/${value}`;
 
 function fixture(count) {
@@ -67,16 +68,23 @@ function fixture(count) {
     assert.equal(options.redirect,'error');
     assert.equal(new Headers(options.headers).get('authorization'),'Basic '+btoa(`${conn.key}:${conn.secret}`));
     assert.equal(url.searchParams.get('orderby'),'id');
-    assert.ok(fields===null || fields==='id');
+    assert.ok(fields===null || fields==='id' || fields===CONTACT_FIELDS);
     if (order==='desc') assert.deepEqual([size,page,fields],[1,1,'id']);
     else assert.deepEqual([order,size],['asc',100]);
     requests.push({order,page,fields});
-    if (order==='asc' && fields==='id' && projectedFailures>0) {
+    if (order==='asc' && fields!==null && projectedFailures>0) {
       projectedFailures--;
       return new Response(null,{status:503});
     }
     const sorted=rows.toSorted((a,b)=>order==='desc'?b.id-a.id:a.id-b.id);
-    const body=sorted.slice((page-1)*size,page*size).map(row=>fields==='id'?{id:row.id}:row);
+    const body=sorted.slice((page-1)*size,page*size).map(row=>{
+      if(fields==='id')return {id:row.id};
+      if(fields===CONTACT_FIELDS){
+        const {id,email,billing,shipping}=row;
+        return {id,email,billing,shipping};
+      }
+      return row;
+    });
     return Response.json(body,{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':String(Math.ceil(rows.length/size))}});
   };
   const transport={query,fetcher}, get=field=>JSON.parse(fields.get(field).value);
@@ -150,9 +158,26 @@ test('pins the preview roster through confirmation and reports thin checks witho
   assert.ok(![...shop.profiles.values()].some(p=>p.defaultEmailAddress.emailAddress==='c102@example.test'));
   const pin=shop.get(RUN).customerCohort;
   assert.deepEqual(Object.keys(pin),['version','total','head','root']);
-  assert.deepEqual([pin.version,pin.total],[1,101]);
+  assert.deepEqual([pin.version,pin.total],[2,101]);
+  assert.deepEqual(shop.requests.filter(request=>request.fields===CONTACT_FIELDS).map(({order,page})=>[order,page]),
+    [['asc',1],['asc',2],['asc',1],['asc',2]]);
   for (const digest of [pin.head,pin.root]) assert.match(digest,/^[a-f0-9]{64}$/);
   assert.doesNotMatch(JSON.stringify(pin),/example|gid:\/\/|Fixture|Customer/);
+});
+
+test('native migration holds both normalized Woo email owners across pages without creating the first',async()=>{
+  const shop=fixture(101);
+  for(const row of shop.rows.slice(1,-1))row.email='invalid source email '+row.id;
+  shop.rows[0].email='shared-owner@example.test';
+  shop.rows[100].email='SHARED-OWNER@example.test';
+  const preview=await shop.preview();
+  const report=await shop.run(preview);
+  assert.deepEqual(shop.writes,[]);
+  assert.deepEqual(report.modules.map(({processed,created,skipped,review})=>({processed,created,skipped,review})),
+    [{processed:101,created:0,skipped:0,review:101}]);
+  assert.deepEqual(preview.counts.map(({eligible,review})=>({eligible,review})),[{eligible:0,review:100}]);
+  assert.equal(preview.contactOverlapCount,2);
+  assert.equal(preview.counts[0].reviewReasons.identity_conflict_or_unavailable,1);
 });
 
 test('pauses pin and confirmation on transient cohort failures before acquiring a lease',async()=>{
@@ -213,6 +238,34 @@ test('confirmation rejects a deletion or same-count replacement outside the prev
     assert.equal(shop.fields.size,0);
     assert.deepEqual(shop.writes,[]);
   });
+});
+
+test('confirmation rejects Woo contact movement on a later page before acquiring a lease',async()=>{
+  const shop=fixture(102);
+  for(const row of shop.rows.slice(0,100))row.email='invalid source email '+row.id;
+  const [first,second]=shop.rows.slice(-2);
+  first.billing={country:'BD',phone:'01712345678'};
+  second.billing={country:'BD',phone:'+8801812345678'};
+  const preview=await shop.preview();
+  [first.billing,second.billing]=[second.billing,first.billing];
+  await assert.rejects(shop.run(preview),/original customer cohort/);
+  assert.equal(shop.fields.size,0);
+  assert.deepEqual(shop.checkpoints,[]);
+  assert.deepEqual(shop.writes,[]);
+});
+
+test('confirmation rejects a same-customer registration and billing email swap on a later page',async()=>{
+  const shop=fixture(101);
+  for(const row of shop.rows.slice(0,100))row.email='invalid source email '+row.id;
+  const customer=shop.rows[100];
+  customer.email='registration@example.test';
+  customer.billing.email='billing@example.test';
+  const preview=await shop.preview();
+  [customer.email,customer.billing.email]=[customer.billing.email,customer.email];
+  await assert.rejects(shop.run(preview),/original customer cohort/);
+  assert.equal(shop.fields.size,0);
+  assert.deepEqual(shop.checkpoints,[]);
+  assert.deepEqual(shop.writes,[]);
 });
 
 test('a drifted later unprocessed page holds both resume preview and confirmation',async t=>{
@@ -382,6 +435,36 @@ test('a pre-pin native job can be safely closed without guessing its original po
   assert.equal(shop.writes.length,1);
   assert.equal(shop.get(HISTORY).cursor,null);
   assert.equal(await readCustomerMigration(shop.query),null);
+});
+
+test('a legacy v1 contact-blind cohort only permits closing its existing saved customer run',async()=>{
+  const shop=fixture(2);
+  let stop=false;
+  const paused=await shop.run(await shop.preview(),{stop:()=>stop,progress:({current})=>{
+    if(current?.done===1)stop=true;
+  }});
+  assert.equal(paused.state,'paused');
+  const run=shop.get(RUN),stored=shop.fields.get(RUN);
+  const {total,head,root}=run.customerCohort;
+  const legacy={version:1,total,head,root};
+  shop.fields.set(RUN,{...stored,value:JSON.stringify({...run,customerCohort:legacy})});
+  const priorRun=shop.fields.get(RUN),priorProof=shop.fields.get(PROOF),priorHistory=shop.fields.get(HISTORY);
+  const settled=structuredClone([...shop.profiles]);
+  const requests=shop.requests.length;
+  const saved=await readCustomerMigration(shop.query);
+  assert.equal(saved.needsClose,true);
+  assert.equal(saved.current.done,1);
+  await assert.rejects(shop.preview({resume:true}),/Close the saved customer run/);
+  assert.equal(shop.requests.length,requests);
+  assert.equal(shop.fields.get(RUN),priorRun);
+  assert.equal(shop.fields.get(PROOF),priorProof);
+  assert.equal(shop.fields.get(HISTORY),priorHistory);
+  assert.equal((await closeCustomerMigration(saved.runId,{confirmed:true,query:shop.query})).state,'review');
+  assert.deepEqual(shop.get(RUN).customerCohort,legacy);
+  assert.equal(shop.fields.get(PROOF),priorProof);
+  assert.equal(shop.get(HISTORY).cursor,null);
+  assert.deepEqual([...shop.profiles],settled);
+  assert.equal(shop.writes.length,1);
 });
 
 test('the native action safely clears an exact orphan cursor after a generic App Home close',async()=>{

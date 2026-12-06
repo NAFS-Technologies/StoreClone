@@ -6,7 +6,10 @@ import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 import {pinCustomerCohort,recheckCustomerCohort} from '../shopify-hosted/extensions/additional-data-action/src/customer-cohort.js';
 
 const source=site('https://cohort.example.com/shop');
-const customers=count=>Array.from({length:count},(_,index)=>({id:(index+1)*7,first_name:'Fixture',billing:{city:'Initial'}}));
+const contactFields='id,email,billing,shipping';
+const customers=count=>Array.from({length:count},(_,index)=>({
+  id:(index+1)*7,first_name:'Fixture',email:`fixture-${index+1}@example.test`,billing:{city:'Initial'},shipping:{},
+}));
 function site(url) { return connection(url,'ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40)); }
 
 function woo(initial,{conn=source,alter=()=>{}}={}) {
@@ -20,12 +23,17 @@ function woo(initial,{conn=source,alter=()=>{}}={}) {
     assert.equal(options.redirect,'error');
     assert.equal(options.cache,'no-store');
     assert.equal(new Headers(options.headers).get('authorization'),'Basic '+btoa(conn.key+':'+conn.secret));
-    const page=Number(params.page), size=Number(params.per_page), head=params.order==='desc', thin=params._fields==='id';
-    assert.deepEqual(params,{page:String(page),per_page:head?'1':'100',orderby:'id',order:head?'desc':'asc',...(thin?{_fields:'id'}:{})});
-    if (head) assert.ok(thin && page===1);
+    const page=Number(params.page), size=Number(params.per_page), head=params.order==='desc', thin=params._fields!==undefined;
+    assert.deepEqual(params,{
+      page:String(page),per_page:head?'1':'100',orderby:'id',order:head?'desc':'asc',
+      ...(head?{_fields:'id'}:thin?{_fields:contactFields}:{}),
+    });
+    if (head) assert.equal(page,1);
+    const fields=params._fields?.split(',');
     function reply(values=rows,{headers={},status=200}={}) {
       const list=head?values.slice(-1):values.slice((page-1)*size,page*size);
-      return Response.json(thin?list.map(({id})=>({id})):list,{status,headers:{
+      const body=fields?list.map(row=>Object.fromEntries(fields.map(field=>[field,row[field]]))):list;
+      return Response.json(body,{status,headers:{
         'X-WP-Total':String(values.length),'X-WP-TotalPages':String(Math.ceil(values.length/size)),...headers,
       }});
     }
@@ -44,12 +52,14 @@ function woo(initial,{conn=source,alter=()=>{}}={}) {
 test('accepts appended registrations while retaining the exact initial cohort across both customer stages and resume',async()=>{
   const initial=customers(101), appended=customers(112);
   const run=woo(initial), progress=[];
-  const {pin,fetcher}=await pinCustomerCohort(source,{fetcher:run.fetcher,progress:value=>progress.push(value)});
+  const {pin,fetcher,conflicts}=await pinCustomerCohort(source,{fetcher:run.fetcher,progress:value=>progress.push(value)});
   assert.deepEqual(Object.keys(pin),['version','total','head','root']);
+  assert.equal(pin.version,2);
   assert.equal(pin.total,101);
   assert.match(pin.head,/^[a-f0-9]{64}$/);
   assert.match(pin.root,/^[a-f0-9]{64}$/);
-  assert.doesNotMatch(JSON.stringify(pin),/ck_|cs_|Fixture|Initial/);
+  assert.doesNotMatch(JSON.stringify(pin),/ck_|cs_|Fixture|Initial|fixture-1@example\.test/);
+  assert.deepEqual(conflicts,new Set());
   assert.deepEqual(progress,[{done:100,total:101},{done:101,total:101}]);
 
   run.update(appended);
@@ -64,6 +74,7 @@ test('accepts appended registrations while retaining the exact initial cohort ac
   assert.deepEqual(resumed.pin,pin);
   assert.deepEqual((await sourcePage(source,'customers',2,resumed.fetcher)).body,last.body);
   assert.equal(run.reads.filter(read=>read.head).length,2);
+  assert.deepEqual(run.reads.filter(read=>!read.thin).map(read=>read.page),[1,2,2]);
 });
 
 test('holds deleted or replaced pinned customer IDs despite a plausible live count and head',async t=>{
@@ -81,14 +92,58 @@ test('holds deleted or replaced pinned customer IDs despite a plausible live cou
   });
 });
 
-test('keeps membership proof separate from the shared writer’s exact raw page fingerprint',async()=>{
+test('accepts address-only changes in the contact pin and preserves them for the writer',async()=>{
   const initial=customers(2), run=woo(initial);
-  const {fetcher}=await pinCustomerCohort(source,{fetcher:run.fetcher});
+  const {pin,fetcher}=await pinCustomerCohort(source,{fetcher:run.fetcher});
   const before=(await sourcePage(source,'customers',1,fetcher)).body;
-  run.update([{...initial[0],billing:{city:'Changed'}},initial[1]]);
+  run.update([{...initial[0],billing:{...initial[0].billing,city:'Changed'}},initial[1]]);
+  assert.deepEqual((await recheckCustomerCohort(source,pin,{fetcher:run.fetcher})).pin,pin);
   const after=(await sourcePage(source,'customers',1,fetcher)).body;
-  assert.deepEqual(after.map(({id})=>id),before.map(({id})=>id));
+  assert.deepEqual(after.map(({id,email})=>({id,email})),before.map(({id,email})=>({id,email})));
+  assert.equal(after[0].billing.city,'Changed');
   assert.notEqual(await sourcePageFingerprint('customers',before),await sourcePageFingerprint('customers',after));
+});
+
+test('holds a changed canonical contact on a late page during pin recheck and full execution',async t=>{
+  const initial=customers(305);
+  const index=302;
+  initial[index].billing.email='billing-before@example.test';
+  initial[index].shipping={country:'BD',phone:'01712-345678'};
+  for (const [label,change] of [
+    ['top-level email',row=>({...row,email:'customer-changed@example.test'})],
+    ['billing email',row=>({...row,billing:{...row.billing,email:'billing-changed@example.test'}})],
+    ['shipping phone',row=>({...row,shipping:{...row.shipping,phone:'01712-345679'}})],
+  ]) await t.test(label,async()=>{
+    const run=woo(initial);
+    const {pin,fetcher}=await pinCustomerCohort(source,{fetcher:run.fetcher});
+    run.update(initial.map((row,position)=>position===index?change(row):row));
+
+    await assert.rejects(recheckCustomerCohort(source,pin,{fetcher:run.fetcher}),/original customer cohort/);
+    await assert.rejects(sourcePage(source,'customer_merge',4,fetcher));
+    assert.equal(run.reads.at(-1).page,4);
+    assert.equal(run.reads.at(-1).thin,false);
+  });
+});
+
+test('reports every customer with equivalent emails or Bangladesh phones across pages',async()=>{
+  const initial=customers(205);
+  initial[2].email='  Shared@Example.test  ';
+  initial[104].billing.email='shared@example.test';
+  initial[201].billing.email='SHARED@example.test';
+  initial[5].billing={...initial[5].billing,country:'BD',phone:'01712-345678'};
+  initial[202].shipping={country:'BD',phone:' +880 (1712) 345-678 '};
+  initial[6].billing.email=initial[6].email.toUpperCase();
+  const expected=new Set([2,5,104,201,202].map(index=>initial[index].id));
+  const run=woo(initial);
+  const {pin,conflicts,fetcher}=await pinCustomerCohort(source,{fetcher:run.fetcher});
+  assert.deepEqual(conflicts,expected);
+  assert.doesNotMatch(JSON.stringify(pin),/shared|345678/i);
+
+  run.update(initial.map((row,index)=>index===2?{...row,email:'shared@example.test'}:row));
+  const resumed=await recheckCustomerCohort(source,pin,{fetcher:run.fetcher});
+  assert.deepEqual(resumed.pin,pin);
+  assert.deepEqual(resumed.conflicts,expected);
+  assert.equal((await sourcePage(source,'customers',1,fetcher)).body[2].email,'shared@example.test');
 });
 
 test('rejects partial HTTP bodies, noncanonical counts, and duplicated IDs across pages',async t=>{
@@ -136,6 +191,7 @@ test('binds a persisted pin to its Woo origin and holds missing or altered proof
   await assert.rejects(recheckCustomerCohort(source,{...pin,root:'e'.repeat(64)},{fetcher:run.fetcher}),/original customer cohort/);
   const before=run.reads.length;
   await assert.rejects(recheckCustomerCohort(source,undefined,{fetcher:run.fetcher}),/original customer cohort/);
+  await assert.rejects(recheckCustomerCohort(source,{...pin,version:1},{fetcher:run.fetcher}),/original customer cohort/);
   assert.equal(run.reads.length,before);
 });
 

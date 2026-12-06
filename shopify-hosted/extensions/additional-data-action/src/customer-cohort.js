@@ -1,8 +1,10 @@
 import {pageCheck,sourcePage} from '../../app-home/src/additional.js';
+import {emailKey,phoneKey} from '../../app-home/src/customer-bulk.js';
 import {fingerprint} from '../../app-home/src/values.js';
 import {connection} from '../../app-home/src/woo.js';
 
-const PAGE=100, LIMIT=100_000, CONCURRENCY=4, VERSION=1;
+const PAGE=100, LIMIT=100_000, CONCURRENCY=4;
+export const CUSTOMER_COHORT_VERSION=2;
 const digits=/^(0|[1-9]\d*)$/, digest=/^[a-f0-9]{64}$/;
 const decimal=value=>typeof value==='string' && digits.test(value);
 const held=()=>Error('WooCommerce did not verify the original customer cohort.');
@@ -28,6 +30,16 @@ function pinnedRows(response,page,total,upper) {
     expected && page===Math.ceil(total/PAGE) && rows.at(-1).id!==upper
   )) throw held();
   return rows;
+}
+
+function contactMembers(rows){
+  return rows.map(row=>{
+    const {billing,shipping}=row;
+    if(typeof row.email!=='string'||!billing||typeof billing!=='object'||!shipping||typeof shipping!=='object'||
+       Array.isArray(billing)||Array.isArray(shipping))throw held();
+    const keys=[emailKey(row.email),emailKey(billing.email),phoneKey(billing.phone,billing.country),phoneKey(shipping.phone,shipping.country)];
+    return [row.id,keys];
+  });
 }
 
 function uncached(fetcher,stop,mark) {
@@ -81,7 +93,7 @@ function createScopedFetcher(conn,pin,upper,pages,fetcher,stop) {
         try {
           const rows=pinnedRows({body,total:response.headers.get('x-wp-total'),
             pages:response.headers.get('x-wp-totalpages')},page,pin.total,upper);
-          if (pin.total && await fingerprint(rows.map(row=>row.id))!==pages[page-1]) throw held();
+          if (pin.total && await fingerprint(contactMembers(rows))!==pages[page-1]) throw held();
           if (!stop()) return rows;
         } catch { /* The shared reader only receives a fixed proof failure. */ }
         return {code:'customer_cohort_unverified'};
@@ -91,7 +103,7 @@ function createScopedFetcher(conn,pin,upper,pages,fetcher,stop) {
 }
 
 function validatePin(pin) {
-  if (!pin || Object.keys(pin).length!==4 || pin.version!==VERSION || !Number.isInteger(pin.total) || pin.total<0 || pin.total>LIMIT ||
+  if (!pin || Object.keys(pin).length!==4 || pin.version!==CUSTOMER_COHORT_VERSION || !Number.isInteger(pin.total) || pin.total<0 || pin.total>LIMIT ||
       typeof pin.head!=='string' || !digest.test(pin.head) || typeof pin.root!=='string' || !digest.test(pin.root)) throw held();
 }
 
@@ -103,7 +115,7 @@ async function readCohort(conn,saved,{fetcher=fetch,stop=()=>false,progress=()=>
     active();
     let transient=false;
     const transport=canRetry && order==='asc' ? uncached(fetcher,stop,value=>{transient=value;}) : raw;
-    try { return await sourcePage(source,'customers',page,transport,{order,_fields:'id'},size); }
+    try { return await sourcePage(source,'customers',page,transport,{order,_fields:order==='desc'?'id':'id,email,billing,shipping'},size); }
     catch (error) {
       if (transient) throw new RecoverableCustomerRead();
       throw error;
@@ -117,9 +129,11 @@ async function readCohort(conn,saved,{fetcher=fetch,stop=()=>false,progress=()=>
 
   let last=0, seen=0, cursor=1;
   const pages=[], observed=new Map(), pageCount=Math.ceil(total/PAGE), startingUpper=saved ? undefined : liveHead;
+  const owners=new Map(),conflicts=new Set(),sourceIds=[];
   async function pageEvidence(page) {
     const rows=pinnedRows(await projectedPage(page),page,total,startingUpper);
-    return {first:rows[0].id,last:rows.at(-1).id,count:rows.length,hash:await fingerprint(rows.map(row=>row.id))};
+    const members=contactMembers(rows);
+    return {first:rows[0].id,last:rows.at(-1).id,count:rows.length,hash:await fingerprint(members),members};
   }
   async function resume() {
     for (;;) {
@@ -159,6 +173,15 @@ async function readCohort(conn,saved,{fetcher=fetch,stop=()=>false,progress=()=>
       last=current.last;
       seen+=current.count;
       pages.push(current.hash);
+      for(const [id,keys] of current.members){
+        sourceIds.push(id);
+        for(const key of keys){
+          if(!key)continue;
+          const owner=owners.get(key);
+          if(owner===undefined)owners.set(key,id);
+          else if(owner!==id){conflicts.add(owner);conflicts.add(id);}
+        }
+      }
       observed.delete(cursor);
       active();
       progress({done:seen,total});
@@ -166,12 +189,13 @@ async function readCohort(conn,saved,{fetcher=fetch,stop=()=>false,progress=()=>
     if (failed) await resume();
   }
   if (seen!==total || liveTotal===total && last!==liveHead || liveTotal>total && last>=liveHead) throw held();
-  const headDigest=await fingerprint([VERSION,source.url,'customers',total,last]);
-  const root=await fingerprint([VERSION,source.url,'customers',total,headDigest,pages]);
+  const version=CUSTOMER_COHORT_VERSION;
+  const headDigest=await fingerprint([version,source.url,'customers',total,last]);
+  const root=await fingerprint([version,source.url,'customers',total,headDigest,pages]);
   active();
   if (saved && (saved.head!==headDigest || saved.root!==root)) throw held();
-  const pin=Object.freeze({version:VERSION,total,head:headDigest,root});
-  return {pin,fetcher:createScopedFetcher(source,pin,last,pages,raw,stop)};
+  const pin=Object.freeze({version,total,head:headDigest,root});
+  return {pin,conflicts,sourceIds,fetcher:createScopedFetcher(source,pin,last,pages,raw,stop)};
 }
 
 export function pinCustomerCohort(conn,options) {
@@ -180,6 +204,6 @@ export function pinCustomerCohort(conn,options) {
 
 export async function recheckCustomerCohort(conn,pin,options) {
   validatePin(pin);
-  const saved={version:VERSION,total:pin.total,head:pin.head,root:pin.root};
+  const saved={version:CUSTOMER_COHORT_VERSION,total:pin.total,head:pin.head,root:pin.root};
   return readCohort(conn,saved,options);
 }

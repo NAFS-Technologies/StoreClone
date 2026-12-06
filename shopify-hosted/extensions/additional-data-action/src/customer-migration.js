@@ -8,7 +8,7 @@ import {compactReport, previousRunSummaries, readRunLedger} from '../../app-home
 import {readState, unfinished} from '../../app-home/src/state.js';
 import {fingerprint, sameJson, utf8} from '../../app-home/src/values.js';
 import {connection} from '../../app-home/src/woo.js';
-import {pinCustomerCohort, recheckCustomerCohort} from './customer-cohort.js';
+import {CUSTOMER_COHORT_VERSION,pinCustomerCohort,recheckCustomerCohort} from './customer-cohort.js';
 
 const MODE = 'native-customer-v1', RUN = 'full_run_v2', HISTORY = 'history_pending_v1';
 const PAGE = 100, LEASE = 30 * 60_000, HEARTBEAT = LEASE/3, MAX_PROOF = 128 * 1024;
@@ -92,7 +92,7 @@ export async function readCustomerMigration(query=adminQuery) {
   }
   const closed=value.report.state==='review';
   if (closed && !hasCursor) return null;
-  const needsClose=closed || !value.customerCohort;
+  const needsClose=closed || value.customerCohort?.version!==CUSTOMER_COHORT_VERSION;
   return {runId:value.id,origin:value.report.origin,destination:value.report.destination,
     ...config,report:value.report,...(current?{current}:{}),...(needsClose?{needsClose:true}:{})};
 }
@@ -105,10 +105,20 @@ function fitProof(total,paired) {
   }
 }
 
-async function scan(conn,entity,page,config,{query,fetcher,stop},scope={}) {
+async function scan(conn,entity,page,config,{query,fetcher,stop,conflicts,sourceIds},scope={}) {
   checkStop(stop);
   const result=await scanAdditional(conn,{entity,page,authorized:true,stop,options:optionsFor(entity,config),...scope},query,fetcher);
   checkStop(stop);
+  // The scoped reader verifies the same ordered IDs and contact keys before exposing this page.
+  const offset=(page-1)*PAGE;
+  const expected=Math.min(PAGE,sourceIds.length-offset);
+  if(result.records.length!==expected||result.records.some((row,index)=>row.position!==index+1))throw held();
+  for(const row of result.records){
+    if(!conflicts.has(sourceIds[offset+row.position-1]))continue;
+    row.issue=translate('zz');
+    delete row.payload;
+    delete row.skip;
+  }
   return result;
 }
 
@@ -122,12 +132,12 @@ export async function previewCustomerMigration(conn, {
   conn=connection(conn?.url,conn?.key,conn?.secret);
   const snapshot=await readRunLedger(query), saved=savedConfig(snapshot.value);
   if (resume && (!saved || snapshot.value.report.origin!==conn.url)) throw held();
-  if (resume && !snapshot.value.customerCohort) throw missingPin();
+  if (resume && snapshot.value.customerCohort?.version!==CUSTOMER_COHORT_VERSION) throw missingPin();
   if (!resume && ongoing.has(snapshot.value?.report.state)) throw Error('Finish or close the current migration before starting another.');
   const config=resume ? saved : {paired:paired===true,preserveCustomerDistricts:preserveCustomerDistricts===true};
   const sourceOptions={fetcher,stop,progress:cohortProgress,onRetry:onCohortRetry};
   const cohort=resume ? await recheckCustomerCohort(conn,snapshot.value.customerCohort,sourceOptions) : await pinCustomerCohort(conn,sourceOptions);
-  const transport={query,fetcher:cohort.fetcher,stop};
+  const transport={...cohort,query,stop};
   fitProof(cohort.pin.total,config.paired);
   const plans=[];
   for (const entity of stages(config.paired)) plans.push(await scan(conn,entity,1,config,transport,{crossCheck:true,expectedTotal:cohort.pin.total}));
@@ -136,7 +146,7 @@ export async function previewCustomerMigration(conn, {
     assertPlan(plan,target);
     if (plan.total!==first.total || plan.sourceFingerprint!==first.sourceFingerprint) throw held();
   }
-  const preview={origin:conn.url,target,...summarizePreview(plans),resume:resume===true,...config};
+  const preview={origin:conn.url,target,...summarizePreview(plans),contactOverlapCount:cohort.conflicts.size,resume:resume===true,...config};
   previews.set(preview,{...structuredClone(preview),ownerId:snapshot.ownerId,runId:resume?snapshot.value.id:null,
     first:first.sourceFingerprint,customerCohort:cohort.pin});
   return preview;
@@ -310,7 +320,7 @@ export async function executeCustomerMigration(preview,conn,{
   conn=connection(conn?.url,conn?.key,conn?.secret);
   previews.delete(preview);
   const cohort=await recheckCustomerCohort(conn,approved.customerCohort,{fetcher,stop,progress:cohortProgress,onRetry:onCohortRetry});
-  const transport={query,fetcher:cohort.fetcher,stop};
+  const transport={...cohort,query,stop};
   const first=await scan(conn,approved.counts[0].entity,1,approved,transport,{expectedTotal:approved.counts[0].total});
   assertPlan(first,approved.target);
   if (first.sourceFingerprint!==approved.first) throw held();

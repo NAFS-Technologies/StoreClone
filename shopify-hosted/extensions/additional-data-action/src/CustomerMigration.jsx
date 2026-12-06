@@ -152,6 +152,7 @@ export function CustomerMigration({identity,disabled,wooSession,setWooSession,on
    {preview&&<s-section heading="Review customer migration">
     <s-stack gap="small">
      <s-text>New WooCommerce registrations stay outside this run. Changes to an included customer can pause it for review.</s-text>
+     <s-text>Source customers sharing an email or phone · {preview.contactOverlapCount}</s-text>
      {preview.counts.map(row=><s-stack key={row.entity} gap="small">
       <s-text type="strong">{phaseLabel(row.entity)} · {row.total} source customers</s-text>
       {!saved&&<>

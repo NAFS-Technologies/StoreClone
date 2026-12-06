@@ -82,6 +82,7 @@ try{
    const mappedProductIncludes=[];
    window.__mappedProductIncludes=mappedProductIncludes;
    const customerMigrationFixture=additionalAction&&sessionStorage.getItem('mock-customer-migration')==='yes';
+   const customerMigrationContactFields='id,email,billing,shipping';
    const customerMigrationKeys=new Set(['full_run_v2','history_pending_v1','customer_resume_v1']);
    const customerMigrationFields=JSON.parse(sessionStorage.getItem('mock-customer-migration-fields')||'{}');
    const customerMigrationProfiles=JSON.parse(sessionStorage.getItem('mock-customer-migration-profiles')||'[]');
@@ -927,9 +928,9 @@ try{
        if(customerMigrationFixture){
         const descending=params.get('order')==='desc',thin=params.get('_fields');
         if(opts.cache!=='no-store'||params.get('orderby')!=='id'||(descending?(per!==1||thin!=='id'):
-          (params.get('order')!=='asc'||per!==100||thin!==null&&thin!=='id')))throw Error('Unexpected customer migration source request');
+          (params.get('order')!=='asc'||per!==100||thin!==null&&thin!==customerMigrationContactFields)))throw Error('Unexpected customer migration source request');
         const failures=Number(sessionStorage.getItem('mock-customer-cohort-failures')||0);
-        if(!descending&&thin==='id'&&failures>0){
+        if(!descending&&thin===customerMigrationContactFields&&failures>0){
          sessionStorage.setItem('mock-customer-cohort-failures',String(failures-1));
          throw TypeError('Synthetic temporary customer cohort failure');
         }
@@ -966,7 +967,9 @@ try{
        );
        if(params.get('order')==='desc')rows.reverse();
        const paged=rows.slice((page-1)*per,page*per);
-       const body=params.get('_fields')==='id'?paged.map(({id})=>({id})):paged;
+       const requestedFields=params.get('_fields');
+       const body=requestedFields==='id'?paged.map(({id})=>({id})):
+        customerMigrationFixture&&requestedFields===customerMigrationContactFields?paged.map(({id,email,billing,shipping})=>({id,email,billing,shipping})):paged;
        return new Response(JSON.stringify(body),{status:200,headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':String(Math.ceil(rows.length/per))}});
      }
      if(url.includes('/wp-json/wc/v3/orders')&&isCutover()){
@@ -2906,6 +2909,7 @@ try{
  await connectCustomerMigration();
  await action('Review customer migration');
  await page.getByText('Page 1 review overlap · 1 in both activities · 0 in matching only · 0 in import only',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('Source customers sharing an email or phone · 0',{exact:true}).waitFor({state:'attached'});
  assert.equal(await page.getByText('No usable email or phone · 1',{exact:true}).count(),2);
  assert.equal(await page.locator('s-button').filter({hasText:'Start customer migration'}).evaluate(el=>el.disabled),true);
  assert.deepEqual(await page.evaluate(()=>({writes:window.__writes,stored:sessionStorage.getItem('mock-customer-migration-fields')})),{writes:[],stored:null});
