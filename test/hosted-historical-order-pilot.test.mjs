@@ -37,7 +37,8 @@ function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},atFinalScope=()=>
   if(op==='ProductHandles')return {products:page([{id:productId,handle:product.slug,metafield:{value:JSON.stringify([conn.url,'woo:8'])}}])};
   if(op==='OrderDuplicateIdentity')return {orders:page(destination.filter(row=>vars.q.includes(row.sourceIdentifier)))};
   if(op==='OrderDuplicateLegacy')return {orders:page([])};
-  if(op==='HistoryCustomer')return {customers:page(customer?[customer]:[])};
+  if(op==='HistoryCustomer')return {customers:page(Array.isArray(customer)?customer:customer?[customer]:[])};
+  if(op==='MergeCustomer')return {customer:structuredClone(customer)};
   if(op==='HistoryVariants')return {product:{id:productId,hasOnlyDefaultVariant:product.type==='simple',metafield:{value:JSON.stringify([conn.url,'woo:8'])},
    variants:page([{id:variantId,sku:product.sku,inventoryItem:{requiresShipping:true},
     ...(product.type==='variable'?{selectedOptions:[{name:'Shade',value:'Sample'}]}:{})}])}};
@@ -64,8 +65,17 @@ function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},atFinalScope=()=>
     totalReceivedSet:bag('10.00'),netPaymentSet:bag('10.00'),totalRefundedSet:bag('0.00'),currentTotalPriceSet:bag('10.00'),totalTaxSet:bag('0.00'),
     currentTotalTaxSet:bag('0.00'),transactions:order.transactions,transactionsCount:{count:1,precision:'EXACT'},
     customAttributes:order.customAttributes,customer:null,email:order.email,phone:order.phone,
+    billingAddress:order.billingAddress,shippingAddress:order.shippingAddress,
     lineItems:page(lines),shippingLines:page([]),discountCodes:[]});
    return {orderCreate:{order:{id,sourceIdentifier:order.sourceIdentifier,customer:null},userErrors:[]}};
+  }
+  if(op==='LinkImportedOrderCustomer'){
+   const order=destination.find(row=>row.id===vars.id);
+   assert.equal(vars.customer,customer.id);
+   order.customer={id:customer.id};
+   order.email=customer.defaultEmailAddress.emailAddress.trim().toLowerCase();
+   order.phone=customer.defaultPhoneNumber.phoneNumber.replace(/[ ().-]/g,'');
+   return {orderCustomerSet:{order,userErrors:[]}};
   }
   if(op==='ImportedOrderMoney'||op==='OrderLineAudit')return {order:destination.find(row=>row.id===vars.id)};
   assert.fail('Unexpected operation '+op);
@@ -345,5 +355,60 @@ test('uncertain native order readback keeps the ordinary pending claim and stops
   assert.equal(run.creates.length,1);
   assert.equal(JSON.parse(run.fields.get('history_pending_v1').value).pending.entity,'orders');
   assert.ok(confirmed.results.every(row=>!row.id));
+ });
+});
+
+test('matched registered buyer contacts preserve distinct historical recipient names and phones',async()=>{
+ const run=fixture(),source=run.orders[0];
+ const tag=await customerSourceTag(conn.url,19);
+ const buyer={id:'gid://shopify/Customer/19',firstName:'Account Mononym',lastName:'',tags:[tag],
+  defaultEmailAddress:{emailAddress:email.toUpperCase(),marketingState:'NOT_SUBSCRIBED'},
+  defaultPhoneNumber:{phoneNumber:'+880 (1812) 345678',marketingState:'NOT_SUBSCRIBED'},
+  defaultAddress:{id:'gid://shopify/MailingAddress/19'},
+  addressesV2:page([{id:'gid://shopify/MailingAddress/19',address1:'Account Road',countryCodeV2:'BD'}])};
+ Object.assign(source,{customer_id:19,
+  billing:{first_name:'Billing Recipient',address_1:'Billing Road',country:'BD',email,phone:'01812345678'},
+  shipping:{first_name:'Shipping Recipient',address_1:'Shipping Road',country:'BD',phone:'01712345678'}});
+ run.customer=buyer;
+ const snapshot=structuredClone(buyer),approved=await run.preview([41]);
+ assert.equal(approved.rows[0].status,'ready');
+ assert.equal((await run.apply(approved,[41])).results[0].status,'created');
+ const [submission]=run.creates;
+ assert.equal(submission.order.customer,undefined);
+ assert.equal(submission.order.email,undefined);
+ assert.equal(submission.order.phone,undefined);
+ assert.equal(run.calls.filter(op=>op==='LinkImportedOrderCustomer').length,1);
+ const [created]=run.destination;
+ assert.equal(created.customer.id,buyer.id);
+ assert.equal(created.email,email);
+ assert.equal(created.phone,'+8801812345678');
+ assert.deepEqual(created.billingAddress,{lastName:'Billing Recipient',address1:'Billing Road',countryCode:'BD',phone:'+8801812345678'});
+ assert.deepEqual(created.shippingAddress,{lastName:'Shipping Recipient',address1:'Shipping Road',countryCode:'BD',phone:'+8801712345678'});
+ assert.deepEqual(buyer,snapshot);
+ assert.equal((await run.preview([41])).rows[0].status,'already_present');
+ assert.equal(run.creates.length,1);
+});
+
+test('recipient-name mismatch still holds with weak contacts, guest identities or conflicting owners',async t=>{
+ for(const [label,change] of [
+  ['buyer phone differs',(_,buyer)=>{buyer.defaultPhoneNumber.phoneNumber='+8801812345679';}],
+  ['buyer email differs',(_,buyer)=>{buyer.defaultEmailAddress.emailAddress='different@example.com';}],
+  ['buyer phone missing despite matching shipping phone',source=>{delete source.billing.phone;}],
+  ['buyer email missing',source=>{delete source.billing.email;}],
+  ['guest',source=>{source.customer_id=0;}],
+  ['source marker missing',(_,buyer)=>{buyer.tags=[];}],
+  ['multiple matching owners',(_,buyer)=>[buyer,{...buyer,id:'gid://shopify/Customer/20'}]],
+ ])await t.test(label,async()=>{
+  const run=fixture(),source=run.orders[0],tag=await customerSourceTag(conn.url,19);
+  const buyer={id:'gid://shopify/Customer/19',firstName:'Account Mononym',lastName:'',tags:[tag],
+   defaultEmailAddress:{emailAddress:email},defaultPhoneNumber:{phoneNumber:'+8801812345678'},addressesV2:page([])};
+  Object.assign(source,{customer_id:19,
+   billing:{first_name:'Billing Recipient',address_1:'Billing Road',country:'BD',email,phone:'01812345678'},
+   shipping:{first_name:'Shipping Recipient',address_1:'Shipping Road',country:'BD',phone:'01812345678'}});
+  run.customer=change(source,buyer)??buyer;
+  const preview=await run.preview([41]);
+  assert.equal(preview.rows[0].status,'held');
+  assert.equal(run.fields.size,0);
+  assert.equal(run.creates.length,0);
  });
 });

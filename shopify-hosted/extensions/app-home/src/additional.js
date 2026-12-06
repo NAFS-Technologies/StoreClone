@@ -937,7 +937,8 @@ async function historicalCustomer(p,origin,query,checks){
  if(addresses.some(address=>{
   const current=tag&&!address.firstName?orderAddressName(profile):profile;
   return ['firstName','lastName'].some(k=>current[k]&&name(current[k])!==name(address[k]));
- })){
+ })&&!(tag&&p.mail&&p.input.phone&&name(profile.defaultEmailAddress?.emailAddress)===p.mail&&
+  normalizedPhone(profile.defaultPhoneNumber?.phoneNumber)===p.input.phone)){
   if(orderAuditTarget&&checks)checks.customer_link_issue='profile_unverified';
   throw review(CUSTOMER_REVIEW);
  }
