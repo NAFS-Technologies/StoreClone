@@ -8,22 +8,22 @@ import {readRunLedger} from '../../app-home/src/run-ledger.js';
 import {readState,unfinished} from '../../app-home/src/state.js';
 import {fingerprint,positiveId,sameJson,sha256,sleep} from '../../app-home/src/values.js';
 import {readCustomerMigration} from '../../additional-data-action/src/customer-migration.js';
-import {readSizeFiles,searchWordPressImageSizes} from './wordpress-image-size-search.js';
+import {nativeMediaKind,nativeOriginal,readSizeFiles,searchWordPressImageSizes} from './wordpress-image-size-search.js';
 
 const MAX_ROWS=25, MAX_BYTES=20_000_000;
 const aliasCoverage='Before uploading, StoreClone checks known filenames and the matching upload size in Shopify’s Files index for identical original bytes.';
 const SOURCE='The public WordPress attachment or its witness changed or could not be verified.';
 const DESTINATION='The Shopify filename or original bytes could not be uniquely verified.';
 const DUPLICATE='The same bytes already exist in Shopify under a different name or in multiple files.';
-const LOCAL='Attach the local image that matches the approved size and SHA-256.';
-const STAGING='Shopify could not stage the approved local image.';
+const LOCAL='Attach the local file that matches the approved size and SHA-256.';
+const STAGING='Shopify could not stage the approved local file.';
 const UNCERTAIN='Shopify did not verify this upload. Reconcile the pending media claim before retrying.';
-const PREVIEW='Confirm the current WordPress image preview first.';
-const IMPORTING='Finish or close the active migration before importing WordPress images.';
-const csvError=()=>Error('Enter 1 to 25 distinct image witnesses with the CSV header id,url,bytes,sha256.');
+const PREVIEW='Confirm the current WordPress media preview first.';
+const IMPORTING='Finish or close the active migration before importing WordPress media.';
+const csvError=()=>Error('Enter 1 to 25 distinct media witnesses with the CSV header id,url,bytes,sha256.');
 const approvals=new WeakMap();
 const digits=/^[1-9]\d*$/;
-const imageId=/^gid:\/\/shopify\/MediaImage\/[1-9]\d*$/;
+const destinationKind=input=>input.contentType==='VIDEO'?'Video':'MediaImage';
 const column='("(?:[^"]|"")*"|[^",]*)';
 const csvLine=new RegExp('^'+Array(4).fill(column).join(',')+'$');
 const unquote=field=>field.startsWith('"')?field.slice(1,-1).replaceAll('""','"'):field.trim();
@@ -71,11 +71,12 @@ async function readAttachment(origin,witness,fetcher){
    signal:AbortSignal.timeout(30_000)});
   if(response.status!==200||response.redirected||response.headers?.has('content-range'))throw Error();
   const row=await response.json(), size=row?.media_details?.filesize;
-  if(row?.id!==witness.id||!['inherit','publish'].includes(row.status)||row.media_type!=='image'||!validModified(row.modified_gmt)||
+  if(row?.id!==witness.id||!['inherit','publish'].includes(row.status)||!validModified(row.modified_gmt)||
+     row.media_type!=='image'&&(row.media_type!=='file'||row.mime_type!=='video/mp4')||
      typeof row.alt_text!=='string'||size!==undefined&&size!==witness.bytes&&size!==String(witness.bytes))throw Error();
   const token=await fingerprint([origin,'media',witness.id]);
   const input=await mediaInput(row,origin,token);
-  if(input.contentType!=='IMAGE'||input.originalSource!==witness.url)throw Error();
+  if(input.originalSource!==witness.url)throw Error();
   const names=[input.filename,imageFilename(input.originalSource)];
   const aliases=[...new Set([aliasName(row.media_details?.file),aliasName(row.media_details?.original_image)])]
    .filter(name=>name&&!names.includes(name));
@@ -84,7 +85,7 @@ async function readAttachment(origin,witness,fetcher){
  }catch{throw Error(SOURCE);}
 }
 
-async function matchingLocalImages(files,witnesses,stop){
+async function matchingLocalFiles(files,witnesses,stop){
  if(!Array.isArray(files)||files.length>MAX_ROWS||files.some(file=>!(file instanceof Blob)))throw Error(LOCAL);
  const sizes=new Set(witnesses.map(witness=>witness.bytes)),matches=new Map();
  for(const file of files){
@@ -98,32 +99,55 @@ async function matchingLocalImages(files,witnesses,stop){
  return matches;
 }
 
-function revision(file){
- const locator=publicHttps(file?.imageOriginalSource?.url);
- if(locator.hash||locator.pathname==='/')throw Error();
- return [file.id,file.updatedAt,file.fileStatus,file.alt,file.image?.url,file.imageOriginalSource.fileSize,
-  locator.origin+locator.pathname];
+function locator(value){
+ const url=publicHttps(value);
+ if(url.hash||url.pathname==='/')throw Error();
+ return url.origin+url.pathname;
 }
-const nativeImage=async(query,id)=>(await query('query WordPressImageWitnessOriginal($id:ID!){node(id:$id){... on MediaImage{id updatedAt fileStatus alt image{url} imageOriginalSource:originalSource{url fileSize}}}}',{id})).node;
-async function lookupImages(attachment,query){
+function videoMetadata(file){
+ return [file?.id,file?.updatedAt,file?.fileStatus,file?.alt,file?.filename,file?.status,file?.originalSource?.mimeType,
+  file?.sources?.map(source=>source.mimeType).sort()];
+}
+function revision(file){
+ const kind=nativeMediaKind(file),source=nativeOriginal(file);
+ if(!kind)throw Error();
+ const native=kind==='Video'?[
+  videoMetadata(file),file.sources.map(rendition=>[rendition.mimeType,locator(rendition.url)]).sort(),
+ ]:[file.id,file.updatedAt,file.fileStatus,file.alt,file.image?.url];
+ return [native,source?.fileSize,locator(source?.url)];
+}
+const nativeFile=async(query,id)=>(await query(`query WordPressImageWitnessOriginal($id:ID!){
+ node(id:$id){__typename id ... on File{updatedAt fileStatus alt}
+  ... on MediaImage{image{url} imageOriginalSource:originalSource{url fileSize}}
+  ... on Video{filename status originalSource{url fileSize mimeType} sources{url mimeType}}}
+}`,{id})).node;
+
+async function lookupFiles(attachment,query){
  const groups=await mediaFiles(query,[...attachment.names,...attachment.aliases]);
- return [...groups.values()].flat();
+ return Promise.all([...groups.values()].flat().map(async file=>{
+  if(nativeMediaKind(file)!=='Video')return file;
+  // The shared filename projection exposes rendition MIME types but no video original URL or size.
+  const current=await nativeFile(query,file.id);
+  if(!sameJson(videoMetadata(file),videoMetadata(current)))throw Error();
+  return current;
+ }));
 }
 async function originalDigest(file,witness,fetcher){
- if(new URL(file.imageOriginalSource.url).origin===new URL(witness.url).origin)throw Error();
- const proof=await readOriginalImageProof(file.imageOriginalSource,fetcher);
+ const source=nativeOriginal(file);
+ if(new URL(source.url).origin===new URL(witness.url).origin)throw Error();
+ const proof=await readOriginalImageProof(source,fetcher);
  if(proof?.blob.size!==witness.bytes)throw Error();
  return proof.hash;
 }
 
 async function verifyStableOriginal(file,witness,{query,fetcher}){
- const expected=revision(file),node=await nativeImage(query,file.id);
+ const expected=revision(file),node=await nativeFile(query,file.id);
  if(!sameJson(expected,revision(node)))throw Error();
  const hash=await originalDigest(node,witness,fetcher);
- const finalNode=await nativeImage(query,file.id);
+ const finalNode=await nativeFile(query,file.id);
  if(!sameJson(expected,revision(finalNode)))throw Error();
- const url=finalNode.imageOriginalSource.url;
- if(url!==node.imageOriginalSource.url&&await originalDigest(finalNode,witness,fetcher)!==hash)throw Error();
+ const url=nativeOriginal(finalNode).url;
+ if(url!==nativeOriginal(node).url&&await originalDigest(finalNode,witness,fetcher)!==hash)throw Error();
  return {hash,url};
 }
 
@@ -148,7 +172,7 @@ async function inspectSizeFiles(witness,access,expectedId){
  if(!sameJson(files.map(revision),visible.map(revision)))throw Error();
  for(const [index,file] of visible.entries()){
   const {url,hash}=proofs[index];
-  if(file.imageOriginalSource.url!==url&&await originalDigest(file,witness,access.fetcher)!==hash)throw Error();
+  if(nativeOriginal(file).url!==url&&await originalDigest(file,witness,access.fetcher)!==hash)throw Error();
  }
  return visible.filter((_,index)=>proofs[index].hash===witness.sha256);
 }
@@ -156,13 +180,13 @@ async function inspectSizeFiles(witness,access,expectedId){
 async function inspectDestination(attachment,witness,access,expectedId){
  const {query,fetcher}=access;
  const named=async()=>{
-  const files=await lookupImages(attachment,query), [file]=files;
+  const files=await lookupFiles(attachment,query), [file]=files;
   if(files.length>1)throw Error();
   if(file){
-   const name=imageFilename(file.image?.url);
+   const kind=nativeMediaKind(file),name=kind==='Video'?file.filename:imageFilename(file.image?.url);
    if(!attachment.names.includes(name)||expectedId&&(name!==attachment.input.filename||file.id!==expectedId)||
-      !readyMedia(file,attachment.input,name)||!imageId.test(file.id)||
-      !Number.isFinite(Date.parse(file.updatedAt))||file.imageOriginalSource?.fileSize!==witness.bytes)throw Error();
+      kind!==destinationKind(attachment.input)||!readyMedia(file,{...attachment.input,filename:name},name)||
+      !Number.isFinite(Date.parse(file.updatedAt))||nativeOriginal(file)?.fileSize!==witness.bytes)throw Error();
   }
   return files;
  };
@@ -172,9 +196,9 @@ async function inspectDestination(attachment,witness,access,expectedId){
   catch(error){
    if(!file||!access.preview||error.code!=='STORECLONE_SIZE_DIAGNOSTICS_UNAVAILABLE')throw error;
    const proof=await verifyStableOriginal(file,witness,access);
-   const visible=await lookupImages(attachment,query);
+   const visible=await lookupFiles(attachment,query);
    if(proof.hash!==witness.sha256||visible.length!==1||!sameJson(revision(file),revision(visible[0]))||
-      visible[0].imageOriginalSource.url!==proof.url&&await originalDigest(visible[0],witness,fetcher)!==proof.hash)throw Error();
+      nativeOriginal(visible[0]).url!==proof.url&&await originalDigest(visible[0],witness,fetcher)!==proof.hash)throw Error();
    return {status:'already_present',shopifyId:file.id,reason:'The named original matches. The upload-size index could not be verified.'};
   }
   if(expectedId&&!file){
@@ -184,9 +208,9 @@ async function inspectDestination(attachment,witness,access,expectedId){
   }
   if(matches.some(candidate=>candidate.id!==file?.id))throw Error(DUPLICATE);
   if(file&&(matches.length!==1||!sameJson(revision(file),revision(matches[0]))))throw Error();
-  const visible=await lookupImages(attachment,query);
+  const visible=await lookupFiles(attachment,query);
   if(!sameJson(files.map(revision),visible.map(revision))||
-     file&&visible[0].imageOriginalSource.url!==matches[0].imageOriginalSource.url&&
+     file&&nativeOriginal(visible[0]).url!==nativeOriginal(matches[0]).url&&
      await originalDigest(visible[0],witness,fetcher)!==witness.sha256)throw Error();
   return file?{status:'already_present',shopifyId:file.id}:{status:'ready'};
  }catch(error){
@@ -195,12 +219,20 @@ async function inspectDestination(attachment,witness,access,expectedId){
  }
 }
 
-async function stageLocalImage(attachment,witness,blob,query,fetcher){
+async function stageLocalFile(attachment,witness,blob,query,fetcher){
  const {input,mimeType}=attachment,sourceOrigin=new URL(input.originalSource).origin;
  try{
+  let local=blob;
+  if(input.contentType==='VIDEO'){
+   const bytes=await blob.arrayBuffer();
+   if(bytes.byteLength!==witness.bytes||await sha256(bytes)!==witness.sha256)throw Error();
+   local=new Blob([bytes],{type:mimeType});
+  }
   const staged=await stageMedia({...input,mimeType,imageHash:witness.sha256},query,(url,options)=>{
-   // Supply only the preview-bound Blob to the shared reader. The only network request is the signed upload.
-   if(options.method==='GET'&&url===input.originalSource)return new Response(blob);
+   // Supply only approved local bytes. The only network request is the signed upload.
+   if((options.method??'GET')==='GET'&&url===input.originalSource){
+    return new Response(local,{headers:{'Content-Type':mimeType,'Content-Length':String(local.size)}});
+   }
    if(options.method==='POST'&&new URL(url).origin!==sourceOrigin)return fetcher(url,options);
    throw Error();
   });
@@ -223,7 +255,7 @@ export async function previewWordPressImageWitness(sourceUrl,csv,{
 }={}){
  const origin=checkedOrigin(sourceUrl),witnesses=parseWordPressImageWitnessCsv(csv);
  if(witnesses.some(({url})=>new URL(url).origin!==new URL(origin).origin))throw Error(SOURCE);
- const [shop,lock,localImages]=await Promise.all([verifyAccess(query,'media'),readHistoryLock(query),matchingLocalImages(files,witnesses,stop)]);
+ const [shop,lock,localImages]=await Promise.all([verifyAccess(query,'media'),readHistoryLock(query),matchingLocalFiles(files,witnesses,stop)]);
  if(!shop?.myshopifyDomain||!shop.currencyCode)throw Error(PREVIEW);
  const access={query,fetcher,search,shop,stop,preview:true,calibration:{}};
  const rows=[],ready=new Map(),counts={ready:0,alreadyPresent:0,held:0};
@@ -287,7 +319,7 @@ export async function applyWordPressImageWitness(preview,{
    if(current.status==='already_present')result={id,...current};
    else{
     if(lock.recent.includes(attachment.token))throw Error(DESTINATION);
-    const staged=await stageLocalImage(attachment,witness,blob,query,fetcher);
+    const staged=await stageLocalFile(attachment,witness,blob,query,fetcher);
     current=await recheck();
     if(current.status==='already_present')result={id,...current};
     else{
@@ -302,7 +334,7 @@ export async function applyWordPressImageWitness(preview,{
      dispatched=true;
      const once=(document,variables)=>query(document,variables,{retryThrottles:false});
      const created=await createReadyMedia({...attachment.input,mimeType:attachment.mimeType},once,staged);
-     if(!imageId.test(created.id))throw Error(UNCERTAIN);
+     if(nativeMediaKind(created)!==destinationKind(attachment.input))throw Error(UNCERTAIN);
      access.calibration={};
      await inspectDestination(attachment,witness,access,created.id);
      result={id,status:'created',shopifyId:created.id};

@@ -8,11 +8,12 @@ import {searchWordPressImageSizes} from '../shopify-hosted/extensions/wordpress-
 const origin='https://images.example.com';
 const shop={myshopifyDomain:'image-witness.myshopify.com',currencyCode:'BDT'};
 const appId='gid://shopify/AppInstallation/91';
-const shopifyId='gid://shopify/MediaImage/151';
+const shopifyId='gid://shopify/MediaImage/151',videoId='gid://shopify/Video/151';
 const original='https://storage.example.net/original?signature=private-token';
 const stage='https://storage.example.net/upload',resource='https://storage.example.net/staged-resource';
 const bytes=Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7','base64');
 const other=Buffer.from(bytes.map((value,i)=>i===14?64:value));
+const videoBytes=Buffer.from(bytes.map((value,i)=>i===14?82:value));
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const entry=(id=71)=>({id,status:'inherit',media_type:'image',mime_type:'image/gif',
  source_url:origin+'/wp-content/uploads/photo-'+id+'.gif',alt_text:'Approved image',
@@ -24,18 +25,21 @@ const createResult={fileCreate:{files:[{id:shopifyId,fileStatus:'READY',alt:'App
 function fixture(){
  const source=entry(), sources=[source],events=[],calls=[],files=new Map(),fields=new Map(),writes=[];
  let sourceStatus=200,target=shop,owner=appId,native=bytes,lookupFault=false,originalBlocked=false,staged=null;
- const model={source,sources,events,calls,files,fields,writes,sizeCalls:[]};
- function file(name,id=shopifyId){
-  return {id,fileStatus:'READY',updatedAt:'2025-12-04T00:00:00Z',alt:'Approved image',
-   image:{url:'https://cdn.shopify.example/files/'+name},imageOriginalSource:{url:original,fileSize:native.length}};
+ const model={source,sources,events,calls,files,fields,writes,sizeCalls:[],approvedBytes:bytes};
+ function file(name,id=name.endsWith('.mp4')?videoId:shopifyId){
+  const common={id,fileStatus:'READY',updatedAt:'2025-12-04T00:00:00Z',alt:source.alt_text};
+  if(id.includes('/Video/'))return {...common,filename:name,status:'READY',
+   originalSource:{url:original,fileSize:native.length,mimeType:'video/mp4'},
+   sources:[{url:'https://cdn.shopify.example/rendition.mp4',mimeType:'video/mp4'}]};
+  return {...common,image:{url:'https://cdn.shopify.example/files/'+name},imageOriginalSource:{url:original,fileSize:native.length}};
  }
  const fetcher=async(url,init)=>{
   if(url===stage){
    assert.equal(init.method,'POST');assert.equal(init.credentials,'omit');assert.equal(init.redirect,'error');
    assert.equal(init.body.get('key'),'approved-key');
    const upload=init.body.get('file');
-   assert.match(upload.name,/^storeclone-[a-f0-9]{32}\.gif$/);
-   assert.equal(upload.type,'image/gif');
+   assert.match(upload.name,/^storeclone-[a-f0-9]{32}\.(gif|mp4)$/);
+   assert.equal(upload.type,source.mime_type);
    staged=Buffer.from(await upload.arrayBuffer());
    events.push('stage local bytes');
    await model.afterStage?.();
@@ -60,7 +64,7 @@ function fixture(){
    events.push('signed shopify original');
    if(originalBlocked)throw TypeError('CORS '+original);
    await model.afterOriginalRead?.();
-   return new Response(model.originalBytesFor?.(parsed)??native,{headers:{'Content-Type':'image/gif'}});
+   return new Response(model.originalBytesFor?.(parsed)??native,{headers:{'Content-Type':source.mime_type}});
   }
   assert.fail('Unexpected source bytes read or upload '+parsed.pathname);
  };
@@ -86,13 +90,18 @@ function fixture(){
    return {files:{nodes:names.flatMap(name=>files.get(name)||[]),pageInfo:{hasNextPage:lookupFault}}};
   }
   if(op==='WordPressImageWitnessOriginal'||op==='StoreCloneSharedImageStatus'){
+   if(op==='WordPressImageWitnessOriginal'){
+    assert.match(document,/\.\.\. on File\{updatedAt fileStatus alt\}/);
+    assert.match(document,/\.\.\. on Video\{filename status originalSource\{url fileSize mimeType\}/);
+   }
    const node=structuredClone([...files.values()].flat().find(candidate=>candidate.id===vars.id));
    if(op==='WordPressImageWitnessOriginal'&&node)model.onOriginalNode?.(node);
    return {node};
   }
   if(op==='StoreCloneStageVideo'){
    assert.equal(JSON.parse(fields.get('history_pending_v1').value).pending.entity,'media');
-   assert.deepEqual(vars.input,[{filename:vars.input[0].filename,mimeType:'image/gif',fileSize:String(bytes.length),resource:'IMAGE',httpMethod:'POST'}]);
+   assert.deepEqual(vars.input,[{filename:vars.input[0].filename,mimeType:source.mime_type,fileSize:String(model.approvedBytes.length),
+    resource:source.media_type==='file'?'VIDEO':'IMAGE',httpMethod:'POST'}]);
    return {stagedUploadsCreate:{stagedTargets:[{url:model.stageUrl??stage,resourceUrl:model.resourceUrl??resource,parameters:[{name:'key',value:'approved-key'}]}],userErrors:[]}};
   }
   if(op==='StoreCloneSharedImage'){
@@ -101,8 +110,9 @@ function fixture(){
    writes.push(input);
    assert.equal(JSON.parse(fields.get('history_pending_v1').value).pending.entity,'media');
    assert.deepEqual(options,{retryThrottles:false});
-   assert.deepEqual(staged,bytes);
-   assert.deepEqual(input,{filename:input.filename,originalSource:resource,contentType:'IMAGE',alt:'Approved image',duplicateResolutionMode:'RAISE_ERROR'});
+   assert.deepEqual(staged,model.approvedBytes);
+   assert.deepEqual(input,{filename:input.filename,originalSource:resource,
+    contentType:source.media_type==='file'?'VIDEO':'IMAGE',alt:source.alt_text,duplicateResolutionMode:'RAISE_ERROR'});
    const created=file(input.filename);
    files.set(input.filename,[created]);
    if(model.afterCreate)await model.afterCreate(created);
@@ -118,7 +128,7 @@ function fixture(){
   const size=parsed&&Number(parsed[1]),id=parsed?.[2];
   const offset=after?Number(after):0;
   const all=[...files.values()].flat().filter(row=>(!id||row.id.endsWith('/'+id))&&
-    (size===null||model.ignoreSize||row.imageOriginalSource?.fileSize===size))
+    (size===null||model.ignoreSize||(row.imageOriginalSource??row.originalSource)?.fileSize===size))
    .sort((a,b)=>Number(a.id.split('/').at(-1))-Number(b.id.split('/').at(-1)));
   if(reverse)all.reverse();
   const nodes=all.slice(offset,offset+first).map(row=>({...row,__typename:row.id.split('/').at(-2)}));
@@ -132,11 +142,11 @@ function fixture(){
   return model.sizeReply?.(response,{filter,after,first,size,id})??response;
  };
  return Object.assign(model,{
-  file,query,fetcher,search,preview:(manifest=csv(witness(source)),files=[new Blob([bytes])])=>previewWordPressImageWitness(origin,manifest,{files,query,fetcher,search}),
+  file,query,fetcher,search,preview:(manifest=csv(witness(source,model.approvedBytes)),files=[new Blob([model.approvedBytes])])=>previewWordPressImageWitness(origin,manifest,{files,query,fetcher,search}),
   apply:(plan,options={})=>applyWordPressImageWitness(plan,{ids:[source.id],confirmed:true,query,fetcher,search,...options}),
   lock:()=>JSON.parse(fields.get('history_pending_v1')?.value??'null'),
   setStatus:value=>{sourceStatus=value;},setTarget:value=>{target=value;},setOwner:value=>{owner=value;},
-  changeBytes:()=>{native=other;},blockOriginal:()=>{originalBlocked=true;},paginate:()=>{lookupFault=true;},
+  changeBytes:()=>{native=other;},setOriginal:value=>{native=value;},blockOriginal:()=>{originalBlocked=true;},paginate:()=>{lookupFault=true;},
  });
 }
 
@@ -197,7 +207,7 @@ test('public metadata mismatches and private items hold before any Shopify Files
   ['invalid modification',m=>{m.source.modified_gmt='bad';}],
   ['invalid calendar modification',m=>{m.source.modified_gmt='2025-02-31T12:00:00';}],
   ['mismatched WordPress file size',m=>{m.source.media_details.filesize--; }],
-  ['unsupported video',m=>{m.source.media_type='file';m.source.mime_type='video/mp4';}],
+  ['video MIME with a GIF path',m=>{m.source.media_type='file';m.source.mime_type='video/mp4';}],
  ])await t.test(name,async()=>{
   const m=fixture(),manifest=csv(witness(m.source));edit(m);
   assert.equal((await m.preview(manifest)).rows[0].status,'held');
@@ -582,4 +592,106 @@ test('a stale post-create calibration leaves the write claimed after one upload'
  assert.equal(result.results[0].status,'held');
  assert.equal(m.writes.length,1);
  assert.ok(m.lock().pending);
+});
+
+function videoFixture(){
+ const m=fixture();
+ Object.assign(m.source,{media_type:'file',mime_type:'video/mp4',source_url:origin+'/wp-content/uploads/clip.mp4',
+  alt_text:'Approved clip',media_details:{filesize:videoBytes.length}});
+ m.approvedBytes=videoBytes;
+ m.setOriginal(videoBytes);
+ return m;
+}
+
+test('MP4 witness stages verified local bytes once, confirms exact Shopify original, and replays read-only',async()=>{
+ const m=videoFixture(),plan=await m.preview();
+ assert.equal(plan.rows[0].status,'ready');
+ assert.ok(!m.calls.includes('WriteAppField'));
+ const result=await m.apply(plan);
+ assert.deepEqual(result.results,[{id:71,status:'created',shopifyId:videoId}]);
+ assert.equal(m.writes.length,1);
+ assert.match(m.writes[0].filename,/\.mp4$/);
+ assert.equal(m.writes[0].contentType,'VIDEO');
+ assert.ok(!m.events.includes('raw source'));
+ assert.equal(m.lock().pending,null);
+ const replay=await m.preview(undefined,[]);
+ assert.equal(replay.rows[0].status,'already_present');
+ assert.equal(replay.rows[0].shopifyId,videoId);
+ assert.equal(m.writes.length,1);
+});
+
+test('video witness detects renamed exact copies, even with independent same-size image and video decoys',async t=>{
+ for(const duplicate of [false,true])await t.test(duplicate?'renamed duplicate':'only unrelated decoys',async()=>{
+  const m=videoFixture();
+  const image=m.file('image-decoy.gif','gid://shopify/MediaImage/152'),video=m.file('video-decoy.mp4','gid://shopify/Video/153');
+  image.imageOriginalSource.url=original+'&decoy=1';
+  video.originalSource.url=original+'&decoy=1';
+  m.originalBytesFor=url=>url.searchParams.has('decoy')?bytes:videoBytes;
+  m.files.set('image-decoy.gif',[image]);
+  m.files.set('video-decoy.mp4',[video]);
+  if(duplicate)m.files.set('renamed.mp4',[m.file('renamed.mp4','gid://shopify/Video/154')]);
+  const preview=await m.preview();
+  assert.equal(preview.rows[0].status,duplicate?'held':'ready');
+  if(duplicate)assert.match(preview.rows[0].reason,/same bytes|multiple files/i);
+  assert.equal(m.writes.length,0);
+ });
+});
+
+test('video witness calibrates with a READY Video original when search diagnostics are omitted',async()=>{
+ const m=videoFixture(),anchor=m.file('video-anchor.mp4','gid://shopify/Video/170');
+ anchor.originalSource.fileSize+=1;
+ m.files.set(anchor.filename,[anchor]);
+ m.omitDiagnostics=true;
+ assert.equal((await m.preview()).rows[0].status,'ready');
+ assert.ok(m.sizeCalls.includes('original_upload_size:'+anchor.originalSource.fileSize+' AND id:170'));
+});
+
+test('video requires actual approved local bytes and native original verification',async t=>{
+ for(const mode of ['wrong local bytes','blocked original','ambiguous named files','different native original MIME','missing original with available rendition','wrong signed bytes after create'])await t.test(mode,async()=>{
+  const m=videoFixture();
+  if(mode==='wrong local bytes'){
+   const preview=await m.preview(undefined,[new Blob([bytes])]);
+   assert.equal(preview.rows[0].status,'held');
+   assert.match(preview.rows[0].reason,/local/i);
+  }else if(mode==='wrong signed bytes after create'){
+   const preview=await m.preview();
+   assert.equal(preview.rows[0].status,'ready');
+   m.afterCreate=()=>m.setOriginal(bytes);
+   assert.equal((await m.apply(preview)).results[0].status,'held');
+   assert.ok(m.lock().pending);
+   assert.equal(m.writes.length,1);
+   return;
+  }else{
+   const existing=m.file('clip.mp4');
+   m.files.set('clip.mp4',[existing]);
+   if(mode==='blocked original')m.blockOriginal();
+   if(mode==='different native original MIME')existing.originalSource.mimeType='video/quicktime';
+   if(mode==='ambiguous named files'){
+    const {filename}=await mediaInput(m.source,origin);
+    m.files.set(filename,[m.file(filename,'gid://shopify/Video/152')]);
+   }
+   if(mode==='missing original with available rendition')m.onOriginalNode=node=>{delete node.originalSource;};
+   const preview=await m.preview(undefined,[]);
+   assert.equal(preview.rows[0].status,'held');
+  }
+  assert.equal(m.writes.length,0);
+ });
+});
+
+test('an image witness also excludes a verified different-digest READY video in its size bucket',async()=>{
+ const m=fixture(),video=m.file('video-decoy.mp4','gid://shopify/Video/152');
+ video.originalSource.url=original+'&video=1';
+ m.originalBytesFor=url=>url.searchParams.has('video')?videoBytes:bytes;
+ m.files.set(video.filename,[video]);
+ assert.equal((await m.preview()).rows[0].status,'ready');
+});
+
+test('the witness does not broaden newly authorized video sources beyond MP4',async()=>{
+ const m=videoFixture();
+ m.source.mime_type='video/webm';
+ m.source.source_url=m.source.source_url.replace(/\.mp4$/,'.webm');
+ const plan=await m.preview();
+ assert.equal(plan.rows[0].status,'held');
+ assert.ok(!m.calls.includes('WooMediaLookup'));
+ assert.equal(m.writes.length,0);
 });
