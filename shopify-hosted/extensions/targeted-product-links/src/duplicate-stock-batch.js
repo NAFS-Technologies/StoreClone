@@ -1,7 +1,7 @@
 import {adminQuery} from '../../app-home/src/admin.js';
 import {batches, sameJson} from '../../app-home/src/values.js';
 import {connection} from '../../app-home/src/woo.js';
-import {applyDuplicateStockCorrection, parseDuplicateStockRequest, previewDuplicateStockCorrection, previewRetainedProductGroup} from './duplicate-stock-correction.js';
+import {applyDuplicateStockCorrection, parseDuplicateStockRequest, previewDuplicateStockCorrection, previewDuplicateStockGroup, previewRetainedProductGroup} from './duplicate-stock-correction.js';
 
 const MAX_PAIRS = 25;
 const CONCURRENCY = 2;
@@ -106,33 +106,56 @@ function stockTransport(query = adminQuery, fetcher = fetch, stop, input, saved)
 export async function previewDuplicateStockBatch(conn, requests, {query, fetcher, stop = () => false, progress = () => {}} = {}) {
   const input = normalizeBatch(requests);
   const source = connection(conn?.url,conn?.key,conn?.secret), options = stockTransport(query,fetcher,stop,input);
+  const checkStop = () => { if (stop()) throw Error(STOPPED); };
+  const results = new Map(), groups = new Map();
+  for (const row of input){
+    if (!groups.has(row.wooProductId)) groups.set(row.wooProductId,[]);
+    groups.get(row.wooProductId).push(row);
+  }
+  function record(rows, observations){
+    checkStop();
+    options.checkEvidence();
+    for(const [index,row] of rows.entries())results.set(row.duplicateVariantId,observations[index]);
+    progress(results.size,input.length);
+  }
+  async function previewIndividually(rows){
+    for(const batch of batches(rows,CONCURRENCY)){
+      checkStop();
+      const observations=await Promise.allSettled(batch.map(request=>previewDuplicateStockCorrection(source,request,options)));
+      record(batch,observations);
+    }
+  }
+  const singles=[];
+  for(const group of groups.values()){
+    if(group.length===1){singles.push(group[0]);continue;}
+    await previewIndividually(singles.splice(0));
+    checkStop();
+    const observations=await previewDuplicateStockGroup(source,group,options).catch(()=>null);
+    if(observations)record(group,observations);
+    else{
+      options.checkEvidence();
+      await previewIndividually(group);
+    }
+  }
+  await previewIndividually(singles);
+  checkStop();
   const rows = [], counts = {ready:0, alreadyCorrected:0, held:0};
   const ready = new Map();
   let shop = null;
-  const checkStop = () => { if (stop()) throw Error(STOPPED); };
-  for (const batch of batches(input, CONCURRENCY)) {
-    checkStop();
-    const observations = await Promise.allSettled(batch.map(request =>
-      previewDuplicateStockCorrection(source, request, options)));
-    checkStop();
-    options.checkEvidence();
-    for (const [index, observation] of observations.entries()) {
-      const request = batch[index];
-      if (observation.status === 'rejected') {
-        rows.push({...request, status:'held', reason:heldReason(observation.reason)});
-        counts.held++;
-        continue;
-      }
-      const {state, shop:destination, sku, retained, duplicate} = observation.value;
-      if (shop && !sameJson(shop, destination)) throw Error('The Shopify destination changed during the batch preview.');
-      shop = {...destination};
-      rows.push({...request, status:state, sku, retained, duplicate});
-      counts[state === 'ready' ? 'ready' : 'alreadyCorrected']++;
-      if (state === 'ready') ready.set(request.duplicateVariantId,{row:{...request,sku},plan:observation.value});
+  for (const request of input){
+    const observation=results.get(request.duplicateVariantId);
+    if (observation.status === 'rejected') {
+      rows.push({...request, status:'held', reason:heldReason(observation.reason)});
+      counts.held++;
+      continue;
     }
-    progress(rows.length, input.length);
+    const {state, shop:destination, sku, retained, duplicate} = observation.value;
+    if (shop && !sameJson(shop,destination)) throw Error('The Shopify destination changed during the batch preview.');
+    shop = {...destination};
+    rows.push({...request,status:state,sku,retained,duplicate});
+    counts[state==='ready'?'ready':'alreadyCorrected']++;
+    if (state==='ready') ready.set(request.duplicateVariantId,{row:{...request,sku},plan:observation.value});
   }
-  checkStop();
   const report = {shop, rows, counts};
   if (ready.size && options.scope) previews.set(report,{origin:source.url,scope:options.scope,ready,variants:new Map(options.variants)});
   return report;

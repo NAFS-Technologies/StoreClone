@@ -109,6 +109,59 @@ function fixture({corrected = [88], held = [89], beforeEvidence = () => {},
   return {query,fetcher,scopes,started,operations,pairs,writes,wooReads,events};
 }
 
+function variableParentFixture({stockSnapshot = () => {}} = {}) {
+  const woo = fixture({corrected:[],held:[]});
+  const pairs = [woo.pairs.get(87),woo.pairs.get(88)];
+  const [retained,duplicate] = pairs[0].nodes.map(({product})=>product);
+  const parent = {...pairs[0].source,type:'variable',attributes:[{id:9,name:'Color',variation:true}],variations:[871,872],manage_stock:false};
+  const variants = pairs.map(({source,nodes},index)=>{
+    const color = ['Blue','Red'][index];
+    for (const [index,node] of nodes.entries()) {
+      node.product = index===0 ? retained : duplicate;
+      node.selectedOptions = [{name:'Color',value:color}];
+    }
+    return {...source,id:parent.variations[index],parent_id:parent.id,attributes:[{id:9,name:'Color',option:color}]};
+  });
+  const parentReads = [], variationReads = [], inventoryReads = [], wooOwners = [], shopifyOwners = [];
+  const query = async (document,variables) => {
+    if (document.startsWith('query StoreCloneStockTrackingEvidence')) {
+      assert.match(document,/includeInactive:true/);
+      assert.deepEqual(variables.names,quantities);
+      assert.equal(variables.after,null);
+      inventoryReads.push([...variables.ids]);
+      const nodes = structuredClone(variables.ids.map(id=>pairs.flatMap(pair=>pair.nodes).find(node=>node.id===id)));
+      stockSnapshot(nodes,inventoryReads);
+      return {shop,nodes};
+    }
+    if (document.startsWith('query StoreCloneDuplicateTrackingOwners')) shopifyOwners.push(variables.q);
+    return woo.query(document,variables);
+  };
+  const fetcher = async (target,options) => {
+    const {origin,pathname,searchParams} = new URL(target);
+    assert.equal(origin,conn.url);
+    assert.equal(options.method,'GET');
+    assert.equal(options.cache,'no-store');
+    if (pathname.endsWith('/settings/general/woocommerce_currency')) return woo.fetcher(target,options);
+    let body;
+    if (pathname.endsWith('/products/87/variations')) {
+      variationReads.push(pathname);
+      body = variants;
+    } else if (searchParams.has('sku')) {
+      assert.equal(searchParams.get('status'),'any');
+      assert.equal(searchParams.get('context'),'edit');
+      const skus = searchParams.get('sku').split(',');
+      wooOwners.push(...skus);
+      body = variants.filter(row=>skus.includes(row.sku)).map(({id,parent_id,sku})=>({id,parent_id,sku}));
+    } else {
+      assert.equal(searchParams.get('include'),'87');
+      parentReads.push(pathname);
+      body = [parent];
+    }
+    return Response.json(body,{headers:{'X-WP-Total':String(body.length),'X-WP-TotalPages':body.length?'1':'0'}});
+  };
+  return {query,fetcher,parentReads,variationReads,inventoryReads,wooOwners,shopifyOwners,writes:woo.writes};
+}
+
 test('parses up to 25 exact pairs with a header or whitespace and permits repeated Woo parents', () => {
   const rows = parseDuplicateStockBatch(header+'\r\n87,1,'+gid('ProductVariant',2)+'\r\n87 3 4');
   assert.deepEqual(rows,[
@@ -151,6 +204,70 @@ test('reports ready, already corrected and held through the exact stock guard wi
   for (const row of report.rows) await assert.rejects(
     applyDuplicateStockCorrection(row,conn,{confirmed:true,query:woo.query,fetcher:woo.fetcher}),/Confirm the current stock correction preview/,
   );
+});
+
+test('sibling pairs share fresh Woo catalog and Shopify all-location snapshots in each proof pass', async () => {
+  const woo = variableParentFixture();
+  const requests = parseDuplicateStockBatch('87,1,2\n87,3,4');
+  const report = await previewDuplicateStockBatch(conn,requests,woo);
+  assert.deepEqual(report.counts,{ready:2,alreadyCorrected:0,held:0});
+  assert.deepEqual(report.rows.map(({status,sku})=>[status,sku]),[['ready','STOCK-87'],['ready','STOCK-88']]);
+  const ids = [1,2,3,4].map(id=>gid('ProductVariant',id));
+  const owners = ['STOCK-87','STOCK-87','STOCK-88','STOCK-88'];
+  assert.deepEqual(woo.wooOwners.toSorted(),owners);
+  assert.deepEqual(woo.shopifyOwners.toSorted(),owners.map(sku=>`sku:"${sku}"`));
+  assert.deepEqual(woo.writes,[]);
+  assert.deepEqual({parent:woo.parentReads.length,variations:woo.variationReads.length,inventory:woo.inventoryReads},
+    {parent:2,variations:2,inventory:[ids,ids,ids,ids]});
+});
+
+test('shared inventory snapshots hold only the sibling whose inactive location changes on recheck', async () => {
+  const changed = gid('ProductVariant',4);
+  const woo = variableParentFixture({stockSnapshot:(nodes,reads)=>{
+    if (reads.filter(ids=>ids.includes(changed)).length<=2) return;
+    const row = nodes.find(node=>node.id===changed);
+    if (!row) return;
+    const inactive = row.inventoryItem.inventoryLevels.nodes.find(level=>!level.isActive);
+    inactive.id = gid('InventoryLevel','9?inventory_item_id=4');
+    inactive.location.id = gid('Location',9);
+  }});
+  const report = await previewDuplicateStockBatch(conn,parseDuplicateStockBatch('87,1,2\n87,3,4'),woo);
+  assert.deepEqual(report.counts,{ready:1,alreadyCorrected:0,held:1});
+  assert.deepEqual(report.rows.map(({duplicateVariantId,status})=>[duplicateVariantId,status]),
+    [[gid('ProductVariant',2),'ready'],[changed,'held']]);
+  assert.match(report.rows[1].reason,/stock evidence changed|inventory changed during verification/i);
+  assert.deepEqual(woo.writes,[]);
+});
+
+test('an incomplete shared snapshot falls back to exact pairs and holds only the missing sibling', async () => {
+  const missing = gid('ProductVariant',4);
+  const woo = variableParentFixture({stockSnapshot:nodes=>{
+    const index = nodes.findIndex(row=>row.id===missing);
+    if (index>=0) nodes[index] = null;
+  }});
+  const report = await previewDuplicateStockBatch(conn,parseDuplicateStockBatch('87,1,2\n87,3,4'),woo);
+  assert.deepEqual(report.counts,{ready:1,alreadyCorrected:0,held:1});
+  assert.deepEqual(report.rows.map(({duplicateVariantId,status})=>[duplicateVariantId,status]),
+    [[gid('ProductVariant',2),'ready'],[missing,'held']]);
+  assert.equal(report.rows[1].reason,'Shopify returned incomplete inventory evidence.');
+  const ids = [1,2,3,4].map(id=>gid('ProductVariant',id));
+  assert.deepEqual(woo.inventoryReads[0],ids);
+  assert.ok(woo.inventoryReads.slice(1).some(pair=>pair.join()===ids.slice(0,2).join()));
+  assert.ok(woo.inventoryReads.slice(1).some(pair=>pair.join()===ids.slice(2).join()));
+  assert.deepEqual(woo.writes,[]);
+});
+
+test('a conflicting inventory item in a shared snapshot rejects the whole preview without fallback', async () => {
+  const woo = variableParentFixture({stockSnapshot:nodes=>{
+    const item = nodes.find(row=>row.id===gid('ProductVariant',4))?.inventoryItem;
+    if (!item) return;
+    item.id = gid('InventoryItem',2);
+    for (const level of item.inventoryLevels.nodes) level.id = level.id.replace(/inventory_item_id=4$/,'inventory_item_id=2');
+  }});
+  await assert.rejects(previewDuplicateStockBatch(conn,parseDuplicateStockBatch('87,1,2\n87,3,4'),woo),
+    {message:'Shopify returned conflicting inventory item identities for this batch.'});
+  assert.deepEqual(woo.inventoryReads,[[1,2,3,4].map(id=>gid('ProductVariant',id))]);
+  assert.deepEqual(woo.writes,[]);
 });
 
 test('keeps input ordering when the second pair fails first and sanitizes unexpected failures', async () => {

@@ -104,21 +104,23 @@ async function drainReads(reads) {
   });
 }
 
-async function observe(conn, input, options, sharedParent) {
-  const {query,stop} = options;
+async function stockScope({query,stop,link}) {
   checkStop(stop);
   const {shop,currentAppInstallation} = await query(SCOPE);
   if (!/^gid:\/\/shopify\/AppInstallation\/[1-9]\d*$/.test(currentAppInstallation?.id ?? '') ||
       !currentAppInstallation.accessScopes?.some(row=>row.handle==='write_inventory')) {
     throw Error('StoreClone needs its approved Shopify inventory permission.');
   }
-  if (options.link && !currentAppInstallation.accessScopes.some(row=>row.handle==='write_products')) {
+  if (link && !currentAppInstallation.accessScopes.some(row=>row.handle==='write_products')) {
     throw Error('StoreClone needs its approved Shopify product permission.');
   }
-  const scope = {shop,installation:currentAppInstallation.id};
-  const ids = [input.retainedVariantId,input.duplicateVariantId];
-  const inventory = await readStockTrackingEvidence(shop,ids,options);
-  const [retained,duplicate] = [...inventory.values()];
+  return {shop,installation:currentAppInstallation.id};
+}
+
+const pairIds = input => [input.retainedVariantId,input.duplicateVariantId];
+
+async function observePair(conn, input, options, scope, inventory, sharedParent) {
+  const [retained,duplicate] = pairIds(input).map(id=>inventory.get(id));
   const sku = retained.sku;
   if (!sku || sku.trim()!==sku || sku==='0' || sku.length>100 || /[,\p{Cc}\p{Cs}]/u.test(sku) ||
       duplicate.sku!==sku || retained.inventoryItem.sku!==sku || duplicate.inventoryItem.sku!==sku ||
@@ -136,9 +138,17 @@ async function observe(conn, input, options, sharedParent) {
       duplicate.product.metafield!==null) {
     throw Error('The retained product must match the WooCommerce handle and options, and the duplicate must have no saved source link.');
   }
-  const latest = await readStockTrackingEvidence(shop,ids,options);
-  if (!sameJson([...inventory],[...latest])) throw Error('Shopify inventory changed during verification. Preview again.');
   return {scope,source,sku,retained,duplicate};
+}
+
+async function observe(conn, input, options, sharedParent) {
+  const scope = await stockScope(options);
+  const ids = pairIds(input);
+  const inventory = await readStockTrackingEvidence(scope.shop,ids,options);
+  const evidence = await observePair(conn,input,options,scope,inventory,sharedParent);
+  const latest = await readStockTrackingEvidence(scope.shop,ids,options);
+  if (!sameJson([...inventory],[...latest])) throw Error('Shopify inventory changed during verification. Preview again.');
+  return evidence;
 }
 
 function corrected(observation) {
@@ -151,9 +161,52 @@ export async function previewDuplicateStockCorrection(conn, request, {query=admi
   const options = {query,fetcher,stop};
   const before = await observe(conn,input,options);
   if (!sameJson(before,await observe(conn,input,options))) throw Error('The stock evidence changed. Preview again.');
+  return approveTrackingPreview(conn,input,before);
+}
+
+function approveTrackingPreview(conn,input,before){
   const preview = describe(input,before,before.duplicate.inventoryItem.tracked ? 'already_corrected' : 'ready');
   previews.set(preview,{origin:conn.url,input,before});
   return preview;
+}
+
+async function observeTrackingGroup(conn,input,options){
+  const scope = await stockScope(options);
+  const ids = input.flatMap(pairIds);
+  const [{products},inventory] = await drainReads([
+    readWooCatalogAudit(conn,{...options,productIds:[input[0].wooProductId]}),
+    readStockTrackingEvidence(scope.shop,ids,options),
+  ]);
+  const [parent] = products;
+  if (products.length!==1 || parent.id!==input[0].wooProductId) throw Error('The complete WooCommerce product could not be read.');
+  const results = [];
+  for (const batch of batches(input,2)) {
+    checkStop(options.stop);
+    results.push(...await Promise.allSettled(batch.map(pair=>observePair(conn,pair,options,scope,inventory,parent))));
+  }
+  const latest = await readStockTrackingEvidence(scope.shop,ids,options);
+  return results.map((result,index)=>result.status==='fulfilled'&&
+    pairIds(input[index]).some(id=>!sameJson(inventory.get(id),latest.get(id)))
+    ? {status:'rejected',reason:Error('Shopify inventory changed during verification. Preview again.')}
+    : result);
+}
+
+export async function previewDuplicateStockGroup(conn, requests, {query=adminQuery,fetcher=fetch,stop=()=>false}={}){
+  const input = groupInput(requests);
+  const options = {query,fetcher,stop};
+  const first = await observeTrackingGroup(conn,input,options);
+  const ready = input.filter((_,index)=>first[index].status==='fulfilled');
+  if (!ready.length) return first;
+  const second = await observeTrackingGroup(conn,ready,options);
+  let cursor = 0;
+  return first.map((result,index)=>{
+    if (result.status!=='fulfilled') return result;
+    const recheck = second[cursor++];
+    if (recheck.status!=='fulfilled') return recheck;
+    return sameJson(result.value,recheck.value)
+      ? {status:'fulfilled',value:approveTrackingPreview(conn,input[index],result.value)}
+      : {status:'rejected',reason:Error('The stock evidence changed. Preview again.')};
+  });
 }
 
 function describe(input, before, state) {
