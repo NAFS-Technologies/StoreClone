@@ -62,20 +62,24 @@ async function sourceFor(conn,input,variant,{fetcher,stop}){
      audit.products.length!==1||parent?.id!==input.wooProductId||parent.raw.status!=='publish'||parent.variationEvidence!=='verified')throw Error(changed);
   const matches=parent.variants.filter(row=>typeof row.raw.sku==='string'&&row.raw.sku.trim().toLowerCase()===sku.toLowerCase());
   const [row]=matches,raw=row?.raw,stock=row?.stock;
+  const quantity=stock?.quantity;
   if(matches.length!==1||!positiveId(row?.id)||raw.sku!==sku||raw.status!=='publish'||raw.virtual!==false||raw.downloadable===true||
-     raw.manage_stock!==true||stock.tracked!==true||!Number.isSafeInteger(stock.quantity)||stock.quantity>0||stock.quantity< -1e9||
+     raw.manage_stock!==true||stock.tracked!==true||!Number.isSafeInteger(quantity)||Math.abs(quantity)>1e9)throw Error(changed);
+  const stocked=quantity>0;
+  if(stocked ? stock.status!=='instock'||!stock.policy :
      stock.status!=='outofstock'||stock.policy!=='DENY'||(raw.backorders??parent.raw.backorders)!=='no')throw Error(changed);
   const optionKey=sourceVariantOptionKey(row);
   if(!optionKey||shopifyVariantOptionKey(variant)!==optionKey)throw Error(changed);
   await verifyWooSkuOwners(wooRead(conn,fetcher),[{id:row.id,parent_id:parent.raw.type==='variable'?parent.id:0,sku}],stop,{allStatuses:true});
-  return {id:row.id,sku,quantity:stock.quantity===0?0:stock.quantity,optionKey,
-    revision:raw.date_modified_gmt??parent.raw.date_modified_gmt??null};
+  // Retain the saved identity for pending sold-out repairs.
+  return {id:row.id,sku,quantity:quantity===0?0:quantity,optionKey,
+    revision:raw.date_modified_gmt??parent.raw.date_modified_gmt??null,...(stocked?{policy:stock.policy}:{})};
 }
 
-async function verifyLink(conn,scope,variant,sourceId,query){
+async function verifyLink(conn,scope,variant,sourceId,expectedPolicy,query){
   const {sku,product,inventoryItem}=variant;
   const marker=wooProductKey(conn.url,sourceId);
-  if(!stockStatuses.has(product.status)||variant.inventoryPolicy!=='DENY'||catalogSourceMarker(product)!==marker||
+  if(!stockStatuses.has(product.status)||variant.inventoryPolicy!==expectedPolicy||catalogSourceMarker(product)!==marker||
     !inventoryItem.requiresShipping||inventoryItem.trackedEditable.locked||inventoryItem.sku!==sku)throw Error(changed);
   const {shop,currentAppInstallation,productVariants}=await query(OWNERS,{q:'sku:"'+sku.replace(/[\\":()*]/g,char=>'\\'+char)+'"'});
   if(!sameJson(shop,scope.shop)||currentAppInstallation?.id!==scope.installation||productVariants?.pageInfo?.hasNextPage!==false||
@@ -107,6 +111,7 @@ function stockState(native,location,quantity){
   const otherLevels=item.levels.filter(level=>level!==selected);
   if(otherLevels.some(level=>level.quantities.some(row=>row.quantity!==0)))throw Error(changed);
   if(selected?.quantities.some(row=>row.quantity!==(['available','on_hand'].includes(row.name)?available:0)))throw Error(changed);
+  if(quantity>0&&(!item.tracked||!(available>0)||!availableForSale))throw Error(changed);
   if(!item.tracked){
     if(available!==null&&available!==0||inventoryQuantity!==null&&inventoryQuantity!==0)throw Error(changed);
     return {phase:'tracking',available,selected,otherLevels};
@@ -123,7 +128,7 @@ async function observe(conn,input,{query,fetcher,stop}){
   const variants=()=>readStockTrackingEvidence(scope.shop,[input.shopifyVariantId],{query,stop});
   const native=(await variants()).get(input.shopifyVariantId);
   const source=await sourceFor(conn,input,native,{fetcher,stop});
-  await verifyLink(conn,scope,native,input.wooProductId,query);
+  await verifyLink(conn,scope,native,input.wooProductId,source.policy??'DENY',query);
   const latest=(await variants()).get(input.shopifyVariantId);
   if(!sameJson(native,latest)||!sameJson(scope,await scopeFor(query,input.locationId)))throw Error(changed);
   const {phase,available,selected,otherLevels}=stockState(native,scope.location,source.quantity);

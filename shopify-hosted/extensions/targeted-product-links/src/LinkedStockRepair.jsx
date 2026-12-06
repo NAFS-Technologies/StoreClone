@@ -66,7 +66,7 @@ export function LinkedStockRepair({connection,running,stop,onBusyChange}){
  const complete=plan?.state==='already_corrected'||['corrected','already_corrected'].includes(result?.status);
  return <>
   <s-stack gap="base">
-   <s-paragraph>Reconcile one linked, sold-out WooCommerce variant at its Shopify inventory location.</s-paragraph>
+   <s-paragraph>Reconcile one linked WooCommerce variant at its verified Shopify inventory location.</s-paragraph>
    <s-text-field label="WooCommerce product ID" value={wooProductId} disabled={!!busy} onInput={e=>change(setWooProductId,e.currentTarget.value)}/>
    <s-text-field label="Shopify variant ID" value={shopifyVariantId} disabled={!!busy} onInput={e=>change(setShopifyVariantId,e.currentTarget.value)}/>
    <s-select label="Shopify inventory location" value={locationId} disabled={!!busy||locations===null||!locations.length} onChange={e=>change(setLocationId,e.currentTarget.value)}>
