@@ -78,7 +78,8 @@ function fixture(){
   const include=(target.searchParams.get('include')??'').split(',').map(Number);
   assert.ok(include.length&&include.every(id=>sourceIds.includes(id)));
   reads.push(include);
-  const rows=source.filter(row=>include.includes(row.id));
+  const rows=source.filter(row=>include.includes(row.id)).map(row=>target.searchParams.get('context')!=='edit'&&model.formatView
+   ?{...row,short_description:model.formatView(row.short_description)}:row);
   return model.sourceReply?.(rows)??Response.json(rows,{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':'1'}});
  };
  return Object.assign(model,{
@@ -95,6 +96,15 @@ test('short-description preview distinguishes absent, exact, conflicting, and em
  assert.deepEqual(preview.rows.filter(row=>row.status==='ready').map(row=>row.value),[plain(81),plain(84)]);
  assert.deepEqual(m.reads,[[81,82,83,84,85]]);
  assert.equal(m.writes.length,0);
+});
+
+test('short-description preview requests stored text before WooCommerce applies storefront typography',async()=>{
+ const m=fixture();
+ m.source[0].short_description='A - B & C';
+ m.formatView=value=>value.replace(' - ',' &#8211; ').replace(' & ',' &amp; ');
+ const preview=await m.preview([81]);
+ assert.equal(preview.rows[0].value,'A - B & C');
+ assert.deepEqual(m.writes,[]);
 });
 
 test('short-description apply writes only selected missing fields with compareDigest null and replay writes nothing',async()=>{

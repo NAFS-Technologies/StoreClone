@@ -59,7 +59,8 @@ async function readSource(conn,ids,fetcher){
   const response=await fetcher(...args);
   return response.ok&&(response.status!==200||response.headers.get('content-range')!==null)?{ok:false,status:400}:response;
  });
- const {body,total,pages}=await read('products',{include:ids.join(','),page:1,per_page:25,orderby:'id',order:'asc',status:'publish',
+ // WooCommerce applies storefront formatting to short descriptions in view context.
+ const {body,total,pages}=await read('products',{include:ids.join(','),page:1,per_page:25,orderby:'id',order:'asc',status:'publish',context:'edit',
   _fields:'id,status,date_modified_gmt,short_description'});
  if(!Array.isArray(body)||total!==String(body.length)||pages!==(body.length?'1':'0')||
     body.some((row,i)=>!ids.includes(row?.id)||i>0&&row.id<=body[i-1].id))throw Error('WooCommerce did not return a complete exact product selection.');

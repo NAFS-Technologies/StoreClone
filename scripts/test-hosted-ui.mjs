@@ -1106,7 +1106,7 @@ try{
         if(origin!=='https://source.example.com'||pathname!=='/wp-json/wc/v3/products'||opts.method!=='GET'||opts.cache!=='no-store'||
            opts.credentials!=='omit'||opts.redirect!=='error'||!['411,412','411'].includes(include)||
            searchParams.get('per_page')!=='25'||searchParams.get('page')!=='1'||searchParams.get('orderby')!=='id'||
-           searchParams.get('order')!=='asc'||searchParams.get('status')!=='publish'||
+           searchParams.get('order')!=='asc'||searchParams.get('status')!=='publish'||searchParams.get('context')!=='edit'||
            searchParams.get('_fields')!=='id,status,date_modified_gmt,short_description')throw Error('Unexpected WooCommerce short-description scope');
         targetedLinks.includes.push(include);
         const rows=shortDescriptionSources.filter(row=>include.split(',').includes(String(row.id)));
