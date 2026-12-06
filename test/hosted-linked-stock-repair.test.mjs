@@ -15,8 +15,8 @@ const level=(location,id,quantity=0,isActive=true)=>({id:gid('InventoryLevel',`$
   location:{id:location,isActive},quantities:names.map(name=>({name,quantity:['available','on_hand'].includes(name)?quantity:0}))});
 const page=nodes=>({nodes,pageInfo:{hasNextPage:false,endCursor:null}});
 
-function fixture({interrupt,lose,deny,atClaim=()=>{}}={}){
- let tracked=false, available=null, field=null, revision=0, readFails=false, nativeMarker=marker, scopeId=app, shopOwner=variantId;
+function fixture({interrupt,lose,deny,atClaim=()=>{},startingAvailable=null}={}){
+ let tracked=startingAvailable!==null, available=startingAvailable, field=null, revision=0, readFails=false, nativeMarker=marker, scopeId=app, shopOwner=variantId;
  const calls=[], stockWrites=[], historyWrites=[];
  let otherLevel=level(other,8,0,false);
  const source={id:wooId,slug:'fixture',name:'Fixture Stock',status:'publish',type:'simple',sku,virtual:false,regular_price:'6.00',price:'5.00',
@@ -40,7 +40,7 @@ function fixture({interrupt,lose,deny,atClaim=()=>{}}={}){
   if(op==='StoreCloneStockTrackingEvidence'){
    assert.deepEqual(vars.ids,[variantId]);
    assert.match(doc,/includeInactive:true/);
-   return {shop,nodes:[{id:variantId,sku,availableForSale:!tracked,inventoryQuantity:tracked?available??0:null,inventoryPolicy:'DENY',
+   return {shop,nodes:[{id:variantId,sku,availableForSale:!tracked||available>0,inventoryQuantity:tracked?available??0:null,inventoryPolicy:'DENY',
     selectedOptions:[{name:'Title',value:'Default Title'}],product:{id:productId,handle:'fixture',status:'ACTIVE',metafield:nativeMarker},
     inventoryItem:{id:item,sku,tracked,requiresShipping:true,trackedEditable:{locked:false},
      inventoryLevels:page([otherLevel,...(available===null?[]:[level(selected,9,available)])])}}]};
@@ -71,8 +71,8 @@ function fixture({interrupt,lose,deny,atClaim=()=>{}}={}){
    available=0;return {inventoryLevel:{id:gid('InventoryLevel','9?inventory_item_id=7')}};
   })};
   if(op==='StoreCloneSetLinkedQuantity')return {inventorySetQuantities:mutate('quantity',vars,options,()=>{
-   assert.deepEqual(vars.input,{name:'available',reason:'correction',quantities:[{inventoryItemId:item,locationId:selected,quantity:source.stock_quantity,changeFromQuantity:0}]});
-   assert.match(vars.key,/^[a-f0-9-]{36}$/);assert.equal(available,0);assert.equal(tracked,true);
+   assert.deepEqual(vars.input,{name:'available',reason:'correction',quantities:[{inventoryItemId:item,locationId:selected,quantity:source.stock_quantity,changeFromQuantity:available}]});
+   assert.match(vars.key,/^[a-f0-9-]{36}$/);assert.notEqual(available,null);assert.equal(tracked,true);
    available=vars.input.quantities[0].quantity;return {inventoryAdjustmentGroup:{__typename:'InventoryAdjustmentGroup'}};
   })};
   assert.fail('Unexpected GraphQL operation '+op);
@@ -92,7 +92,7 @@ function fixture({interrupt,lose,deny,atClaim=()=>{}}={}){
   return Response.json([lookup?{id:wooId,parent_id:0,sku}:source],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
  };
  const options={query,fetcher};
- return {source,calls,stockWrites,historyWrites,get available(){return available;},get tracked(){return tracked;},
+ return {source,calls,stockWrites,historyWrites,get available(){return available;},set available(value){available=value;},get tracked(){return tracked;},
   set marker(value){nativeMarker=value;},set scope(value){scopeId=value;},set skuOwner(value){shopOwner=value;},
   set occupied(value){otherLevel=level(other,8,value,false);},set pending(value){field={value:JSON.stringify({pending:value,recent:[],cursor:null}),compareDigest:'seed'};},
   get pending(){return JSON.parse(field?.value??'null')?.pending??null;},
@@ -114,6 +114,33 @@ test('exact linked stock repair tracks, activates only Shop, sets signed stock o
  assert.equal(run.pending,null);
  assert.equal((await run.preview()).state,'already_corrected');
  assert.equal(run.stockWrites.length,3);
+});
+
+test('changes positive location stock to the exact sold-out Woo quantity with compare-and-swap',async()=>{
+ const run=fixture({startingAvailable:3});
+ const preview=await run.preview();
+ assert.equal(preview.state,'ready');
+ assert.equal(preview.available,3);
+ assert.equal(preview.quantity,-1);
+ assert.equal(run.stockWrites.length,0);
+ assert.deepEqual(await run.apply(preview),{status:'corrected'});
+ assert.deepEqual(run.stockWrites.map(entry=>entry.phase),['quantity']);
+ assert.equal(run.stockWrites[0].input.input.quantities[0].changeFromQuantity,3);
+ assert.equal(run.available,-1);
+ assert.equal(run.pending,null);
+ assert.equal((await run.preview()).state,'already_corrected');
+ assert.equal(run.stockWrites.length,1);
+});
+
+test('holds positive stock changed after the exact journal claim',async()=>{
+ let run;
+ run=fixture({startingAvailable:3,atClaim:()=>{run.available=4;}});
+ const preview=await run.preview();
+ assert.equal(preview.state,'ready');
+ assert.equal((await run.apply(preview)).status,'held');
+ assert.equal(run.available,4);
+ assert.equal(run.stockWrites.length,0);
+ assert.equal(run.pending,null);
 });
 
 test('an authoritative fresh preview resumes only after a prior stage is observed and never repeats it',async t=>{

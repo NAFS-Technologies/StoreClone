@@ -111,7 +111,8 @@ function stockState(native,location,quantity){
     if(available!==null&&available!==0||inventoryQuantity!==null&&inventoryQuantity!==0)throw Error(changed);
     return {phase:'tracking',available,selected,otherLevels};
   }
-  if(availableForSale||inventoryQuantity!==(available??0)||available!==null&&available!==0&&available!==quantity)throw Error(changed);
+  if(inventoryQuantity!==(available??0)||availableForSale&&!(available>0)||
+     available!==null&&available<0&&available!==quantity)throw Error(changed);
   const phase=!selected?'activation':available===quantity?'complete':'quantity';
   return {phase,available,selected,otherLevels};
 }
@@ -178,7 +179,7 @@ async function dispatch(query,current,key){
   const options={retryThrottles:false};
   if(current.phase==='tracking')return (await query(ENABLE,{id:current.item,input:{tracked:true}},options)).inventoryItemUpdate;
   if(current.phase==='activation')return (await query(ACTIVATE,{id:current.item,location:current.scope.location.id,key},options)).inventoryActivate;
-  const quantity={inventoryItemId:current.item,locationId:current.scope.location.id,quantity:current.source.quantity,changeFromQuantity:0};
+  const quantity={inventoryItemId:current.item,locationId:current.scope.location.id,quantity:current.source.quantity,changeFromQuantity:current.available};
   return (await query(SET,{input:{name:'available',reason:'correction',quantities:[quantity]},key},options)).inventorySetQuantities;
 }
 
