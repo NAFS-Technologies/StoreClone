@@ -74,7 +74,8 @@ try{
    if(catalogRecoveryWorkspace){saved=catalogRecoveryWorkspace;digest='recovery-start'}
    const mappedMode=additionalAction&&sessionStorage.getItem('mock-exact-mapped-preview');
    const splitMappedVariants=mappedMode==='split';
-   const exactVariantPreview=mappedMode==='variants'||splitMappedVariants;
+   const mappedPolicySelection=mappedMode==='policy';
+   const exactVariantPreview=mappedMode==='variants'||splitMappedVariants||mappedPolicySelection;
    const exactRedirectPreview=mappedMode==='redirects';
    const exactMappedPreview=mappedMode==='yes'||exactVariantPreview||exactRedirectPreview;
    const mappedProductIncludes=[];
@@ -157,8 +158,9 @@ try{
        const color=['Black','Blue'][i];
        variant.selectedOptions=[{name:'Color',value:color}];
        if(splitMappedVariants&&i===0)variant.inventoryItem.requiresShipping=true;
+       if(mappedPolicySelection&&i===1)variant.inventoryPolicy='CONTINUE';
        mappedVariations.push({id:linkSource.variations[i],sku:variant.sku,status:'publish',virtual:false,price:'10.00',regular_price:'10.00',
-        manage_stock:true,stock_quantity:i===0?7:splitMappedVariants?4:5,stock_status:'instock',backorders:'no',attributes:[{name:'Color',option:color}]});
+        manage_stock:true,stock_quantity:i===0?7:splitMappedVariants?4:5,stock_status:'instock',backorders:mappedPolicySelection&&i===0?'yes':'no',attributes:[{name:'Color',option:color}]});
      });
    }
    const correctionSku='CORRECT-90',correctionInstall='gid://shopify/AppInstallation/90';
@@ -1309,7 +1311,7 @@ try{
   await field('Data to migrate','product_updates');
   await field('WooCommerce product IDs','87');
   await field('Inventory destination','gid://shopify/Location/44');
-  await field('Requires shipping',true);
+  await field(mode==='policy'?'Backorder policy':'Requires shipping',true);
   await action('Preview selected products');
   await page.locator('s-checkbox[label="'+targetVariantLabel+'"]').waitFor({state:'attached'});
  };
@@ -1328,6 +1330,16 @@ try{
  await page.getByText('1 updated · 0 skipped · 0 review',{exact:true}).waitFor({state:'attached'});
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{shipping:'gid://shopify/ProductVariant/87'},
   {quantity:{inventoryItemId:'gid://shopify/InventoryItem/87',locationId:'gid://shopify/Location/44',quantity:7,changeFromQuantity:2}}]);
+ await previewVariants('policy');
+ const policySummary=async(allow,deny)=>assert.equal(await page.locator('s-checkbox[label="Backorder policy · Allow '+allow+' · Deny '+deny+'"]').count(),1);
+ await policySummary(1,1);
+ await field(siblingVariantLabel,false);
+ await policySummary(1,0);
+ await field(targetVariantLabel,false);
+ await policySummary(0,0);
+ await field(siblingVariantLabel,true);
+ await policySummary(0,1);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
  await page.evaluate(()=>sessionStorage.setItem('mock-exact-mapped-preview','redirects'));
  await page.reload();await heading('Additional WooCommerce data');
  await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
