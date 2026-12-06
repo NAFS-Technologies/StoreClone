@@ -1,9 +1,11 @@
 import {adminQuery,readOrderCatalog} from '../../app-home/src/admin.js';
 import {readHistoryLock} from '../../app-home/src/additional.js';
+import {verifyWooSkuOwners} from '../../app-home/src/renamed-product-link.js';
 import {canonicalJson} from '../../app-home/src/catalog-audit.js';
 import {metadata,plainDescription} from '../../app-home/src/fidelity.js';
-import {positiveId,sameJson} from '../../app-home/src/values.js';
+import {batches,positiveId,sameJson} from '../../app-home/src/values.js';
 import {connection,googleAttributes,productAttributeValues,wooProductKey,wooRead} from '../../app-home/src/woo.js';
+import {shopifyVariantOptionKey,sourceVariantOptionKey} from '../../catalog-audit/src/compare-catalog-audit.js';
 import {parseProductLinkIds} from './targeted-product-links.js';
 
 const scopeQuery=`query StoreCloneProductMetadataScope {
@@ -16,11 +18,23 @@ const targetsQuery=`query StoreCloneProductMetadataTargets($ids:[ID!]!,$key:Stri
   productMetadata:metafield(namespace:"woocommerce",key:$key) { type value }
  } }
 }`;
+const variantOwnersQuery=`query StoreCloneVariantMetadataOwners($q:String!) {
+ productVariants(first:100,query:$q) { nodes { id sku product { id } } pageInfo { hasNextPage } }
+}`;
+const variantTargetsQuery=`query StoreCloneVariantMetadataTargets($ids:[ID!]!,$key:String!) {
+ nodes(ids:$ids) { ... on ProductVariant {
+  id sku selectedOptions { name value }
+  product { id handle status metafield(namespace:"$app",key:"storeclone_source_identity") { value } }
+  productMetadata:metafield(namespace:"woocommerce",key:$key) { type value }
+ } }
+}`;
 const saveMutation=`mutation StoreCloneSaveProductMetadata($fields:[MetafieldsSetInput!]!) {
  metafieldsSet(metafields:$fields) {
-  metafields { owner { ... on Product { id } } namespace key type value } userErrors { code }
+  metafields { owner { ... on Product { id } ... on ProductVariant { id } } namespace key type value } userErrors { code }
  }
 }`;
+const googleField={type:'json',source:'meta_data',project:p=>Array.isArray(p.meta_data)?googleAttributes(metadata(p))[0]?.value??'':null};
+const variantFieldKey='google_variant_attributes';
 const fieldTypes={
  short_description:{type:'multi_line_text_field',source:'short_description',project:p=>
   typeof p.short_description==='string'&&p.short_description.length<=1000000?plainDescription(p.short_description,20000):null},
@@ -30,7 +44,8 @@ const fieldTypes={
   const attrs=productAttributeValues(p),value=JSON.stringify(attrs);
   return attrs.length?value.length<=32000?value:null:'';
  }},
- google_product_attributes:{type:'json',source:'meta_data',project:p=>Array.isArray(p.meta_data)?googleAttributes(metadata(p))[0]?.value??'':null},
+ google_product_attributes:googleField,
+ [variantFieldKey]:googleField,
 };
 const namespace='woocommerce';
 const productStatuses=new Set(['ACTIVE','DRAFT','UNLISTED','ARCHIVED']);
@@ -38,10 +53,27 @@ const approvals=new WeakMap();
 const changed='The source or Shopify product changed. Run a fresh preview.';
 const unverified='Shopify could not verify the selected product fields. Run a fresh preview to check the outcome.';
 const held=(sourceId,reason)=>({sourceId,status:'held',reason});
+const invalidVariantIds='Enter up to 25 different WooCommerce parent and variation ID pairs.';
 
 function exactIds(ids){
  if(!Array.isArray(ids)||ids.length>25||!ids.every(positiveId))throw Error('Enter up to 25 different WooCommerce product IDs.');
  return parseProductLinkIds(ids.join(','));
+}
+
+function exactVariantIds(ids){
+ if(!Array.isArray(ids)||!ids.length||ids.length>25)throw Error(invalidVariantIds);
+ const variants=new Set();
+ for(const id of ids){
+  if(typeof id!=='string'||!/^([1-9]\d*):([1-9]\d*)$/.test(id))throw Error(invalidVariantIds);
+  const [parent,variant]=id.split(':').map(Number);
+  if(!positiveId(parent)||!positiveId(variant)||parent===variant||variants.has(variant))throw Error(invalidVariantIds);
+  variants.add(variant);
+ }
+ return [...ids];
+}
+
+export function parseWooVariantMetadataIds(input){
+ return exactVariantIds(typeof input==='string'&&input.length<=1024?input.trim().split(/[,\s]+/):null);
 }
 
 function checkStop(stop){
@@ -66,25 +98,32 @@ async function readScope(query){
  return {shop:{id:shop.id,myshopifyDomain:shop.myshopifyDomain},installation:app.id};
 }
 
-async function readSource(conn,ids,fetcher,field){
- const read=wooRead(conn,async(...args)=>{
+function exactWooReader(conn,fetcher){
+ return wooRead(conn,async(...args)=>{
   const response=await fetcher(...args);
   return response.ok&&(response.status!==200||response.headers.get('content-range')!==null)?{ok:false,status:400}:response;
  });
- // WooCommerce applies storefront formatting to short descriptions in view context.
- const {body,total,pages}=await read('products',{include:ids.join(','),page:1,per_page:25,orderby:'id',order:'asc',status:'publish',context:'edit',
-  _fields:'id,status,date_modified_gmt,'+field.source});
+}
+
+async function readSourceRows(read,path,ids,fields){
+ // Edit context exposes stored metadata without storefront formatting or fallbacks.
+ const {body,total,pages}=await read(path,{include:ids.join(','),page:1,per_page:25,orderby:'id',order:'asc',status:'publish',context:'edit',
+  _fields:'id,status,date_modified_gmt,'+fields});
  if(!Array.isArray(body)||total!==String(body.length)||pages!==(body.length?'1':'0')||
     body.some((row,i)=>!ids.includes(row?.id)||i>0&&row.id<=body[i-1].id))throw Error('WooCommerce did not return a complete exact product selection.');
  return new Map(body.map(row=>[row.id,row]));
 }
 
-async function readTargets(ids,query,fieldKey){
+function validOwner(row){
+ return gid(row?.id,'Product')&&typeof row.handle==='string'&&!!row.handle&&productStatuses.has(row.status)&&
+  Object.hasOwn(row,'metafield');
+}
+
+async function readTargets(ids,query,fieldKey,variantMode=false){
  if(!ids.length)return new Map();
- const {nodes}=await query(targetsQuery,{ids,key:fieldKey});
+ const {nodes}=await query(variantMode?variantTargetsQuery:targetsQuery,{ids,key:fieldKey});
  if(!Array.isArray(nodes)||nodes.length!==ids.length||nodes.some((row,index)=>row!==null&&
-    (row?.id!==ids[index]||typeof row.handle!=='string'||!row.handle||!productStatuses.has(row.status)||
-     !Object.hasOwn(row,'metafield')||!Object.hasOwn(row,'productMetadata'))))throw Error(changed);
+    (row?.id!==ids[index]||!validOwner(variantMode?row.product:row)||!Object.hasOwn(row,'productMetadata'))))throw Error(changed);
  return new Map(nodes.filter(Boolean).map(row=>[row.id,row]));
 }
 
@@ -95,20 +134,145 @@ function hasExactValue(metafield,value,field){
  try{return canonicalJson(metafield.value)===canonicalJson(value);}catch{return false;}
 }
 
-async function inspect(conn,sourceIds,fieldKey,{query,fetcher,stop}){
+function sourceOptionKey(parent,variant){
+ if(!Array.isArray(parent.attributes)||!Array.isArray(variant.attributes))return null;
+ const attributes=parent.attributes.filter(attribute=>attribute?.variation===true);
+ if(attributes.length!==variant.attributes.length)return null;
+ const optionValues=[];
+ for(const attribute of attributes){
+  const matches=variant.attributes.filter(row=>attribute.id?row?.id===attribute.id:row?.name===attribute.name);
+  if(matches.length!==1||!Array.isArray(attribute.options)||!attribute.options.includes(matches[0].option))return null;
+  optionValues.push({optionName:attribute.name,name:matches[0].option});
+ }
+ return sourceVariantOptionKey({expected:{optionValues}});
+}
+
+function variantSource(parent,variant){
+ if(variant.status!=='publish'||!validRevision(variant.date_modified_gmt)||
+    variant.parent_id!=null&&variant.parent_id!==parent.id)return null;
+ const sku=variant.sku,optionKey=sourceOptionKey(parent,variant);
+ if(!optionKey||typeof sku!=='string'||!sku||sku==='0'||sku!==sku.trim()||sku.length>100||/[,\p{Cc}\p{Cs}]/u.test(sku))return null;
+ if(!Array.isArray(variant.meta_data))return null;
+ const googleKeys=variant.meta_data.filter(row=>typeof row?.key==='string'&&row.key.startsWith('_wc_gla_')).map(row=>row.key);
+ if(new Set(googleKeys).size!==googleKeys.length)return null;
+ return {sku,optionKey,revision:variant.date_modified_gmt,parentRevision:parent.date_modified_gmt,value:googleField.project(variant)};
+}
+
+async function readVariantSources(read,sourceIds,stop){
+ const groups=new Map(),sources=new Map();
+ for(const sourceId of sourceIds){
+  const [parentId,variantId]=sourceId.split(':').map(Number);
+  if(!groups.has(parentId))groups.set(parentId,[]);
+  groups.get(parentId).push(variantId);
+ }
+ const parents=await readSourceRows(read,'products',[...groups.keys()],'type,attributes,variations');
+ for(const batch of batches([...parents.values()],4)){
+  checkStop(stop);
+  await Promise.all(batch.map(async parent=>{
+   const {id,variations}=parent;
+   if(parent.status!=='publish'||parent.type!=='variable'||!validRevision(parent.date_modified_gmt)||
+      !Array.isArray(variations)||!variations.every(positiveId)||new Set(variations).size!==variations.length)return;
+   const requested=groups.get(id).filter(variantId=>variations.includes(variantId));
+   if(!requested.length)return;
+   const variants=await readSourceRows(read,`products/${id}/variations`,requested,'parent_id,sku,attributes,meta_data');
+   for(const row of variants.values()){
+    const source=variantSource(parent,row);
+    if(source)sources.set(`${id}:${row.id}`,{...source,parentId:id,variantId:row.id});
+   }
+  }));
+ }
+ return sources;
+}
+
+async function readVariantOwners(query,skus){
+ const index=new Map();
+ if(!skus.length)return index;
+ const requested=new Set(skus.map(sku=>sku.toLowerCase()));
+ const q=[...new Set(skus)].map(sku=>'sku:'+JSON.stringify(sku)).join(' OR ');
+ const {productVariants}=await query(variantOwnersQuery,{q});
+ const nodes=productVariants?.nodes;
+ if(productVariants?.pageInfo?.hasNextPage!==false||!Array.isArray(nodes)||nodes.length>100||
+    nodes.some(row=>!gid(row?.id,'ProductVariant')||!gid(row.product?.id,'Product')||row.sku!==null&&typeof row.sku!=='string')||
+    new Set(nodes.map(row=>row.id)).size!==nodes.length)throw Error(changed);
+ for(const row of nodes){
+  const key=row.sku?.trim().toLowerCase();
+  if(!requested.has(key))continue;
+  index.set(key,index.has(key)?null:row);
+ }
+ return index;
+}
+
+async function inspectVariants(conn,sourceIds,mappings,{query,fetcher,stop}){
+ const read=exactWooReader(conn,fetcher);
+ const sources=await readVariantSources(read,sourceIds,stop);
+ const candidates=[...sources.values()].filter(row=>row.value);
+ const verifiedWoo=new Set();
+ for(const batch of batches(candidates,4)){
+  await Promise.all(batch.map(async ({parentId,variantId,sku})=>{
+   checkStop(stop);
+   try{
+    await verifyWooSkuOwners(read,[{id:variantId,parent_id:parentId,sku}],stop,{allStatuses:true});
+    verifiedWoo.add(variantId);
+   }catch(error){
+    if(error?.linkReviewReason!=='woo_sku_ownership_unverified')throw error;
+   }
+  }));
+ }
  checkStop(stop);
- const field=fieldTypes[fieldKey];
- const scope=await readScope(query);
+ const owners=await readVariantOwners(query,candidates.map(row=>row.sku));
+ const targets=await readTargets([...new Set([...owners.values()].filter(Boolean).map(row=>row.id))],query,'google_product_attributes',true);
+ return sourceIds.map(sourceId=>{
+  const source=sources.get(sourceId);
+  if(!source)return held(sourceId,'WooCommerce did not verify the published variation and its options.');
+  if(!source.value)return {sourceId,status:'empty'};
+  if(!verifiedWoo.has(source.variantId))return held(sourceId,'The variation SKU is not unique in WooCommerce.');
+  const owner=owners.get(source.sku.toLowerCase()),target=targets.get(owner?.id);
+  const marker=wooProductKey(conn.url,source.parentId),mapping=mappings.get(marker);
+  if(!target||owner.sku!==source.sku||owner.product.id!==mapping?.id||target.product.id!==mapping.id||
+     target.product.handle!==mapping.handle||target.product.metafield?.value!==marker||target.sku!==source.sku||
+     shopifyVariantOptionKey(target)!==source.optionKey){
+   return held(sourceId,'A unique Shopify source link, SKU and matching variant options are required.');
+  }
+  const identity={sourceId,shopifyProductId:target.product.id,shopifyVariantId:target.id,handle:target.product.handle,
+   targetStatus:target.product.status,sku:source.sku,optionKey:source.optionKey,parentRevision:source.parentRevision,
+   revision:source.revision,value:source.value};
+  if(hasExactValue(target.productMetadata,source.value,googleField))return {...identity,status:'present'};
+  if(target.productMetadata!==null)return held(sourceId,'The existing Shopify field differs from WooCommerce.');
+  return {...identity,status:'ready'};
+ });
+}
+
+async function readMappings(query,stop){
+ const cursors=new Set();
  const {productMappings}=await readOrderCatalog(async(...args)=>{
   checkStop(stop);
   const data=await query(...args),{nodes,pageInfo}=data?.products??{};
   if(!Array.isArray(nodes)||typeof pageInfo?.hasNextPage!=='boolean'||pageInfo.hasNextPage&&!nodes.length||
      nodes.some(row=>!gid(row?.id,'Product')||typeof row.handle!=='string'||!row.handle||
       row.metafield!==null&&typeof row.metafield?.value!=='string'))throw Error(changed);
+  if(pageInfo.hasNextPage){
+   const cursor=pageInfo.endCursor;
+   if(typeof cursor!=='string'||!cursor||cursors.has(cursor))throw Error(changed);
+   cursors.add(cursor);
+  }
   return data;
  });
+ return productMappings;
+}
+
+async function inspect(conn,sourceIds,fieldKey,{query,fetcher,stop}){
  checkStop(stop);
- const source=await readSource(conn,sourceIds,fetcher,field);
+ const field=fieldTypes[fieldKey];
+ const scope=await readScope(query);
+ const productMappings=await readMappings(query,stop);
+ checkStop(stop);
+ if(fieldKey===variantFieldKey){
+  const rows=await inspectVariants(conn,sourceIds,productMappings,{query,fetcher,stop});
+  if(!sameJson(scope,await readScope(query)))throw Error(changed);
+  checkStop(stop);
+  return {scope,rows};
+ }
+ const source=await readSourceRows(exactWooReader(conn,fetcher),'products',sourceIds,field.source);
  const targets=await readTargets([...new Set(sourceIds.map(id=>productMappings.get(wooProductKey(conn.url,id))?.id).filter(Boolean))],query,fieldKey);
  if(!sameJson(scope,await readScope(query)))throw Error(changed);
  checkStop(stop);
@@ -134,49 +298,66 @@ function canonicalConnection(conn){
 }
 
 function sameTarget(target,origin,row){
- return target?.metafield?.value===wooProductKey(origin,row.sourceId)&&target.handle===row.handle&&target.status===row.targetStatus;
+ const owner=row.shopifyVariantId?target?.product:target;
+ const sourceId=row.shopifyVariantId?Number(row.sourceId.split(':')[0]):row.sourceId;
+ return owner?.id===row.shopifyProductId&&owner.metafield?.value===wooProductKey(origin,sourceId)&&
+  owner.handle===row.handle&&owner.status===row.targetStatus&&(!row.shopifyVariantId||
+   target.id===row.shopifyVariantId&&target.sku===row.sku&&shopifyVariantOptionKey(target)===row.optionKey);
 }
 
 export async function previewProductMetadata(conn,{fieldKey='short_description',sourceIds,query=adminQuery,fetcher=fetch,stop=()=>false}={}){
  if(!Object.hasOwn(fieldTypes,fieldKey))throw Error('Choose a supported WooCommerce product field.');
  const source=canonicalConnection(conn);
- const {scope,rows}=await inspect(source,exactIds(sourceIds),fieldKey,{query,fetcher,stop});
- const preview={shop:{...scope.shop},rows:rows.map(({revision,value,targetStatus,...row})=>row.status==='ready'?{...row,value}:row)};
+ const ids=fieldKey===variantFieldKey?exactVariantIds(sourceIds):exactIds(sourceIds);
+ const {scope,rows}=await inspect(source,ids,fieldKey,{query,fetcher,stop});
+ const preview={shop:{...scope.shop},rows:rows.map(({revision,parentRevision,value,targetStatus,sku,optionKey,...row})=>row.status==='ready'?{...row,value}:row)};
  approvals.set(preview,{origin:source.url,scope,fieldKey,ready:new Map(rows.filter(row=>row.status==='ready').map(row=>[row.sourceId,row]))});
  return preview;
 }
 
 export async function applyProductMetadata(preview,conn,{fieldKey,sourceIds,confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false}={}){
- const approval=approvals.get(preview),source=canonicalConnection(conn),ids=exactIds(sourceIds);
- if(confirmed!==true||!approval||fieldKey!==undefined&&approval.fieldKey!==fieldKey||approval.origin!==source.url||
-    ids.some(id=>!approval.ready.has(id)))throw Error('Confirm the selected products from the current preview.');
+ const approval=approvals.get(preview),source=canonicalConnection(conn),variantMode=approval?.fieldKey===variantFieldKey;
+ if(confirmed!==true||!approval||fieldKey!==undefined&&approval.fieldKey!==fieldKey||approval.origin!==source.url){
+  throw Error('Confirm the selected products from the current preview.');
+ }
+ const ids=variantMode?exactVariantIds(sourceIds):exactIds(sourceIds);
+ if(ids.some(id=>!approval.ready.has(id)))throw Error('Confirm the selected products from the current preview.');
  approvals.delete(preview);
- const {fieldKey:key}=approval, field=fieldTypes[key];
- const {scope,rows}=await inspect(source,ids,key,{query,fetcher,stop});
+ const {fieldKey:approvedField}=approval,field=fieldTypes[approvedField],key=variantMode?'google_product_attributes':approvedField;
+ const {scope,rows}=await inspect(source,ids,approvedField,{query,fetcher,stop});
  if(!sameJson(scope,approval.scope)||rows.some(row=>!['ready','present'].includes(row.status)||
     !sameJson({...row,status:'ready'},approval.ready.get(row.sourceId))))throw Error(changed);
  const writes=rows.filter(row=>row.status==='ready');
  if(writes.length){
   const lock=await readHistoryLock(query);
   if(lock.ownerId!==scope.installation||lock.pending)throw Error('Reconcile the pending StoreClone write before filling product fields.');
-  const targetIds=rows.map(row=>row.shopifyProductId);
-  const latest=await readTargets(targetIds,query,key);
+  const ownerId=row=>row.shopifyVariantId??row.shopifyProductId;
+  const targetIds=rows.map(ownerId);
+  const latest=await readTargets(targetIds,query,key,variantMode);
   if(rows.some(row=>{
-   const target=latest.get(row.shopifyProductId);
+   const target=latest.get(ownerId(row));
    return !sameTarget(target,source.url,row)||(row.status==='ready'?target.productMetadata!==null:!hasExactValue(target.productMetadata,row.value,field));
   }))throw Error(changed);
+  if(variantMode){
+   const owners=await readVariantOwners(query,rows.map(row=>row.sku));
+   if(rows.some(row=>{
+    const owner=owners.get(row.sku.toLowerCase());
+    return owner?.id!==row.shopifyVariantId||owner.sku!==row.sku||owner.product.id!==row.shopifyProductId;
+   }))throw Error(changed);
+  }
   checkStop(stop);
-  const fields=writes.map(row=>({namespace,key,type:field.type,ownerId:row.shopifyProductId,value:row.value,compareDigest:null}));
+  const fields=writes.map(row=>({namespace,key,type:field.type,ownerId:ownerId(row),value:row.value,compareDigest:null}));
   try {
    const {metafieldsSet:receipt}=await query(saveMutation,{fields},{retryThrottles:false});
    if(receipt?.userErrors?.length!==0||receipt.metafields?.length!==fields.length||fields.some(input=>!receipt.metafields.some(row=>
       row?.owner?.id===input.ownerId&&row.namespace===namespace&&row.key===key&&hasExactValue(row,input.value,field))))throw Error(unverified);
-   const targets=await readTargets(targetIds,query,key);
+   const targets=await readTargets(targetIds,query,key,variantMode);
    if(!sameJson(scope,await readScope(query))||rows.some(row=>{
-    const target=targets.get(row.shopifyProductId);
+    const target=targets.get(ownerId(row));
     return !sameTarget(target,source.url,row)||!hasExactValue(target.productMetadata,row.value,field);
    }))throw Error(unverified);
   } catch {throw Error(unverified);}
  }
- return {shop:scope.shop,rows:rows.map(({sourceId,shopifyProductId,status})=>({sourceId,shopifyProductId,status:status==='ready'?'saved':'present'}))};
+ return {shop:scope.shop,rows:rows.map(({sourceId,shopifyProductId,shopifyVariantId,status})=>
+  ({sourceId,shopifyProductId,...shopifyVariantId&&{shopifyVariantId},status:status==='ready'?'saved':'present'}))};
 }

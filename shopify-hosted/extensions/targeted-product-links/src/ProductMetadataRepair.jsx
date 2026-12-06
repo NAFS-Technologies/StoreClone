@@ -1,9 +1,13 @@
 import {useEffect,useRef,useState} from 'preact/hooks';
 import {parseProductLinkIds} from './targeted-product-links.js';
-import {applyProductMetadata,previewProductMetadata} from './product-metadata-repair.js';
+import {applyProductMetadata,parseWooVariantMetadataIds,previewProductMetadata} from './product-metadata-repair.js';
 
 const labels={present:'Already present',empty:'Source is empty',held:'Needs review',saved:'Saved'};
 const productLabel=row=>`WooCommerce product ${row.sourceId}${row.shopifyProductId?` · Shopify product ${row.shopifyProductId.split('/').at(-1)}`:''}`;
+function variantLabel(row){
+ const [parent,variation]=row.sourceId.split(':');
+ return `WooCommerce parent ${parent} · WooCommerce variation ${variation}${row.shopifyVariantId?` · Shopify variant ${row.shopifyVariantId.split('/').at(-1)}`:''}`;
+}
 
 function attributeEntries(fieldKey,value){
  const attributes=JSON.parse(value);
@@ -34,6 +38,8 @@ export function ProductMetadataRepair({connection,running,stop,onBusyChange,fiel
  const active=useRef(true);
  const plan=review?.plan,rows=review?.rows??[];
  const readyRows=rows.filter(row=>row.status==='ready');
+ const variants=fieldKey==='google_variant_attributes';
+ const rowLabel=variants?variantLabel:productLabel;
 
  useEffect(()=>{
   active.current=true;
@@ -67,7 +73,7 @@ export function ProductMetadataRepair({connection,running,stop,onBusyChange,fiel
    sourceIds=readyRows.filter(row=>selected.has(row.sourceId)).map(row=>row.sourceId);
    if(!sourceIds.length)return;
   }else{
-   try{sourceIds=parseProductLinkIds(input);}
+   try{sourceIds=(variants?parseWooVariantMetadataIds:parseProductLinkIds)(input);}
    catch(cause){setInputError(cause.message);return;}
   }
   running.current=true;
@@ -87,7 +93,7 @@ export function ProductMetadataRepair({connection,running,stop,onBusyChange,fiel
    }
   }catch(cause){
    if(active.current&&(mode==='apply'||!stop.current))setError(mode==='apply'
-    ?'Saving stopped before verification finished. Run a fresh preview to check the selected products.'
+    ?`Saving stopped before verification finished. Run a fresh preview to check the selected ${variants?'variants':'products'}.`
     :cause?.message||`${label[0].toUpperCase()+label.slice(1)} could not be previewed. Try again.`);
   }finally{
    running.current=false;
@@ -100,8 +106,8 @@ export function ProductMetadataRepair({connection,running,stop,onBusyChange,fiel
  const count=(rows,status)=>rows.filter(row=>row.status===status).length;
  return <>
   <s-stack gap="base">
-   <s-text-area label="WooCommerce product IDs" rows={3} value={input} error={inputError} disabled={!!busy}
-    details="Enter 1 to 25 product IDs separated by commas, spaces, or line breaks."
+   <s-text-area label={variants?'WooCommerce parent and variation IDs':'WooCommerce product IDs'} rows={3} value={input} error={inputError} disabled={!!busy}
+    details={variants?'Enter 1 to 25 parentId:variationId pairs, such as 175877:179069. Separate pairs with commas, spaces, or line breaks.':'Enter 1 to 25 product IDs separated by commas, spaces, or line breaks.'}
     onInput={event=>{if(!running.current){setInput(event.currentTarget.value);setInputError('');invalidate();}}}/>
    {error&&<s-banner tone="critical">{error}</s-banner>}
    {busy&&<s-stack direction="inline" gap="small" alignItems="center">
@@ -112,7 +118,7 @@ export function ProductMetadataRepair({connection,running,stop,onBusyChange,fiel
     <s-stack gap="small">
      <s-text>Destination {plan.shop.myshopifyDomain}</s-text>
      <s-text type="strong">{ready} ready · {count(rows,'present')} already present · {count(rows,'empty')} source empty · {count(rows,'held')} need review</s-text>
-     {ready>1&&<s-checkbox label="Select all ready products" checked={selected.size===ready} disabled={!!busy}
+     {ready>1&&<s-checkbox label={variants?'Select all ready variants':'Select all ready products'} checked={selected.size===ready} disabled={!!busy}
       onChange={event=>{
        if(running.current)return;
        setSelected(new Set(event.currentTarget.checked?readyRows.map(row=>row.sourceId):[]));
@@ -120,14 +126,14 @@ export function ProductMetadataRepair({connection,running,stop,onBusyChange,fiel
       }}/>}
      {rows.map(row=><s-stack key={row.sourceId} gap="small">
       {row.status==='ready'?<>
-       <s-checkbox label={productLabel(row)} checked={selected.has(row.sourceId)} disabled={!!busy}
+       <s-checkbox label={rowLabel(row)} checked={selected.has(row.sourceId)} disabled={!!busy}
         onChange={event=>choose(row.sourceId,event.currentTarget.checked)}/>
        {fieldKey==='short_description'?<s-paragraph>{row.value}</s-paragraph>:row.entries.map(({name,values},index)=>
         <s-stack key={index} gap="small">
          <s-text type="strong">{name}</s-text>
          {values.length>0&&<s-paragraph>{values.join(', ')}</s-paragraph>}
         </s-stack>)}
-      </>:<s-text>{productLabel(row)} · {labels[row.status]}</s-text>}
+      </>:<s-text>{rowLabel(row)} · {labels[row.status]}</s-text>}
       {row.reason&&<s-text>{row.reason}</s-text>}
      </s-stack>)}
      {!!selected.size&&<s-checkbox label={`I confirm the selected ${label} and Shopify destination`} checked={confirmed} disabled={!!busy}
@@ -140,7 +146,7 @@ export function ProductMetadataRepair({connection,running,stop,onBusyChange,fiel
      <s-banner tone="success">
       {count(result.rows,'saved')} saved · {count(result.rows,'present')} already present
      </s-banner>
-     {result.rows.map(row=><s-text key={row.sourceId}>{productLabel(row)} · {labels[row.status]}</s-text>)}
+     {result.rows.map(row=><s-text key={row.sourceId}>{rowLabel(row)} · {labels[row.status]}</s-text>)}
     </s-stack>
    </s-section>}
   </s-stack>

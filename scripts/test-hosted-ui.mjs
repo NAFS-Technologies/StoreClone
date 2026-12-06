@@ -154,6 +154,22 @@ try{
     id:'gid://shopify/Product/9'+id,handle:'product-metadata-'+id,status:'ACTIVE',
     metafield:{value:JSON.stringify(['https://source.example.com','woo:'+id])},
    }));
+   const variantMetadataParent={id:38963,status:'publish',type:'variable',date_modified_gmt:catalogStamp,
+    attributes:[{id:9,name:'Size',variation:true,options:['Large','Small']}],variations:[39497,39498]};
+   const variantMetadataProduct={id:'gid://shopify/Product/938963',handle:'variant-metadata-parent',status:'ACTIVE',
+    metafield:{value:JSON.stringify(['https://source.example.com','woo:'+variantMetadataParent.id])}};
+   const variantMetadataSources=['Large','Small'].map((option,index)=>({
+    id:variantMetadataParent.variations[index],parent_id:variantMetadataParent.id,status:'publish',date_modified_gmt:catalogStamp,
+    sku:'VARIANT-METADATA-'+option.toUpperCase(),attributes:[{id:9,name:'Size',option}],meta_data:[
+     {key:'_wc_gla_mpn',value:'MODEL-'+option.toUpperCase()},{key:'_wc_gla_gtin',value:'001234567890'+(5+index)},
+     {key:'_wc_gla_sync_status',value:'Private Google plugin state'},
+    ],
+   }));
+   const variantMetadataTargets=variantMetadataSources.map(({id,sku,attributes})=>({
+    id:'gid://shopify/ProductVariant/9'+id,sku,selectedOptions:[{name:'Size',value:attributes[0].option}],product:variantMetadataProduct,
+   }));
+   const variantMetadataIncludes=[];
+   window.__variantMetadataIncludes=variantMetadataIncludes;
    const productMetadataValues=new Map();
    const warehouse='gid://shopify/Location/44',inventoryItem='gid://shopify/InventoryItem/87';
    const mappedStock=new Map([[inventoryItem,2],['gid://shopify/InventoryItem/88',4]]);
@@ -628,7 +644,7 @@ try{
         pageInfo:{hasNextPage:false}
        }};
        else if(query.startsWith('query ProductHandles'))data={products:{nodes:isCollectionFixture()?collectionProducts:isOrderAuditFixture()?[orderCatalogProduct]:
-        productMetadataFixture?productMetadataTargets:targetedLinkAction?[legacy,...correctionGroups.flatMap(({variants})=>variants.map(row=>row.product))]:exactRedirectPreview?[legacy,draftRedirect]:isLinkFixture()?[legacy]:[],pageInfo:{hasNextPage:false}}};
+        productMetadataFixture?[...productMetadataTargets,variantMetadataProduct]:targetedLinkAction?[legacy,...correctionGroups.flatMap(({variants})=>variants.map(row=>row.product))]:exactRedirectPreview?[legacy,draftRedirect]:isLinkFixture()?[legacy]:[],pageInfo:{hasNextPage:false}}};
        else if(exactRedirectPreview&&query.startsWith('query HistoryRedirectProduct')){
         if(!['id:87 published_status:published','id:89 published_status:published'].includes(variables.q))throw Error('Unexpected published redirect target lookup');
         data={products:{nodes:variables.q.startsWith('id:87 ')?[{...legacy,status:'ACTIVE'}]:[],pageInfo:{hasNextPage:false}}};
@@ -711,14 +727,27 @@ try{
         data={nodes:ids.map(id=>({...productMetadataTargets.find(target=>target.id===id),
          productMetadata:productMetadataValues.get(id+' '+key)??null}))};
        }
+       else if(productMetadataFixture&&query.startsWith('query StoreCloneVariantMetadataOwners')){
+        const scope=variantMetadataTargets.map(({sku})=>'sku:'+JSON.stringify(sku));
+        if(![scope.join(' OR '),scope[0]].includes(variables.q))throw Error('Unexpected Shopify variant SKU selection');
+        data={productVariants:closedPage(variantMetadataTargets.filter((_,index)=>variables.q.includes(scope[index])))};
+       }
+       else if(productMetadataFixture&&query.startsWith('query StoreCloneVariantMetadataTargets')){
+        const {ids,key}=variables,targetIds=variantMetadataTargets.map(target=>target.id);
+        if(key!=='google_product_attributes'||![targetIds.join(),targetIds[0]].includes(ids?.join()))
+         throw Error('Unexpected Shopify variant metadata selection');
+        data={nodes:ids.map(id=>({...variantMetadataTargets.find(target=>target.id===id),
+         productMetadata:productMetadataValues.get(id+' '+key)??null}))};
+       }
        else if(productMetadataFixture&&query.startsWith('mutation StoreCloneSaveProductMetadata')){
         const [field]=variables.fields??[];
-        const description=field?.key==='short_description';
-        const ownerId=description?'gid://shopify/Product/9411':'gid://shopify/Product/9412';
+        const description=field?.key==='short_description',googleVariant=field?.key==='google_product_attributes';
+        const ownerId=googleVariant?variantMetadataTargets[0].id:description?'gid://shopify/Product/9411':'gid://shopify/Product/9412';
         const storageKey=ownerId+' '+field?.key;
-        const value=description?'First approved excerpt.':JSON.stringify([{name:'Material',values:['Cotton','Linen']}]);
+        const value=googleVariant?JSON.stringify({mpn:'MODEL-LARGE',gtin:'0012345678905'}):
+         description?'First approved excerpt.':JSON.stringify([{name:'Material',values:['Cotton','Linen']}]);
         if(variables.fields?.length!==1||Object.keys(field??{}).length!==6||field.ownerId!==ownerId||
-           field.namespace!=='woocommerce'||!['short_description','attributes'].includes(field.key)||
+           field.namespace!=='woocommerce'||!['short_description','attributes','google_product_attributes'].includes(field.key)||
            field.type!==(description?'multi_line_text_field':'json')||field.value!==value||field.compareDigest!==null||
            productMetadataValues.has(storageKey))throw Error('Unexpected product metadata write');
         const productMetadata={type:field.type,value:field.value};
@@ -1114,17 +1143,36 @@ try{
      if(url.includes('/wp-json/wc/v3/products')){
        if(productMetadataFixture){
         const {pathname,searchParams,origin}=new URL(url),include=searchParams.get('include'),fields=searchParams.get('_fields');
+        const productsPath='/wp-json/wc/v3/products',variationPath=productsPath+'/38963/variations',sku=searchParams.get('sku');
+        if(origin!=='https://source.example.com'||opts.method!=='GET'||opts.cache!=='no-store'||opts.credentials!=='omit'||opts.redirect!=='error'||
+           searchParams.get('page')!=='1'||searchParams.get('orderby')!=='id'||searchParams.get('order')!=='asc'||searchParams.get('context')!=='edit')
+         throw Error('Unexpected WooCommerce metadata transport');
+        const response=rows=>Response.json(rows,{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':'1'}});
+        if(sku!==null){
+         const source=variantMetadataSources.find(row=>row.sku===sku);
+         if(!source||pathname!==productsPath||include!==null||fields!=='id,parent_id,sku'||
+            searchParams.get('per_page')!=='100'||searchParams.get('status')!=='any')throw Error('Unexpected WooCommerce variant SKU selection');
+         return response([{id:source.id,parent_id:source.parent_id,sku:source.sku}]);
+        }
+        if(searchParams.get('per_page')!=='25'||searchParams.get('status')!=='publish')throw Error('Unexpected WooCommerce metadata scope');
+        if(pathname===productsPath&&include==='38963'){
+         if(fields!=='id,status,date_modified_gmt,type,attributes,variations')throw Error('Unexpected WooCommerce variant parent fields');
+         return response([variantMetadataParent]);
+        }
+        if(pathname===variationPath){
+         if(!['39497,39498','39497'].includes(include)||fields!=='id,status,date_modified_gmt,parent_id,sku,attributes,meta_data')
+          throw Error('Unexpected WooCommerce variant metadata scope');
+         variantMetadataIncludes.push(include);
+         return response(variantMetadataSources.filter(row=>include.split(',').includes(String(row.id))));
+        }
         const key=fields?.split(',').at(-1),selected=key==='short_description'?'411':'412';
-        if(origin!=='https://source.example.com'||pathname!=='/wp-json/wc/v3/products'||opts.method!=='GET'||opts.cache!=='no-store'||
-           opts.credentials!=='omit'||opts.redirect!=='error'||!['411,412',selected].includes(include)||
-           searchParams.get('per_page')!=='25'||searchParams.get('page')!=='1'||searchParams.get('orderby')!=='id'||
-           searchParams.get('order')!=='asc'||searchParams.get('status')!=='publish'||searchParams.get('context')!=='edit'||
+        if(pathname!==productsPath||!['411,412',selected].includes(include)||
            !['short_description','attributes'].includes(key)||fields!=='id,status,date_modified_gmt,'+key)
          throw Error('Unexpected WooCommerce product metadata scope');
         targetedLinks.includes.push(include);
         const rows=productMetadataSources.filter(row=>include.split(',').includes(String(row.id))).map(
          ({id,status,date_modified_gmt,...values})=>({id,status,date_modified_gmt,[key]:values[key]}));
-        return Response.json(rows,{status:200,headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':'1'}});
+        return response(rows);
        }
        const fixture=sessionStorage.getItem('mock-source-changed')==='yes'?{...linkSource,virtual:true}:linkSource;
        if(exactMappedPreview){
@@ -2083,6 +2131,51 @@ try{
  assert.deepEqual(await page.evaluate(()=>window.__writes),expectedMetadataWrites);
  assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.mutations),
   expectedMetadataWrites.map(field=>({name:'StoreCloneSaveProductMetadata',fields:[field]})));
+ await field('Task','google-variant-attributes');
+ await heading('Fill missing Google variant attributes');
+ const googleVariants=page.locator('s-admin-action[heading="Fill missing Google variant attributes"]');
+ const variantInput='WooCommerce parent and variation IDs';
+ const variantSelector=googleVariants.locator(`s-text-area[label="${variantInput}"]`);
+ assert.equal(await variantSelector.evaluate(el=>el.value),'');
+ await field(variantInput,'38963:39497, 38963:39497');
+ await action('Preview Google variant attributes');
+ assert.equal(await variantSelector.getAttribute('error'),'Enter up to 25 different WooCommerce parent and variation ID pairs.');
+ assert.deepEqual(await page.evaluate(()=>window.__variantMetadataIncludes),[]);
+ await field(variantInput,'38963:39497, 38963:39498');
+ await action('Preview Google variant attributes');
+ const variantReview=googleVariants.locator('s-section[heading="Review Google variant attributes"]');
+ await variantReview.getByText('2 ready · 0 already present · 0 source empty · 0 need review',{exact:true}).waitFor({state:'attached'});
+ await variantReview.getByText('Destination destination.myshopify.com',{exact:true}).waitFor({state:'attached'});
+ const firstGoogleVariant='WooCommerce parent 38963 · WooCommerce variation 39497 · Shopify variant 939497';
+ const secondGoogleVariant='WooCommerce parent 38963 · WooCommerce variation 39498 · Shopify variant 939498';
+ const variantSelections=variantReview.locator(`s-checkbox[label="${firstGoogleVariant}"],s-checkbox[label="${secondGoogleVariant}"]`);
+ const saveGoogleVariants=googleVariants.getByText('Save selected Google variant attributes',{exact:true});
+ assert.deepEqual(await variantReview.locator('s-paragraph').allTextContents(),['MODEL-LARGE','0012345678905','MODEL-SMALL','0012345678906']);
+ assert.doesNotMatch(await variantReview.innerHTML(),/Private Google plugin state/);
+ assert.deepEqual(await variantSelections.evaluateAll(rows=>rows.map(row=>row.checked)),[false,false]);
+ assert.equal(await saveGoogleVariants.evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),expectedMetadataWrites);
+ await field(firstGoogleVariant,true);
+ assert.deepEqual(await variantSelections.evaluateAll(rows=>rows.map(row=>row.checked)),[true,false]);
+ assert.equal(await saveGoogleVariants.evaluate(el=>el.disabled),true);
+ await field('I confirm the selected Google variant attributes and Shopify destination',true);
+ await action('Save selected Google variant attributes');
+ const variantResult=googleVariants.locator('s-section[heading="Google variant attribute results"]');
+ await variantResult.getByText('1 saved · 0 already present',{exact:true}).waitFor({state:'attached'});
+ await variantResult.getByText(firstGoogleVariant+' · Saved',{exact:true}).waitFor({state:'attached'});
+ const expectedVariantMetadataWrite={ownerId:'gid://shopify/ProductVariant/939497',namespace:'woocommerce',key:'google_product_attributes',
+  type:'json',value:JSON.stringify({mpn:'MODEL-LARGE',gtin:'0012345678905'}),compareDigest:null};
+ const metadataWritesWithVariant=[...expectedMetadataWrites,expectedVariantMetadataWrite];
+ assert.deepEqual(await page.evaluate(()=>window.__writes),metadataWritesWithVariant);
+ await action('Preview Google variant attributes');
+ await variantReview.getByText('1 ready · 1 already present · 0 source empty · 0 need review',{exact:true}).waitFor({state:'attached'});
+ await variantReview.getByText(firstGoogleVariant+' · Already present',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await variantSelections.evaluateAll(rows=>rows.map(row=>row.checked)),[false]);
+ assert.equal(await saveGoogleVariants.evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>window.__variantMetadataIncludes),['39497,39498','39497','39497,39498']);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),metadataWritesWithVariant);
+ assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.mutations),
+  metadataWritesWithVariant.map(field=>({name:'StoreCloneSaveProductMetadata',fields:[field]})));
  await page.evaluate(()=>sessionStorage.removeItem('mock-product-metadata-repair'));
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);

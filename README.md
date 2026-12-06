@@ -39,6 +39,8 @@ For exact product IDs, **Check products with a different Shopify handle** can fi
 
 In the same action, choose **Fill missing short descriptions**, **Fill missing product attributes**, or **Fill missing Google product attributes** to preview up to 25 exact WooCommerce product IDs. Select and confirm the products to save. StoreClone rechecks the product links and creates only the selected missing WooCommerce metafields. Product attributes use the same non-variation mapping as new imports. Google attributes use the existing supported product metadata keys. Existing values that differ are held for review.
 
+Choose **Fill missing Google variant attributes** and enter up to 25 WooCommerce parent and variation ID pairs, such as `175877:179069`. StoreClone verifies the parent link, the unique SKU in both stores and the exact selected options. It fills the same Google metadata keys on the selected Shopify variants. This repair preserves barcodes and leaves existing differing metafields for review.
+
 Select **Shopify storefront** as the source platform for a comparison to a public Shopify source. The report separates exact source links, legacy candidates, and the source catalog outside the observed import footprint. It can check members of corresponding collections. Public data leaves exact stock, hidden records, native video and image byte identity unverified.
 
 For WooCommerce, **Include product redirects** verifies stored Shopify paths and targets for current mapped product permalinks. Public redirect delivery and historical plugin rules are outside the comparison.
