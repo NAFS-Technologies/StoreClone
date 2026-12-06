@@ -253,6 +253,8 @@ function couponCount(value){
 }
 const noCouponSpend=value=>value==null||value===''||value===0||typeof value==='string'&&/^0+(?:\.0+)?$/.test(value);
 const couponExpired=p=>p.originalEndsAt&&Date.parse(p.originalEndsAt)<=Date.now();
+const exactCouponExpiryPrefix='storeclone-woo-expiry-ms-';
+const exactCouponExpiryTags=tags=>list(tags).filter(tag=>typeof tag==='string'&&tag.startsWith(exactCouponExpiryPrefix)).sort();
 function claimedCouponQuery(query,lock,row,stop){
  return async(document,variables,options)=>{
   if(document.startsWith('mutation')){
@@ -276,7 +278,8 @@ async function exactCouponAction(p,query){
   }
   if(variables.q){
    const {nodes,pageInfo}=result?.codeDiscountNodes??{};
-   if(!Array.isArray(nodes)||pageInfo?.hasNextPage!==false||nodes.some(node=>!discountGid.test(node?.id??'')))throw review(translate('y3a'));
+   if(!Array.isArray(nodes)||pageInfo?.hasNextPage!==false||nodes.some(node=>!discountGid.test(node?.id??'')||
+      !sameJson(exactCouponExpiryTags(node.codeDiscount?.tags),exactCouponExpiryTags(p.input.tags))))throw review(translate('y3a'));
   }
   if(mutation&&result?.discountCodeBasicCreate?.userErrors?.length!==0)throw review(translate('y3a'));
   return result;
@@ -294,6 +297,7 @@ async function exactCouponAction(p,query){
      v.minimumRequirement!==null||v.context?.__typename!=='DiscountBuyerSelectionAll'||
      !['orderDiscounts','productDiscounts','shippingDiscounts'].every(key=>v.combinesWith?.[key]===false)||
      !sameJson(couponOwnerTags(v.tags),[p.sourceTag])||!sameJson(expiry(v.tags),expiry(input.tags))||
+     !sameJson(exactCouponExpiryTags(v.tags),exactCouponExpiryTags(input.tags))||
      v.codes?.pageInfo?.hasNextPage!==false||v.codes.nodes?.length!==1||
      text(v.codes.nodes[0].code).toLowerCase()!==input.code.toLowerCase()||
      v.usageLimit!==(input.usageLimit??null)||v.appliesOncePerCustomer!==input.appliesOncePerCustomer||
@@ -637,6 +641,9 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
      return targets.get(key)?.id;
     }).filter(Boolean))];
     const payload=normalizeCoupon(coupon,shop.currencyCode,sourceCurrency,{productIds:ids(r.product_ids,mapping,'woo:'),collectionIds:ids(r.product_categories,catalog.collectionMappings,'woo:category:')});
+    if(customerWitnessTarget&&exactCoupons&&payload.originalEndsAt){
+     payload.input.tags=[...list(payload.input.tags),exactCouponExpiryPrefix+Date.parse(payload.originalEndsAt)];
+    }
     payload.input.tags=[...(payload.input.tags||[]),tag];
     record.payload=Object.assign(payload,{sourceTag:tag,currency:shop.currencyCode,scopeKeys});
    }

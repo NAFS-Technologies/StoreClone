@@ -91,7 +91,9 @@ function fixture(){
 }
 
 test('exact coupon preview scopes Woo include, redacts coupon codes, and applies only approved IDs',async()=>{
- const m=fixture(),plan=await m.preview([102,101]);
+ const m=fixture();
+ m.source[1].date_expires_gmt='2080-08-03T07:04:05';
+ const plan=await m.preview([102,101]);
  assert.deepEqual(m.reads,['101,102']);
  assert.deepEqual(plan.options.exactCouponIds,[101,102]);
  assert.deepEqual(plan.records.map(({sourceId,label})=>[sourceId,label]),[[101,'WooCommerce coupon 101'],[102,'WooCommerce coupon 102']]);
@@ -104,6 +106,7 @@ test('exact coupon preview scopes Woo include, redacts coupon codes, and applies
  assert.equal(m.writes.length,1);
  assert.equal(m.writes[0].code,m.source[1].code);
  assert.equal(m.writes[0].startsAt,'2099-01-01T00:00:00.000Z');
+ assert.ok(m.writes[0].tags.includes('storeclone-woo-expiry-ms-'+Date.parse('2080-08-03T07:04:05Z')));
  assert.equal(m.writes[0].tags.at(-1),await marker(102));
  assert.ok(m.reads.every(ids=>ids==='101,102'));
  const replay=await m.preview([102]);
@@ -112,6 +115,16 @@ test('exact coupon preview scopes Woo include, redacts coupon codes, and applies
  assert.deepEqual(await m.apply(replay),[{position:1,status:'skipped'}]);
  assert.equal(m.writes.length,1);
  assert.equal(m.calls.filter(operation=>operation==='WriteAppField').length,claims);
+});
+
+test('exact coupon readback holds a lost source expiry timestamp',async()=>{
+ const m=fixture();
+ m.source[0].date_expires_gmt='2080-08-03T07:04:05';
+ const plan=await m.preview([101]);
+ m.afterCreate=node=>{node.codeDiscount.tags=node.codeDiscount.tags.filter(tag=>!tag.startsWith('storeclone-woo-expiry-ms-'));};
+ assert.equal((await m.apply(plan))[0].status,'review');
+ assert.equal(m.writes.length,1);
+ assert.ok(m.pending());
 });
 
 test('exact coupon previews hold non-owned, changed, and case-folded duplicate codes',async()=>{
