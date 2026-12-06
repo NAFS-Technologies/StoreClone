@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
-import {applyShortDescriptions,previewShortDescriptions} from '../shopify-hosted/extensions/targeted-product-links/src/short-description-repair.js';
+import {applyProductMetadata,previewProductMetadata} from '../shopify-hosted/extensions/targeted-product-links/src/product-metadata-repair.js';
 
 const conn=connection('https://short-description.example.com','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
 const gid=(type,id)=>`gid://shopify/${type}/${id}`;
@@ -10,53 +10,66 @@ const ownerId=gid('AppInstallation',2);
 const type='multi_line_text_field';
 const plain=id=>`Approved short description ${id}`;
 const value=text=>({type,value:text});
+const json=data=>({type:'json',value:JSON.stringify(data)});
+const fieldProperties={
+ short_description:{target:'shortDescription',source:'short_description',type},
+ attributes:{target:'attributes',source:'attributes',type:'json'},
+ google_product_attributes:{target:'googleProductAttributes',source:'meta_data',type:'json'},
+};
 const productId=id=>gid('Product',1000+id);
 const marker=id=>({value:JSON.stringify([conn.url,`woo:${id}`])});
 const date='2026-12-06T01:00:00';
 const page=nodes=>({nodes,pageInfo:{hasNextPage:false,endCursor:null}});
 
-function fixture(){
+function fixture(fieldKey='short_description'){
+ const metadata=fieldProperties[fieldKey];
  const sourceIds=[81,82,83,84,85];
  const source=sourceIds.map(id=>({
   id,status:'publish',date_modified_gmt:date,short_description:id===85?'':'<p>'+plain(id)+'</p>',
+  attributes:[],meta_data:[],
  }));
  const targets=sourceIds.map(id=>({
   id:productId(id),handle:'fixture-'+id,status:'ACTIVE',metafield:marker(id),
   shortDescription:id===82?value(plain(id)):id===83?value('Existing merchant text'):null,
+  attributes:null,googleProductAttributes:null,barcode:'Shopify barcode '+id,
  }));
  const calls=[],reads=[],writes=[];
  const model={source,targets,calls,reads,writes};
  const query=async(document,variables,options)=>{
   const operation=/^(?:query|mutation) (\w+)/.exec(document)?.[1];
   calls.push(operation);
-  if(operation==='StoreCloneShortDescriptionScope'){
+  if(operation==='StoreCloneProductMetadataScope'){
    return {shop,currentAppInstallation:{id:ownerId,accessScopes:[{handle:'write_products'}]}};
   }
   if(operation==='ProductHandles'){
    model.onCatalogRead?.();
    return {products:page(targets.map(({id,handle,metafield})=>({id,handle,metafield})))};
   }
-  if(operation==='StoreCloneShortDescriptionTargets'){
+  if(operation==='StoreCloneProductMetadataTargets'){
    assert.ok(Array.isArray(variables.ids)&&variables.ids.length);
-   return {nodes:structuredClone(variables.ids.map(id=>targets.find(row=>row.id===id)??null))};
+   assert.equal(variables.key,fieldKey);
+   return {nodes:structuredClone(variables.ids.map(id=>{
+    const row=targets.find(item=>item.id===id);
+    return row?{id:row.id,handle:row.handle,status:row.status,metafield:row.metafield,productMetadata:row[metadata.target]}:null;
+   }))};
   }
   if(operation==='ReadAppField'){
    assert.equal(variables.key,'history_pending_v1');
    model.onLockRead?.();
    return {currentAppInstallation:{id:ownerId,metafield:model.history??null}};
   }
-  if(operation==='StoreCloneSaveShortDescriptions'){
+  if(operation==='StoreCloneSaveProductMetadata'){
    assert.equal(options?.retryThrottles,false);
    const {fields}=variables;
    writes.push(structuredClone(fields));
    const output=fields.map(field=>{
     const row=targets.find(target=>target.id===field.ownerId);
-    assert.equal(row.shortDescription,null);
+    assert.equal(row[metadata.target],null);
     assert.equal(field.compareDigest,null);
     assert.equal(field.namespace,'woocommerce');
-    assert.equal(field.key,'short_description');
-    assert.equal(field.type,type);
-    row.shortDescription=value(field.value);
+    assert.equal(field.key,fieldKey);
+    assert.equal(field.type,metadata.type);
+    row[metadata.target]={type:field.type,value:field.value};
     return {owner:{id:row.id},namespace:field.namespace,key:field.key,type:field.type,value:field.value};
    });
    if(model.lostResponse)throw Error('Transport lost the reply after accepting the mutation');
@@ -75,16 +88,22 @@ function fixture(){
   assert.equal(target.searchParams.get('per_page'),'25');
   assert.equal(target.searchParams.get('orderby'),'id');
   assert.equal(target.searchParams.get('order'),'asc');
+  const context=target.searchParams.get('context');
+  if(!model.formatView)assert.equal(context,'edit');
+  assert.deepEqual(target.searchParams.get('_fields')?.split(',').sort(),['date_modified_gmt','id',metadata.source,'status'].sort());
   const include=(target.searchParams.get('include')??'').split(',').map(Number);
   assert.ok(include.length&&include.every(id=>sourceIds.includes(id)));
   reads.push(include);
-  const rows=source.filter(row=>include.includes(row.id)).map(row=>target.searchParams.get('context')!=='edit'&&model.formatView
-   ?{...row,short_description:model.formatView(row.short_description)}:row);
+  const rows=source.filter(row=>include.includes(row.id)).map(({id,status,date_modified_gmt,...row})=>({
+   id,status,date_modified_gmt,[metadata.source]:context!=='edit'&&model.formatView
+    ?model.formatView(row[metadata.source]):row[metadata.source],
+  }));
   return model.sourceReply?.(rows)??Response.json(rows,{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':'1'}});
  };
+ const selection=fieldKey==='short_description'?{}:{fieldKey};
  return Object.assign(model,{
-  preview:(ids=sourceIds)=>previewShortDescriptions(conn,{sourceIds:ids,query,fetcher}),
-  apply:(preview,ids,options={})=>applyShortDescriptions(preview,conn,{sourceIds:ids,confirmed:true,query,fetcher,...options}),
+  preview:(ids=sourceIds,options={})=>previewProductMetadata(conn,{sourceIds:ids,...selection,query,fetcher,...options}),
+  apply:(preview,ids,options={})=>applyProductMetadata(preview,conn,{sourceIds:ids,...selection,confirmed:true,query,fetcher,...options}),
  });
 }
 
@@ -185,4 +204,90 @@ test('short-description apply rechecks source after the catalog scan and ownersh
   await assert.rejects(m.apply(preview,[81]));
   assert.equal(m.writes.length,0);
  });
+});
+
+const attributeRows=[
+ {id:2,name:'Finish',variation:false,options:['Soft','Pearl']},
+ {id:3,name:'Size',variation:true,options:['Large','Small']},
+ {id:4,name:'Scent',variation:false,options:['Fresh','Woody']},
+];
+const attributeProjection=[
+ {name:'Finish',values:['Soft','Pearl']},
+ {name:'Scent',values:['Fresh','Woody']},
+];
+const equivalentAttributes={
+ type:'json',value:'[ { "values": ["Soft","Pearl"], "name": "Finish" }, {"values":["Fresh","Woody"],"name":"Scent"} ]',
+};
+
+test('attribute repair saves only ordered non-variation attributes and leaves equivalent JSON and conflicts untouched',async()=>{
+ const m=fixture('attributes');
+ for(const row of m.source.slice(0,4))row.attributes=structuredClone(attributeRows);
+ m.targets[0].shortDescription=value('Existing merchant text');
+ m.targets[0].googleProductAttributes=json({mpn:'already present'});
+ m.targets[1].attributes=equivalentAttributes;
+ m.targets[2].attributes=json([...attributeProjection].reverse());
+ m.targets[3].attributes={type,value:JSON.stringify(attributeProjection)};
+ const before=structuredClone(m.targets);
+ const preview=await m.preview();
+ assert.deepEqual(preview.rows.map(row=>row.status),['ready','present','held','held','empty']);
+ assert.deepEqual(JSON.parse(preview.rows[0].value),attributeProjection);
+ const result=await m.apply(preview,[81]);
+ assert.deepEqual(result.rows,[{sourceId:81,shopifyProductId:productId(81),status:'saved'}]);
+ assert.deepEqual(m.writes,[[{
+  ownerId:productId(81),namespace:'woocommerce',key:'attributes',type:'json',
+  value:JSON.stringify(attributeProjection),compareDigest:null,
+ }]]);
+ assert.deepEqual(m.targets,before.map((row,index)=>index===0?{...row,attributes:json(attributeProjection)}:row));
+});
+
+test('a semantically equivalent JSON value that appears after preview is present with zero writes',async()=>{
+ const m=fixture('attributes');
+ m.source[0].attributes=attributeRows;
+ const preview=await m.preview([81]);
+ assert.equal(preview.rows[0].status,'ready');
+ m.targets[0].attributes=equivalentAttributes;
+ const result=await m.apply(preview,[81]);
+ assert.deepEqual(result.rows,[{sourceId:81,shopifyProductId:productId(81),status:'present'}]);
+ assert.deepEqual(m.writes,[]);
+});
+
+test('Google metadata repair writes only the existing Woo attribute allowlist, including MPN without changing the native barcode',async()=>{
+ const m=fixture('google_product_attributes');
+ const expected={brand:'Fixture Brand',mpn:'PART-8',gtin:'0012345678905',color:'Blue',material:'Linen',pattern:'Dot',size:'M'};
+ m.source[0].meta_data=[
+  ...Object.entries(expected).map(([key,value])=>({key:'_wc_gla_'+key,value})),
+  {key:'_wc_gla_sync_status',value:'private state'},
+  {key:'_wc_gla_extra',value:'private plugin value'},
+  {key:'_yoast_wpseo_title',value:'Unrelated title'},
+ ];
+ m.targets[0].attributes=json(attributeProjection);
+ const before=structuredClone(m.targets[0]);
+ const preview=await m.preview([81]);
+ assert.equal(preview.rows[0].status,'ready');
+ assert.deepEqual(JSON.parse(preview.rows[0].value),expected);
+ await m.apply(preview,[81]);
+ assert.equal(m.writes.length,1);
+ assert.equal(m.writes[0].length,1);
+ const [{value:writtenValue,...field}]=m.writes[0];
+ assert.deepEqual(field,{
+  ownerId:productId(81),namespace:'woocommerce',key:'google_product_attributes',type:'json',compareDigest:null,
+ });
+ assert.deepEqual(JSON.parse(writtenValue),expected);
+ assert.deepEqual(m.targets[0],{...before,googleProductAttributes:{type:'json',value:writtenValue}});
+});
+
+test('a metadata approval cannot be used for another field, and unsupported fields are rejected before reads',async()=>{
+ const m=fixture('attributes');
+ m.source[0].attributes=attributeRows;
+ await assert.rejects(m.preview([81],{fieldKey:'barcode'}));
+ assert.deepEqual(m.calls,[]);
+ assert.deepEqual(m.reads,[]);
+ const preview=await m.preview([81]);
+ const callCount=m.calls.length,readCount=m.reads.length;
+ for(const fieldKey of ['google_product_attributes','barcode']){
+  await assert.rejects(m.apply(preview,[81],{fieldKey}));
+ }
+ assert.equal(m.calls.length,callCount);
+ assert.equal(m.reads.length,readCount);
+ assert.deepEqual(m.writes,[]);
 });

@@ -105,18 +105,20 @@ function normalized(p,vars,fx,location){
 }
 
 // Google for WooCommerce's documented attribute IDs, not arbitrary plugin state.
-function googleAttributes(fields){
+export function googleAttributes(fields){
  const values={};
  for(const k of ['brand','mpn','gtin','color','material','pattern','size']){
   const v=fields.get('_wc_gla_'+k)?.trim();if(v&&v.length<=255&&!/[<>\r\n]/.test(v))values[k]=v;
  }
  return Object.keys(values).length?[{namespace:'woocommerce',key:'google_product_attributes',type:'json',value:JSON.stringify(values)}]:[];
 }
+export const productAttributeValues=p=>arr(p.attributes).filter(a=>!a.variation&&str(a.name).trim()).slice(0,100)
+ .map(a=>({name:str(a.name).slice(0,255),values:arr(a.options).slice(0,100).map(v=>str(v).slice(0,255)).filter(Boolean)}));
 function productMetadata(p,variants,input,fx,units){
  const seo=sourceSeo(p);if(seo)input.seo=seo;
  const metafields=googleAttributes(metadata(p)),short=plainDescription(p.short_description||'',20000);
  if(short)metafields.push({namespace:'woocommerce',key:'short_description',type:'multi_line_text_field',value:short});
- const attrs=arr(p.attributes).filter(a=>!a.variation&&str(a.name).trim()).slice(0,100).map(a=>({name:str(a.name).slice(0,255),values:arr(a.options).slice(0,100).map(v=>str(v).slice(0,255)).filter(Boolean)}));
+ const attrs=productAttributeValues(p);
  if(attrs.length&&JSON.stringify(attrs).length<=32000)metafields.push({namespace:'woocommerce',key:'attributes',type:'json',value:JSON.stringify(attrs)});
  if(metafields.length)input.metafields=metafields;
  for(let i=0;i<input.variants.length;i++){

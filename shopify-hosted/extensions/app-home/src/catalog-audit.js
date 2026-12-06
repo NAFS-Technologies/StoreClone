@@ -12,7 +12,7 @@ const optionDefinitions=(rows,values)=>rows.map(o=>[o.position,o.name,o[values].
 const images=c=>c&&!c.pageInfo.hasNextPage?c.nodes.filter(m=>m.mediaContentType==='IMAGE'):null;
 const sameImage=(f,m)=>f.id?f.id===m.id:!!f.originalSource&&f.originalSource===m.image?.url;
 const metadataKey=field=>field.namespace+'.'+field.key;
-const canonicalJson=text=>JSON.stringify(JSON.parse(text),(_key,value)=>
+export const canonicalJson=text=>JSON.stringify(JSON.parse(text),(_key,value)=>
  value&&typeof value==='object'&&!Array.isArray(value)?
   Object.fromEntries(Object.keys(value).sort().map(k=>[k,value[k]])):value);
 function auditMetadata(expected,actual,owner,issues){
