@@ -170,11 +170,11 @@ function approveTrackingPreview(conn,input,before){
   return preview;
 }
 
-async function observeTrackingGroup(conn,input,options){
+async function observeStockGroup(conn,input,options,source,progress=()=>{}){
   const scope = await stockScope(options);
   const ids = input.flatMap(pairIds);
   const [{products},inventory] = await drainReads([
-    readWooCatalogAudit(conn,{...options,productIds:[input[0].wooProductId]}),
+    source ?? readWooCatalogAudit(conn,{...options,productIds:[input[0].wooProductId]}),
     readStockTrackingEvidence(scope.shop,ids,options),
   ]);
   const [parent] = products;
@@ -183,6 +183,7 @@ async function observeTrackingGroup(conn,input,options){
   for (const batch of batches(input,2)) {
     checkStop(options.stop);
     results.push(...await Promise.allSettled(batch.map(pair=>observePair(conn,pair,options,scope,inventory,parent))));
+    progress(results.length);
   }
   const latest = await readStockTrackingEvidence(scope.shop,ids,options);
   return results.map((result,index)=>result.status==='fulfilled'&&
@@ -194,10 +195,10 @@ async function observeTrackingGroup(conn,input,options){
 export async function previewDuplicateStockGroup(conn, requests, {query=adminQuery,fetcher=fetch,stop=()=>false}={}){
   const input = groupInput(requests);
   const options = {query,fetcher,stop};
-  const first = await observeTrackingGroup(conn,input,options);
+  const first = await observeStockGroup(conn,input,options);
   const ready = input.filter((_,index)=>first[index].status==='fulfilled');
   if (!ready.length) return first;
-  const second = await observeTrackingGroup(conn,ready,options);
+  const second = await observeStockGroup(conn,ready,options);
   let cursor = 0;
   return first.map((result,index)=>{
     if (result.status!=='fulfilled') return result;
@@ -394,16 +395,17 @@ async function observeRetainedGroup(conn,input,options,offset,progress,baseline)
   }
   // Bracket whole-product checks with fresh pair ownership and inventory observations.
   const rechecked = baseline?.product ? await groupProductEvidence(conn,baseline.pairs,source,options) : null;
-  const pairs = [];
-  for (const batch of batches(input,2)) {
-    checkStop(stop);
-    const results = await Promise.allSettled(batch.map(pair=>observe(conn,pair,options,parent)));
+  let results;
+  try {
+    results = await observeStockGroup(conn,input,options,source,done=>progress(offset+done,2*input.length));
+  } catch {
     options.checkScope();
     checkStop(stop);
-    pairs.push(...results.map(result=>result.status==='fulfilled' ? result.value : null));
-    progress(offset+pairs.length,2*input.length);
+    return {pairs:[],reason:'Complete Shopify inventory evidence could not be verified for the selected pairs.'};
   }
+  options.checkScope();
   checkStop(stop);
+  const pairs = results.map(result=>result.status==='fulfilled' ? result.value : null);
   if (pairs.some(pair=>!pair)) return {pairs,reason:'One or more pairs failed stock or SKU ownership verification.'};
   if (!groupOwner(pairs)) return {pairs,reason:'Every pair must share one retained Shopify product, with distinct SKUs and inventory items.'};
   return {pairs,...(baseline ? rechecked : await groupProductEvidence(conn,pairs,source,options))};

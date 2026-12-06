@@ -388,11 +388,57 @@ test('holds when a selected SKU belongs to a different WooCommerce parent',async
   assert.deepEqual(f.writes,[]);
 });
 
-test('grouped verification bypasses the browser cache in both WooCommerce proof rounds',async()=>{
+test('grouped verification brackets each SKU owner round with shared inventory reads',async()=>{
   const f=groupedFixture({corrected:true});
+  const observations=[];
+  f.state.observe=(operation,variables)=>{
+    if (operation==='StoreCloneStockTrackingEvidence') observations.push(variables.ids);
+    if (operation==='StoreCloneDuplicateTrackingOwners') observations.push(variables.q);
+  };
   assert.equal((await f.preview()).state,'ready');
   assert.equal(f.wooReads.filter(row=>row.include==='87').length,2);
+  assert.equal(f.wooReads.filter(row=>row.pathname.endsWith('/products/87/variations')).length,2);
   assert.ok(f.wooReads.every(row=>row.cache==='no-store'));
+  const ids=f.requests.flatMap(({retainedVariantId,duplicateVariantId})=>[retainedVariantId,duplicateVariantId]);
+  const owners=f.state.source.map(({sku})=>`sku:"${sku}"`);
+  assert.deepEqual(observations,[ids,...owners,ids,ids,...owners,ids]);
+  assert.deepEqual(f.writes,[]);
+});
+
+test('retained verification holds the family when one sibling gains stock at an inactive location',async()=>{
+  const f=groupedFixture({corrected:true});
+  const duplicate=f.state.duplicates[1];
+  let observations=0;
+  f.state.observe=(operation,variables)=>{
+    if (operation==='StoreCloneStockTrackingEvidence' && variables.ids.includes(duplicate.id) && ++observations===2) {
+      duplicate.inventoryItem.inventoryLevels.nodes[1].quantities.find(row=>row.name==='incoming').quantity=1;
+    }
+  };
+  const report=await f.preview();
+  assert.ok(observations>=2);
+  assert.equal(report.state,'held');
+  assert.equal(report.fullProductVerified,false);
+  assert.deepEqual(report.rows.map(row=>row.status),['already_corrected','held']);
+  assert.deepEqual(f.writes,[]);
+});
+
+test('a shared inventory item across pairs holds the family without granting link authority',async()=>{
+  const f=groupedFixture({corrected:true});
+  const [first,second]=f.state.duplicates.map(row=>row.inventoryItem);
+  second.id=first.id;
+  second.inventoryLevels=structuredClone(first.inventoryLevels);
+
+  const report=await f.preview();
+  assert.equal(report.state,'held');
+  assert.equal(report.fullProductVerified,false);
+  assert.deepEqual(report.rows.map(row=>row.status),['held','held']);
+  assert.equal(f.reads.filter(name=>name==='StoreCloneStockTrackingEvidence').length,1);
+  assert.ok(!f.reads.includes('StoreCloneDuplicateTrackingOwners'));
+
+  const reads=f.reads.length;
+  await assert.rejects(f.apply(report),/Confirm the current retained product group first/);
+  assert.equal(f.reads.length,reads);
+  assert.deepEqual(f.writes,[]);
 });
 
 test('grouped verification does not fall back to per-pair reads when the exact WooCommerce parent is absent',async()=>{
