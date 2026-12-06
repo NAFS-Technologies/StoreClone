@@ -6,13 +6,15 @@ import {readOriginalImageProof} from '../../app-home/src/image-proof.js';
 import {createReadyMedia,imageFilename,mediaFiles,readyMedia,stageMedia} from '../../app-home/src/media.js';
 import {readRunLedger} from '../../app-home/src/run-ledger.js';
 import {readState,unfinished} from '../../app-home/src/state.js';
-import {fingerprint,positiveId,sameJson,sha256} from '../../app-home/src/values.js';
+import {fingerprint,positiveId,sameJson,sha256,sleep} from '../../app-home/src/values.js';
 import {readCustomerMigration} from '../../additional-data-action/src/customer-migration.js';
+import {readSizeFiles,searchWordPressImageSizes} from './wordpress-image-size-search.js';
 
 const MAX_ROWS=25, MAX_BYTES=20_000_000;
-const aliasCoverage='StoreClone checks the generated filename and the current WordPress filename. Renamed copies outside those names can exist.';
+const aliasCoverage='Before uploading, StoreClone checks known filenames and the matching upload size in Shopify’s Files index for identical original bytes.';
 const SOURCE='The public WordPress attachment or its witness changed or could not be verified.';
 const DESTINATION='The Shopify filename or original bytes could not be uniquely verified.';
+const DUPLICATE='The same bytes already exist in Shopify under a different name or in multiple files.';
 const LOCAL='Attach the local image that matches the approved size and SHA-256.';
 const STAGING='Shopify could not stage the approved local image.';
 const UNCERTAIN='Shopify did not verify this upload. Reconcile the pending media claim before retrying.';
@@ -107,33 +109,90 @@ async function lookupImages(attachment,query){
  const groups=await mediaFiles(query,[...attachment.names,...attachment.aliases]);
  return [...groups.values()].flat();
 }
-async function verifyOriginal(file,witness,fetcher){
+async function originalDigest(file,witness,fetcher){
  if(new URL(file.imageOriginalSource.url).origin===new URL(witness.url).origin)throw Error();
  const proof=await readOriginalImageProof(file.imageOriginalSource,fetcher);
- if(proof?.hash!==witness.sha256||proof.blob.size!==witness.bytes)throw Error();
+ if(proof?.blob.size!==witness.bytes)throw Error();
+ return proof.hash;
 }
 
-async function inspectDestination(attachment,witness,query,fetcher,expectedId){
+async function verifyStableOriginal(file,witness,{query,fetcher}){
+ const expected=revision(file),node=await nativeImage(query,file.id);
+ if(!sameJson(expected,revision(node)))throw Error();
+ const hash=await originalDigest(node,witness,fetcher);
+ const finalNode=await nativeImage(query,file.id);
+ if(!sameJson(expected,revision(finalNode)))throw Error();
+ const url=finalNode.imageOriginalSource.url;
+ if(url!==node.imageOriginalSource.url&&await originalDigest(finalNode,witness,fetcher)!==hash)throw Error();
+ return {hash,url};
+}
+
+async function inspectSizeFiles(witness,access,expectedId){
+ const scan=(allowMissingDiagnostics=false)=>readSizeFiles(
+  witness.bytes,access.shop,access.search,expectedId?()=>false:access.stop,{allowMissingDiagnostics},
+ );
+ let files=await scan(true);
+ // A successful create can take a moment to appear in the Files search index.
+ for(const delay of [200,400,800]){
+  if(!expectedId||files.some(file=>file.id===expectedId))break;
+  await sleep(delay);
+  files=await scan();
+ }
+ if(expectedId&&!files.some(file=>file.id===expectedId))throw Error();
+ const proofs=[];
+ for(const file of files){
+  if(!expectedId&&access.stop())throw Error();
+  proofs.push(await verifyStableOriginal(file,witness,access));
+ }
+ const visible=await scan();
+ if(!sameJson(files.map(revision),visible.map(revision)))throw Error();
+ for(const [index,file] of visible.entries()){
+  const {url,hash}=proofs[index];
+  if(file.imageOriginalSource.url!==url&&await originalDigest(file,witness,access.fetcher)!==hash)throw Error();
+ }
+ return visible.filter((_,index)=>proofs[index].hash===witness.sha256);
+}
+
+async function inspectDestination(attachment,witness,access,expectedId){
+ const {query,fetcher}=access;
+ const named=async()=>{
+  const files=await lookupImages(attachment,query), [file]=files;
+  if(files.length>1)throw Error();
+  if(file){
+   const name=imageFilename(file.image?.url);
+   if(!attachment.names.includes(name)||expectedId&&(name!==attachment.input.filename||file.id!==expectedId)||
+      !readyMedia(file,attachment.input,name)||!imageId.test(file.id)||
+      !Number.isFinite(Date.parse(file.updatedAt))||file.imageOriginalSource?.fileSize!==witness.bytes)throw Error();
+  }
+  return files;
+ };
  try{
-  const files=await lookupImages(attachment,query);
-  if(!files.length&&!expectedId)return {status:'ready'};
-  const [file]=files;
-  const name=imageFilename(file?.image?.url);
-  if(files.length!==1||!attachment.names.includes(name)||
-     expectedId&&(name!==attachment.input.filename||file.id!==expectedId)||
-     !readyMedia(file,attachment.input,name)||!imageId.test(file.id)||
-     !Number.isFinite(Date.parse(file.updatedAt))||file.imageOriginalSource?.fileSize!==witness.bytes)throw Error();
-  const expected=revision(file),node=await nativeImage(query,file.id);
-  if(!sameJson(expected,revision(node)))throw Error();
-  await verifyOriginal(node,witness,fetcher);
-  const finalNode=await nativeImage(query,file.id);
-  if(!sameJson(expected,revision(finalNode)))throw Error();
-  if(finalNode.imageOriginalSource.url!==node.imageOriginalSource.url)await verifyOriginal(finalNode,witness,fetcher);
+  let files=await named(), [file]=files, matches;
+  try{matches=await inspectSizeFiles(witness,access,expectedId);}
+  catch(error){
+   if(!file||!access.preview||error.code!=='STORECLONE_SIZE_DIAGNOSTICS_UNAVAILABLE')throw error;
+   const proof=await verifyStableOriginal(file,witness,access);
+   const visible=await lookupImages(attachment,query);
+   if(proof.hash!==witness.sha256||visible.length!==1||!sameJson(revision(file),revision(visible[0]))||
+      visible[0].imageOriginalSource.url!==proof.url&&await originalDigest(visible[0],witness,fetcher)!==proof.hash)throw Error();
+   return {status:'already_present',shopifyId:file.id,reason:'The named original matches. The upload-size index could not be verified.'};
+  }
+  if(expectedId&&!file){
+   files=await named();
+   [file]=files;
+   if(!file)throw Error();
+  }
+  if(matches.some(candidate=>candidate.id!==file?.id))throw Error(DUPLICATE);
+  if(file&&(matches.length!==1||!sameJson(revision(file),revision(matches[0]))))throw Error();
   const visible=await lookupImages(attachment,query);
-  if(visible.length!==1||!sameJson(expected,revision(visible[0])))throw Error();
-  if(visible[0].imageOriginalSource.url!==finalNode.imageOriginalSource.url)await verifyOriginal(visible[0],witness,fetcher);
-  return {status:'already_present',shopifyId:file.id};
- }catch{throw Error(DESTINATION);}
+  if(!sameJson(files.map(revision),visible.map(revision))||
+     file&&visible[0].imageOriginalSource.url!==matches[0].imageOriginalSource.url&&
+     await originalDigest(visible[0],witness,fetcher)!==witness.sha256)throw Error();
+  return file?{status:'already_present',shopifyId:file.id}:{status:'ready'};
+ }catch(error){
+  if(error.code==='STORECLONE_SIZE_DIAGNOSTICS_UNAVAILABLE'||error.code==='STORECLONE_SIZE_SEARCH_UNVERIFIED')throw error;
+  throw Error(error.message===DUPLICATE?DUPLICATE:DESTINATION);
+ }
 }
 
 async function stageLocalImage(attachment,witness,blob,query,fetcher){
@@ -159,17 +218,20 @@ async function ensureWritable(query,saved){
  if(customers||['running','paused','interrupted'].includes(run.value?.report.state)||unfinished(catalog.value.active))throw Error(IMPORTING);
 }
 
-export async function previewWordPressImageWitness(sourceUrl,csv,{files=[],query=adminQuery,fetcher=fetch,stop=()=>false}={}){
+export async function previewWordPressImageWitness(sourceUrl,csv,{
+ files=[],query=adminQuery,fetcher=fetch,search=searchWordPressImageSizes,stop=()=>false,
+}={}){
  const origin=checkedOrigin(sourceUrl),witnesses=parseWordPressImageWitnessCsv(csv);
  if(witnesses.some(({url})=>new URL(url).origin!==new URL(origin).origin))throw Error(SOURCE);
  const [shop,lock,localImages]=await Promise.all([verifyAccess(query,'media'),readHistoryLock(query),matchingLocalImages(files,witnesses,stop)]);
  if(!shop?.myshopifyDomain||!shop.currencyCode)throw Error(PREVIEW);
+ const access={query,fetcher,search,shop,stop,preview:true};
  const rows=[],ready=new Map(),counts={ready:0,alreadyPresent:0,held:0};
  for(const witness of witnesses){
   if(stop())throw Error(PREVIEW);
   try{
    const attachment=await readAttachment(origin,witness,fetcher);
-   const result=await inspectDestination(attachment,witness,query,fetcher);
+   const result=await inspectDestination(attachment,witness,access);
    if(result.status==='ready'){
     const blob=localImages.get(witness.sha256);
     if(blob?.size!==witness.bytes)throw Error(LOCAL);
@@ -189,7 +251,7 @@ export async function previewWordPressImageWitness(sourceUrl,csv,{files=[],query
 }
 
 export async function applyWordPressImageWitness(preview,{
- ids,confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false,progress=()=>{},
+ ids,confirmed=false,query=adminQuery,fetcher=fetch,search=searchWordPressImageSizes,stop=()=>false,progress=()=>{},
 }={}){
  const saved=approvals.get(preview);
  if(confirmed!==true||!saved)throw Error(PREVIEW);
@@ -201,7 +263,7 @@ export async function applyWordPressImageWitness(preview,{
  let lock=await readHistoryLock(query);
  if(lock.ownerId!==saved.ownerId)throw Error(PREVIEW);
  if(lock.pending)throw Error('Reconcile the previous pending write before importing images.');
- const results=[];
+ const results=[],access={query,fetcher,search,shop:saved.shop,stop};
  for(const id of selected){
   if(stop())break;
   const {witness,attachment,blob}=saved.ready.get(id);
@@ -217,7 +279,7 @@ export async function applyWordPressImageWitness(preview,{
     const latest=await readAttachment(saved.origin,witness,fetcher);
     if(latest.proof!==attachment.proof)throw Error(SOURCE);
     await ensureWritable(query,saved);
-    const current=await inspectDestination(attachment,witness,query,fetcher);
+    const current=await inspectDestination(attachment,witness,access);
     if(stop())throw Error(PREVIEW);
     return current;
    };
@@ -241,7 +303,7 @@ export async function applyWordPressImageWitness(preview,{
      const once=(document,variables)=>query(document,variables,{retryThrottles:false});
      const created=await createReadyMedia({...attachment.input,mimeType:attachment.mimeType},once,staged);
      if(!imageId.test(created.id))throw Error(UNCERTAIN);
-     await inspectDestination(attachment,witness,query,fetcher,created.id);
+     await inspectDestination(attachment,witness,access,created.id);
      result={id,status:'created',shopifyId:created.id};
     }
    }

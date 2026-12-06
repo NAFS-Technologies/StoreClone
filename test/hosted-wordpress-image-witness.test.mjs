@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import test from 'node:test';
 import {mediaInput} from '../shopify-hosted/extensions/app-home/src/fidelity.js';
 import {applyWordPressImageWitness,parseWordPressImageWitnessCsv,previewWordPressImageWitness} from '../shopify-hosted/extensions/wordpress-image-witness/src/wordpress-image-witness.js';
+import {searchWordPressImageSizes} from '../shopify-hosted/extensions/wordpress-image-witness/src/wordpress-image-size-search.js';
 
 const origin='https://images.example.com';
 const shop={myshopifyDomain:'image-witness.myshopify.com',currencyCode:'BDT'};
@@ -109,9 +110,22 @@ function fixture(){
   }
   assert.fail('Unexpected Shopify operation '+op);
  };
+ const search=async(document,{filter,after,first})=>{
+  assert.match(document,/^query WordPressImageWitnessSizeFiles/);
+  const size=Number(filter.slice('original_upload_size:'.length));
+  assert.ok(Number.isSafeInteger(size)&&filter==='original_upload_size:'+size);
+  const offset=after?Number(after):0;
+  const all=[...files.values()].flat().filter(row=>row.imageOriginalSource?.fileSize===size)
+   .sort((a,b)=>Number(a.id.split('/').at(-1))-Number(b.id.split('/').at(-1)));
+  const nodes=all.slice(offset,offset+first).map(row=>({...row,__typename:row.id.split('/').at(-2)}));
+  const end=offset+nodes.length;
+  const response={data:{shop:target,files:{nodes,pageInfo:{hasNextPage:end<all.length,endCursor:nodes.length?String(end):null}}},
+   extensions:{search:[{path:['files'],query:filter,parsed:{field:'original_upload_size',match_all:String(size)}}]}};
+  return model.sizeReply?.(response,{filter,after,first})??response;
+ };
  return Object.assign(model,{
-  file,query,fetcher,preview:(manifest=csv(witness(source)),files=[new Blob([bytes])])=>previewWordPressImageWitness(origin,manifest,{files,query,fetcher}),
-  apply:(plan,options={})=>applyWordPressImageWitness(plan,{ids:[source.id],confirmed:true,query,fetcher,...options}),
+  file,query,fetcher,search,preview:(manifest=csv(witness(source)),files=[new Blob([bytes])])=>previewWordPressImageWitness(origin,manifest,{files,query,fetcher,search}),
+  apply:(plan,options={})=>applyWordPressImageWitness(plan,{ids:[source.id],confirmed:true,query,fetcher,search,...options}),
   lock:()=>JSON.parse(fields.get('history_pending_v1')?.value??'null'),
   setStatus:value=>{sourceStatus=value;},setTarget:value=>{target=value;},setOwner:value=>{owner=value;},
   changeBytes:()=>{native=other;},blockOriginal:()=>{originalBlocked=true;},paginate:()=>{lookupFault=true;},
@@ -331,4 +345,152 @@ test('rejects any stage request or staged resource that points back to the publi
   assert.ok(!m.events.includes('raw source'));
   assert.equal(m.lock().pending,null);
  }
+});
+
+test('an original-byte match under a renamed Shopify filename holds the missing image',async()=>{
+ const m=fixture();
+ m.files.set('renamed.gif',[m.file('renamed.gif','gid://shopify/MediaImage/152')]);
+ const preview=await m.preview();
+ assert.equal(preview.rows[0].status,'held');
+ assert.match(preview.rows[0].reason,/same bytes|duplicates?|different name/i);
+ assert.equal(m.writes.length,0);
+ assert.ok(!m.calls.includes('WriteAppField'));
+});
+
+test('a same-size decoy under an unrelated name does not block the sole exact new owner',async()=>{
+ const m=fixture(),decoy=m.file('unrelated.gif','gid://shopify/MediaImage/152');
+ decoy.imageOriginalSource.url=original+'&decoy=1';
+ m.originalBytesFor=url=>url.searchParams.has('decoy')?other:bytes;
+ m.files.set('unrelated.gif',[decoy]);
+ const plan=await m.preview();
+ assert.equal(plan.rows[0].status,'ready');
+ assert.deepEqual((await m.apply(plan)).results,[{id:71,status:'created',shopifyId}]);
+ assert.equal(m.writes.length,1);
+ assert.equal(m.lock().pending,null);
+});
+
+test('zero-size-search results can only prove absence with the exact warning-free diagnostic',async t=>{
+ for(const [name,edit] of [
+  ['missing diagnostics',response=>{delete response.extensions;}],
+  ['ignored filter',response=>{response.extensions.search[0].parsed={field:'default',match_all:String(bytes.length)};}],
+  ['warning',response=>{response.extensions.search[0].warnings=[{field:'original_upload_size',message:'Invalid search field'}];}],
+  ['opaque same-size file',response=>{response.data.files.nodes=[{id:'gid://shopify/GenericFile/7',__typename:'GenericFile'}];}],
+  ['mismatched exact size',response=>{response.data.files.nodes=[{...fixture().file('wrong.gif'),__typename:'MediaImage',imageOriginalSource:{url:original,fileSize:bytes.length-1}}];}],
+  ['unproven page',response=>{response.data.files.pageInfo.hasNextPage=true;}],
+  ['different shop',response=>{response.data.shop={myshopifyDomain:'not-this-shop.myshopify.com'};}],
+ ])await t.test(name,async()=>{
+  const m=fixture();
+  m.sizeReply=response=>{edit(response);return response;};
+  const plan=await m.preview();
+  assert.equal(plan.rows[0].status,'held');
+  assert.ok(!m.calls.includes('WriteAppField'));
+ });
+});
+
+test('a named verified original can still be previewed read-only without size diagnostics',async()=>{
+ const m=fixture();
+ m.files.set('photo-71.gif',[m.file('photo-71.gif')]);
+ m.sizeReply=response=>{delete response.extensions;return response;};
+ const preview=await m.preview(undefined,[]);
+ assert.equal(preview.rows[0].status,'already_present');
+ assert.equal(preview.rows[0].shopifyId,shopifyId);
+ assert.ok(!m.calls.includes('WriteAppField'));
+});
+
+test('a renamed matching original appearing before or after fileCreate holds the appropriate claim',async t=>{
+ for(const phase of ['after staging','after creation'])await t.test(phase,async()=>{
+  const m=fixture(),plan=await m.preview();
+  const addAlias=()=>m.files.set('renamed.gif',[m.file('renamed.gif','gid://shopify/MediaImage/152')]);
+  if(phase==='after staging')m.afterStage=addAlias;
+  else m.afterCreate=addAlias;
+  const [result]=(await m.apply(plan)).results;
+  assert.equal(result.status,'held');
+  assert.equal(m.writes.length,phase==='after creation'?1:0);
+  assert.equal(Boolean(m.lock().pending),phase==='after creation');
+ });
+});
+
+test('checks complete pages of same-size decoys and holds repeated cursors',async t=>{
+ for(const repeated of [false,true])await t.test(repeated?'repeated page cursor':'two complete pages',async()=>{
+  const m=fixture(),seen=[];
+  for(let i=0;i<(repeated?51:26);i++){
+   const name='decoy-'+i+'.gif';
+   m.files.set(name,[m.file(name,'gid://shopify/MediaImage/'+(200+i))]);
+  }
+  m.originalBytesFor=()=>other;
+  m.sizeReply=(response,{after})=>{
+   seen.push(after);
+   if(repeated&&after==='25')response.data.files.pageInfo.endCursor=after;
+   return response;
+  };
+  const plan=await m.preview();
+  assert.equal(plan.rows[0].status,repeated?'held':'ready');
+  assert.deepEqual(seen,repeated?[null,'25']:[null,'25',null,'25']);
+ });
+});
+
+test('can wait for new Files visibility by reading the exact index without retrying creation',async()=>{
+ const m=fixture(),plan=await m.preview();
+ let delayed=0;
+ m.sizeReply=response=>{
+  if(m.writes.length&&delayed++===0)response.data.files={nodes:[],pageInfo:{hasNextPage:false,endCursor:null}};
+  return response;
+ };
+ const result=await m.apply(plan);
+ assert.deepEqual(result.results,[{id:71,status:'created',shopifyId}]);
+ assert.ok(delayed>=3);
+ assert.equal(m.writes.length,1);
+ assert.equal(m.lock().pending,null);
+});
+
+test('a missing row without a local file reports missing size diagnostics first',async()=>{
+ const m=fixture();
+ m.sizeReply=response=>{delete response.extensions;return response;};
+ const plan=await m.preview(undefined,[]);
+ assert.equal(plan.rows[0].status,'held');
+ assert.match(plan.rows[0].reason,/exact-size Files search diagnostics/);
+});
+
+test('late missing size diagnostics cannot hide a previously observed renamed copy',async()=>{
+ const m=fixture();
+ m.files.set('photo-71.gif',[m.file('photo-71.gif')]);
+ m.files.set('renamed.gif',[m.file('renamed.gif','gid://shopify/MediaImage/152')]);
+ let reads=0;
+ m.sizeReply=response=>{if(++reads===2)delete response.extensions;return response;};
+ const preview=await m.preview(undefined,[]);
+ assert.equal(preview.rows[0].status,'held');
+ assert.ok(!m.calls.includes('WriteAppField'));
+});
+
+test('the dedicated search transport requests and retains Shopify raw search diagnostics',async t=>{
+ const response={data:{files:{nodes:[]}},extensions:{search:[{path:['files'],parsed:{field:'original_upload_size',match_all:'479'}}]}};
+ t.mock.method(globalThis,'fetch',async(url,options)=>{
+  assert.equal(url,'shopify:admin/api/2026-10/graphql.json');
+  assert.equal(options.method,'POST');
+  assert.equal(new Headers(options.headers).get('Shopify-Search-Query-Debug'),'1');
+  assert.deepEqual(JSON.parse(options.body),{query:'query Fixture{shop{id}}',variables:{filter:'original_upload_size:479'}});
+  return Response.json(response);
+ });
+ assert.deepEqual(await searchWordPressImageSizes('query Fixture{shop{id}}',{filter:'original_upload_size:479'}),response);
+});
+
+test('losing size diagnostics after preview prevents staging',async()=>{
+ const m=fixture(),plan=await m.preview();
+ m.sizeReply=response=>{delete response.extensions;return response;};
+ const result=await m.apply(plan);
+ assert.equal(result.results[0].status,'held');
+ assert.match(result.results[0].reason,/exact-size Files search diagnostics/);
+ assert.ok(!m.events.includes('stage local bytes'));
+ assert.equal(m.writes.length,0);
+ assert.equal(m.lock().pending,null);
+});
+
+test('a named verified original with a second exact byte owner remains held',async()=>{
+ const m=fixture();
+ m.files.set('photo-71.gif',[m.file('photo-71.gif')]);
+ m.files.set('also-present.gif',[m.file('also-present.gif','gid://shopify/MediaImage/152')]);
+ const plan=await m.preview(undefined,[]);
+ assert.equal(plan.rows[0].status,'held');
+ assert.match(plan.rows[0].reason,/multiple files/);
+ assert.ok(!m.calls.includes('WriteAppField'));
 });
