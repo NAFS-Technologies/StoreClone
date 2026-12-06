@@ -155,13 +155,13 @@ try{
     id:'gid://shopify/Product/9'+id,handle:'product-metadata-'+id,status:'ACTIVE',
     metafield:{value:JSON.stringify(['https://source.example.com','woo:'+id])},
    }));
-   const variantMetadataParent={id:38963,status:'publish',type:'variable',date_modified_gmt:catalogStamp,
+   const variantMetadataParent={id:38963,status:'publish',type:'variable',date_modified_gmt:catalogStamp,weight:'100',
     attributes:[{id:9,name:'Size',variation:true,options:['Large','Small']}],variations:[39497,39498]};
    const variantMetadataProduct={id:'gid://shopify/Product/938963',handle:'variant-metadata-parent',status:'ACTIVE',
     metafield:{value:JSON.stringify(['https://source.example.com','woo:'+variantMetadataParent.id])}};
    const variantMetadataSources=['Large','Small'].map((option,index)=>({
     id:variantMetadataParent.variations[index],parent_id:variantMetadataParent.id,status:'publish',date_modified_gmt:catalogStamp,
-    sku:'VARIANT-METADATA-'+option.toUpperCase(),attributes:[{id:9,name:'Size',option}],meta_data:[
+    sku:'VARIANT-METADATA-'+option.toUpperCase(),attributes:[{id:9,name:'Size',option}],weight:'12',virtual:false,downloadable:false,meta_data:[
      {key:'_wc_gla_mpn',value:'MODEL-'+option.toUpperCase()},{key:'_wc_gla_gtin',value:'001234567890'+(5+index)},
      {key:'_wc_gla_sync_status',value:'Private Google plugin state'},
     ],
@@ -210,6 +210,9 @@ try{
    const findCorrectionGroup=(ids)=>correctionGroups.find(({variants})=>JSON.stringify(ids)===JSON.stringify(variants.map(row=>row.id)));
    const exactCount=count=>({count,precision:'EXACT'}),exactOne=exactCount(1);
    const closedPage=nodes=>({nodes,pageInfo:{hasNextPage:false}}),emptyPage=closedPage([]);
+   const variantWeightTarget={...variantMetadataTargets[0],price:'10.00',compareAtPrice:null,inventoryPolicy:'DENY',inventoryQuantity:4,
+    barcodes:closedPage([{value:'0012345678905'}]),inventoryItem:{id:'gid://shopify/InventoryItem/939497',tracked:true,requiresShipping:true,
+     measurement:{weight:{value:0,unit:'KILOGRAMS'}},variants:closedPage([{id:variantMetadataTargets[0].id}])}};
    const auditCategory={id:3,name:'Audit category',slug:'audit-category',description:'',image:null,count:1};
    const includesAuditCollections=()=>sessionStorage.getItem('mock-audit-collections')==='yes';
    const zeroStockPreview=()=>sessionStorage.getItem('mock-zero-stock-preview')==='yes';
@@ -345,7 +348,7 @@ try{
          targetedLinks.mutations.push({name:/^mutation (\w+)/.exec(query)?.[1],fields:variables.fields});
          if(!/^mutation StoreCloneLinkSource\b/.test(query)&&
             !/^mutation StoreCloneEnableDuplicateTracking\b/.test(query)&&
-            !(productMetadataFixture&&/^mutation StoreCloneSaveProductMetadata\b/.test(query))&&
+            !(productMetadataFixture&&/^mutation StoreClone(?:SaveProductMetadata|FillVariantWeights)\b/.test(query))&&
             !(/^mutation WriteAppField\b/.test(query)&&variables.fields?.[0]?.key==='history_pending_v1'))throw Error('Targeted links admitted an unrelated write');
        }
        if(catalogAction&&/^query StoreClone(?:Catalog|Collection|Redirect|StockAudit|TargetedStock|StockTracking)/.test(query))catalogReads.push({name:/^query (\w+)/.exec(query)[1],variables});
@@ -717,7 +720,7 @@ try{
        }
        else if(productMetadataFixture&&query.startsWith('query StoreCloneProductMetadataScope')){
         data={shop:{id:auditShop.id,myshopifyDomain:auditShop.myshopifyDomain},
-         currentAppInstallation:{id:'gid://shopify/AppInstallation/1',accessScopes:[{handle:'write_products'}]}};
+         currentAppInstallation:{id:'gid://shopify/AppInstallation/1',accessScopes:[{handle:'write_products'},{handle:'write_inventory'}]}};
        }
        else if(productMetadataFixture&&query.startsWith('query StoreCloneProductMetadataTargets')){
         const {ids,key}=variables;
@@ -739,6 +742,21 @@ try{
          throw Error('Unexpected Shopify variant metadata selection');
         data={nodes:ids.map(id=>({...variantMetadataTargets.find(target=>target.id===id),
          productMetadata:productMetadataValues.get(id+' '+key)??null}))};
+       }
+       else if(productMetadataFixture&&query.startsWith('query StoreCloneVariantWeightTargets')){
+        if(variables.ids?.length!==1||variables.ids[0]!==variantWeightTarget.id)throw Error('Unexpected Shopify variant weight selection');
+        data={nodes:[variantWeightTarget]};
+       }
+       else if(productMetadataFixture&&query.startsWith('mutation StoreCloneFillVariantWeights')){
+        const {productId,variants}=variables;
+        const weight={value:12,unit:'GRAMS'};
+        const patch={id:variantWeightTarget.id,inventoryItem:{measurement:{weight}}};
+        if(history?.pending?.entity!=='product_updates'||productId!==variantMetadataProduct.id||
+           JSON.stringify(variants)!==JSON.stringify([patch])||variantWeightTarget.inventoryItem.measurement.weight.value!==0)
+         throw Error('Unexpected variant weight write');
+        variantWeightTarget.inventoryItem.measurement.weight=weight;
+        writes.push({productId,variants});
+        data={productVariantsBulkUpdate:{productVariants:[{id:patch.id}],userErrors:[]}};
        }
        else if(productMetadataFixture&&query.startsWith('mutation StoreCloneSaveProductMetadata')){
         const [field]=variables.fields??[];
@@ -839,6 +857,10 @@ try{
        throw Error('Unexpected anonymous Shopify storefront path');
      }
      if(url.includes('/wp-json/wc/v3/settings/general/woocommerce_currency'))return new Response(JSON.stringify({value:'USD'}),{status:200});
+     if(productMetadataFixture&&url==='https://source.example.com/wp-json/wc/v3/settings/products/woocommerce_weight_unit'){
+       if(opts.method!=='GET'||opts.cache!=='no-store'||opts.redirect!=='error'||opts.credentials!=='omit')throw Error('Unexpected WooCommerce weight unit read');
+       return Response.json({id:'woocommerce_weight_unit',value:'g'});
+     }
      if(isOrderAuditFixture()&&sessionStorage.getItem('mock-order-filter')==='yes'){
        const {pathname,searchParams:params}=new URL(url);
        if(pathname==='/wp-json/')return Response.json({gmt_offset:0,timezone_string:'UTC'});
@@ -1159,11 +1181,13 @@ try{
         }
         if(searchParams.get('per_page')!=='25'||searchParams.get('status')!=='publish')throw Error('Unexpected WooCommerce metadata scope');
         if(pathname===productsPath&&include==='38963'){
-         if(fields!=='id,status,date_modified_gmt,type,attributes,variations')throw Error('Unexpected WooCommerce variant parent fields');
+         if(!['id,status,date_modified_gmt,type,attributes,variations','id,status,date_modified_gmt,type,attributes,variations,weight'].includes(fields))
+          throw Error('Unexpected WooCommerce variant parent fields');
          return response([variantMetadataParent]);
         }
         if(pathname===variationPath){
-         if(!['39497,39498','39497'].includes(include)||fields!=='id,status,date_modified_gmt,parent_id,sku,attributes,meta_data')
+         const variantFields='id,status,date_modified_gmt,parent_id,sku,attributes,';
+         if(!['39497,39498','39497'].includes(include)||![variantFields+'meta_data',variantFields+'weight,virtual,downloadable'].includes(fields))
           throw Error('Unexpected WooCommerce variant metadata scope');
          variantMetadataIncludes.push(include);
          return response(variantMetadataSources.filter(row=>include.split(',').includes(String(row.id))));
@@ -2192,6 +2216,41 @@ try{
  assert.deepEqual(await page.evaluate(()=>window.__writes),metadataWritesWithVariant);
  assert.deepEqual(await page.evaluate(()=>window.__targetedLinks.mutations),
   metadataWritesWithVariant.map(field=>({name:'StoreCloneSaveProductMetadata',fields:[field]})));
+ const weightTask=page.locator('s-option[value="variant-weights"]');
+ assert.equal(await weightTask.innerText(),'Fill missing variant weights');
+ await field('Task','variant-weights');
+ await heading('Fill missing variant weights');
+ const variantWeights=page.locator('s-admin-action[heading="Fill missing variant weights"]');
+ const weightReview=variantWeights.locator('s-section[heading="Review variant weights"]');
+ const weightConfirmationLabel='I confirm the selected variant weights and Shopify destination';
+ const weightConfirmation=weightReview.locator(`s-checkbox[label="${weightConfirmationLabel}"]`);
+ const saveVariantWeights=variantWeights.getByText('Save selected variant weights',{exact:true});
+ await field(variantInput,'38963:39497');
+ await action('Preview variant weights');
+ await weightReview.getByText('Weight 0 kg → 12 g',{exact:true}).waitFor({state:'attached'});
+ await weightReview.getByText('Destination destination.myshopify.com',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await weightReview.locator(`s-checkbox[label="${firstGoogleVariant}"]`).evaluate(el=>el.checked),false);
+ assert.equal(await weightConfirmation.count(),0);
+ assert.equal(await saveVariantWeights.evaluate(el=>el.disabled),true);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),metadataWritesWithVariant);
+ await field(firstGoogleVariant,true);
+ assert.equal(await weightConfirmation.evaluate(el=>el.checked),false);
+ assert.equal(await saveVariantWeights.evaluate(el=>el.disabled),true);
+ await field(weightConfirmationLabel,true);
+ await action('Save selected variant weights');
+ const weightResult=variantWeights.locator('s-section[heading="Variant weight results"]');
+ await weightResult.getByText('1 saved · 0 already present',{exact:true}).waitFor({state:'attached'});
+ await weightResult.getByText(firstGoogleVariant+' · Saved',{exact:true}).waitFor({state:'attached'});
+ const expectedWeightWrite={productId:'gid://shopify/Product/938963',variants:[{
+  id:'gid://shopify/ProductVariant/939497',inventoryItem:{measurement:{weight:{value:12,unit:'GRAMS'}}},
+ }]};
+ const weightMutations=await page.evaluate(start=>window.__targetedLinks.mutations.slice(start),metadataWritesWithVariant.length);
+ assert.deepEqual(weightMutations.map(row=>row.name),['WriteAppField','StoreCloneFillVariantWeights','WriteAppField']);
+ assert.equal(JSON.parse(weightMutations[0].fields[0].value).pending.entity,'product_updates');
+ assert.equal(JSON.parse(weightMutations[2].fields[0].value).pending,null);
+ await action('Preview variant weights');
+ await weightReview.getByText('0 ready · 1 already present · 0 source empty · 0 need review',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[...metadataWritesWithVariant,expectedWeightWrite]);
  await page.evaluate(()=>sessionStorage.removeItem('mock-product-metadata-repair'));
  await action('Close');
  assert.equal(await page.evaluate(()=>window.__closed),true);

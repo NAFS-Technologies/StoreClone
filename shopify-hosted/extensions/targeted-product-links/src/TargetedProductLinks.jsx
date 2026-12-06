@@ -15,6 +15,7 @@ const metadataTasks=new Map([
  ['product-attributes',{fieldKey:'attributes',label:'product attributes',resultHeading:'Product attribute results'}],
  ['google-product-attributes',{fieldKey:'google_product_attributes',label:'Google product attributes',resultHeading:'Google product attribute results'}],
  ['google-variant-attributes',{fieldKey:'google_variant_attributes',label:'Google variant attributes',resultHeading:'Google variant attribute results'}],
+ ['variant-weights',{fieldKey:'shipping_weight',label:'variant weights',resultHeading:'Variant weight results'}],
 ]);
 
 export default async()=>render(<TargetedProductLinks/>,document.body);

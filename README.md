@@ -45,6 +45,8 @@ In the same action, choose **Fill missing short descriptions**, **Fill missing p
 
 Choose **Fill missing Google variant attributes** and enter up to 25 WooCommerce parent and variation ID pairs, such as `175877:179069`. StoreClone verifies the parent link, the unique SKU in both stores and the exact selected options. It fills the same Google metadata keys on the selected Shopify variants. This repair preserves barcodes and leaves existing differing metafields for review.
 
+Choose **Fill missing variant weights** to preview up to 25 exact WooCommerce parent and variation ID pairs. StoreClone displays the current and proposed weights for physical Shopify variants whose weight is unset or zero. It checks the WooCommerce weight unit, the source link, the unique SKU and option match, and the Shopify inventory owner. After confirmation it writes only the selected weights and verifies the native readback. A populated weight that differs, a shipping requirement mismatch, or a shared inventory item goes to review.
+
 Select **Shopify storefront** as the source platform for a comparison to a public Shopify source. The report separates exact source links, legacy candidates, and the source catalog outside the observed import footprint. It can check members of corresponding collections. Public data leaves exact stock, hidden records, native video and image byte identity unverified.
 
 For WooCommerce, **Include product redirects** verifies stored Shopify paths and targets for current mapped product permalinks. Public redirect delivery and historical plugin rules are outside the comparison.

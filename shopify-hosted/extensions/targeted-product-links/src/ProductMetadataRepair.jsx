@@ -3,6 +3,7 @@ import {parseProductLinkIds} from './targeted-product-links.js';
 import {applyProductMetadata,parseWooVariantMetadataIds,previewProductMetadata} from './product-metadata-repair.js';
 
 const labels={present:'Already present',empty:'Source is empty',held:'Needs review',saved:'Saved'};
+const weightUnits={GRAMS:'g',KILOGRAMS:'kg',POUNDS:'lb',OUNCES:'oz'};
 const productLabel=row=>`WooCommerce product ${row.sourceId}${row.shopifyProductId?` · Shopify product ${row.shopifyProductId.split('/').at(-1)}`:''}`;
 function variantLabel(row){
  const [parent,variation]=row.sourceId.split(':');
@@ -21,10 +22,21 @@ function attributeEntries(fieldKey,value){
  throw Error('The planned attributes could not be displayed.');
 }
 
+function weightText(weight){
+ if(!Object.hasOwn(weightUnits,weight?.unit)||!Number.isFinite(weight.value)||weight.value<0)return '';
+ return `${weight.value} ${weightUnits[weight.unit]}`;
+}
+
 function reviewRows(fieldKey,rows){
  if(fieldKey==='short_description')return rows;
  return rows.map(row=>{
   if(row.status!=='ready')return row;
+  if(fieldKey==='shipping_weight'){
+   const previous=row.currentWeight===null?'unset':weightText(row.currentWeight);
+   const proposed=weightText(row.value);
+   return previous&&proposed?{...row,weightChange:`Weight ${previous} → ${proposed}`}:
+    {...row,status:'held',reason:'The planned weight could not be displayed.'};
+  }
   try{return {...row,entries:attributeEntries(fieldKey,row.value)};}
   catch{return {...row,status:'held',reason:'The planned attributes could not be displayed.'};}
  });
@@ -38,7 +50,8 @@ export function ProductMetadataRepair({connection,running,stop,onBusyChange,fiel
  const active=useRef(true);
  const plan=review?.plan,rows=review?.rows??[];
  const readyRows=rows.filter(row=>row.status==='ready');
- const variants=fieldKey==='google_variant_attributes';
+ const weightRepair=fieldKey==='shipping_weight';
+ const variants=weightRepair||fieldKey==='google_variant_attributes';
  const rowLabel=variants?variantLabel:productLabel;
 
  useEffect(()=>{
@@ -106,6 +119,7 @@ export function ProductMetadataRepair({connection,running,stop,onBusyChange,fiel
  const count=(rows,status)=>rows.filter(row=>row.status===status).length;
  return <>
   <s-stack gap="base">
+   {weightRepair&&<s-paragraph>Fill weights on variants that require shipping and have an unset or zero Shopify weight.</s-paragraph>}
    <s-text-area label={variants?'WooCommerce parent and variation IDs':'WooCommerce product IDs'} rows={3} value={input} error={inputError} disabled={!!busy}
     details={variants?'Enter 1 to 25 parentId:variationId pairs, such as 175877:179069. Separate pairs with commas, spaces, or line breaks.':'Enter 1 to 25 product IDs separated by commas, spaces, or line breaks.'}
     onInput={event=>{if(!running.current){setInput(event.currentTarget.value);setInputError('');invalidate();}}}/>
@@ -128,7 +142,7 @@ export function ProductMetadataRepair({connection,running,stop,onBusyChange,fiel
       {row.status==='ready'?<>
        <s-checkbox label={rowLabel(row)} checked={selected.has(row.sourceId)} disabled={!!busy}
         onChange={event=>choose(row.sourceId,event.currentTarget.checked)}/>
-       {fieldKey==='short_description'?<s-paragraph>{row.value}</s-paragraph>:row.entries.map(({name,values},index)=>
+       {fieldKey==='short_description'?<s-paragraph>{row.value}</s-paragraph>:weightRepair?<s-paragraph>{row.weightChange}</s-paragraph>:row.entries.map(({name,values},index)=>
         <s-stack key={index} gap="small">
          <s-text type="strong">{name}</s-text>
          {values.length>0&&<s-paragraph>{values.join(', ')}</s-paragraph>}
