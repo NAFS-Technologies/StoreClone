@@ -1,17 +1,18 @@
+import {publicHttps} from '../../app-home/src/catalog.js';
 import {positiveId,sameJson} from '../../app-home/src/values.js';
 
 const PAGE_SIZE=25, MAX_CANDIDATES=100;
 const IMAGE=/^gid:\/\/shopify\/MediaImage\/([1-9]\d*)$/;
-const SIZE_FILES='query WordPressImageWitnessSizeFiles($first:Int!,$after:String,$filter:String!){shop{myshopifyDomain} files(first:$first,after:$after,sortKey:ID,query:$filter){nodes{__typename id updatedAt fileStatus alt ... on MediaImage{image{url} imageOriginalSource:originalSource{url fileSize}}} pageInfo{hasNextPage endCursor}}}';
+const FILE=/^gid:\/\/shopify\/([A-Za-z][A-Za-z0-9]*)\/[1-9]\d*$/;
+const SIZE_FILES='query WordPressImageWitnessSizeFiles($first:Int!,$after:String,$filter:String,$reverse:Boolean!){shop{myshopifyDomain} files(first:$first,after:$after,sortKey:ID,query:$filter,reverse:$reverse){nodes{__typename id updatedAt fileStatus alt ... on MediaImage{image{url} imageOriginalSource:originalSource{url fileSize}}} pageInfo{hasNextPage endCursor}}}';
 const incomplete=()=>Object.assign(Error('Shopify could not verify the exact-size Files search.'),{code:'STORECLONE_SIZE_SEARCH_UNVERIFIED'});
-const unavailable=()=>Object.assign(Error('Shopify did not return the exact-size Files search diagnostics.'),{code:'STORECLONE_SIZE_DIAGNOSTICS_UNAVAILABLE'});
+const unavailable=()=>Object.assign(Error('Shopify’s exact-size Files search could not be calibrated.'),{code:'STORECLONE_SIZE_DIAGNOSTICS_UNAVAILABLE'});
 
 export async function searchWordPressImageSizes(document,variables){
  let response;
  try{
   response=await fetch('shopify:admin/api/2026-10/graphql.json',{
-   method:'POST',headers:{'Content-Type':'application/json','Shopify-Search-Query-Debug':'1'},signal:AbortSignal.timeout(30000),
-   body:JSON.stringify({query:document,variables}),
+   method:'POST',signal:AbortSignal.timeout(30000),body:JSON.stringify({query:document,variables}),
   });
  }catch{throw unavailable();}
  if(response.status!==200||response.redirected)throw unavailable();
@@ -19,44 +20,130 @@ export async function searchWordPressImageSizes(document,variables){
  catch{throw incomplete();}
 }
 
-export async function readSizeFiles(bytes,shop,search,stop,{allowMissingDiagnostics=false}={}){
+function exactTerm(term,field,value){
+ return Object.keys(term??{}).length===2&&term.field===field&&term.match_all===String(value);
+}
+
+function validDiagnostics(diagnostics,filter,bytes,id){
+ if(diagnostics===undefined)return false;
+ if(!Array.isArray(diagnostics))throw incomplete();
+ if(filter===null){
+  if(diagnostics.length)throw incomplete();
+  return false;
+ }
+ const [report]=diagnostics;
+ if(diagnostics.length!==1||!sameJson(report?.path,['files'])||report.query!==filter||
+    report.warnings!==undefined&&(!Array.isArray(report.warnings)||report.warnings.length))throw incomplete();
+ const parsed=report.parsed;
+ if(id===undefined){
+  if(!exactTerm(parsed,'original_upload_size',bytes))throw incomplete();
+ }else{
+  const terms=parsed?.and;
+  if(Object.keys(parsed??{}).length!==1||!Array.isArray(terms)||terms.length!==2||
+     !terms.some(term=>exactTerm(term,'original_upload_size',bytes))||
+     !terms.some(term=>exactTerm(term,'id',id)))throw incomplete();
+ }
+ return true;
+}
+
+async function readPage(shop,search,stop,{bytes=null,id,after=null,first=PAGE_SIZE}={}){
+ if(stop())throw incomplete();
+ const filter=bytes===null?null:'original_upload_size:'+bytes+(id?' AND id:'+id:'');
+ const response=await search(SIZE_FILES,{first,after,filter,reverse:bytes===null});
+ if(response?.errors!==undefined&&(!Array.isArray(response.errors)||response.errors.length)||
+    response?.data?.shop?.myshopifyDomain!==shop.myshopifyDomain)throw incomplete();
+ const diagnostics=validDiagnostics(response.extensions?.search,filter,bytes,id);
+ const {nodes,pageInfo}=response.data.files??{};
+ if(!Array.isArray(nodes)||nodes.length>first||typeof pageInfo?.hasNextPage!=='boolean'||
+    after!==null&&!nodes.length||pageInfo.hasNextPage&&nodes.length!==first)throw incomplete();
+ if(nodes.length?typeof pageInfo.endCursor!=='string'||!pageInfo.endCursor:pageInfo.endCursor!=null)throw incomplete();
+ return {nodes,pageInfo,diagnostics};
+}
+
+function nextCursor(pageInfo,cursors){
+ const cursor=pageInfo.endCursor;
+ if(typeof cursor!=='string'||!cursor||cursors.has(cursor))throw incomplete();
+ cursors.add(cursor);
+ return cursor;
+}
+
+function readyImage(file,bytes){
+ return file?.__typename==='MediaImage'&&IMAGE.test(file.id)&&file.fileStatus==='READY'&&
+  typeof file.updatedAt==='string'&&Number.isFinite(Date.parse(file.updatedAt))&&
+  file.imageOriginalSource?.fileSize===bytes&&typeof file.imageOriginalSource.url==='string';
+}
+
+function originalLocator(file){
+ try{
+  const url=publicHttps(file.imageOriginalSource.url);
+  return url.hash||url.pathname==='/'?null:url.origin+url.pathname;
+ }catch{return null;}
+}
+
+async function calibrationImage(shop,search,stop){
+ const cursors=new Set(),seen=new Set();
+ let after=null;
+ for(;;){
+  const {nodes,pageInfo}=await readPage(shop,search,stop,{after});
+  if(!nodes.length)return null;
+  for(const file of nodes){
+   const type=FILE.exec(file?.id??'')?.[1];
+   if(!type||file.__typename!==type||seen.has(file.id)||seen.size===MAX_CANDIDATES)throw incomplete();
+   seen.add(file.id);
+  }
+  const control=nodes.find(file=>{
+   const size=file.imageOriginalSource?.fileSize;
+   return positiveId(size)&&size>1&&size<2147483647&&readyImage(file,size)&&originalLocator(file);
+  });
+  if(control)return control;
+  if(!pageInfo.hasNextPage||seen.size===MAX_CANDIDATES)throw unavailable();
+  after=nextCursor(pageInfo,cursors);
+ }
+}
+
+async function calibrate(shop,search,stop){
+ const control=await calibrationImage(shop,search,stop);
+ if(!control)return false;
+ const bytes=control.imageOriginalSource.fileSize,id=IMAGE.exec(control.id)[1];
+ const [positive,smaller,larger]=await Promise.all([bytes,bytes-1,bytes+1]
+  .map(size=>readPage(shop,search,stop,{bytes:size,id,first:2})));
+ const [observed]=positive.nodes;
+ if(positive.pageInfo.hasNextPage||positive.nodes.length!==1||
+    !readyImage(observed,bytes)||observed.id!==control.id||observed.updatedAt!==control.updatedAt||
+    originalLocator(observed)!==originalLocator(control)||
+    [smaller,larger].some(result=>result.pageInfo.hasNextPage||result.nodes.length))throw incomplete();
+ // The exact ID can succeed even if Shopify fails to find the same file in the unqualified bucket.
+ const bucket=await readSizeFiles(bytes,shop,search,stop,{calibration:{verified:true}});
+ const direct=bucket.find(file=>file.id===control.id);
+ if(!direct||direct.updatedAt!==control.updatedAt||originalLocator(direct)!==originalLocator(control))throw incomplete();
+ return true;
+}
+
+export async function readSizeFiles(bytes,shop,search,stop,{allowMissingDiagnostics=false,calibration={}}={}){
  if(!positiveId(bytes))throw incomplete();
- const filter='original_upload_size:'+bytes, files=[], cursors=new Set();
+ const files=[],cursors=new Set();
  let after=null,lastId=0n;
  for(;;){
-  if(stop())throw incomplete();
-  const firstLookup=allowMissingDiagnostics&&after===null;
-  const response=await search(SIZE_FILES,{first:PAGE_SIZE,after,filter}).catch(error=>{
-   if(firstLookup&&error.code==='STORECLONE_SIZE_DIAGNOSTICS_UNAVAILABLE')throw error;
+  let page;
+  try{
+   page=await readPage(shop,search,stop,{bytes,after});
+   if(!page.diagnostics&&!calibration.verified){
+    if(await calibrate(shop,search,stop))calibration.verified=true;
+    else if(after!==null||page.nodes.length||page.pageInfo.hasNextPage)throw incomplete();
+   }
+  }catch(error){
+   if(allowMissingDiagnostics&&after===null&&error.code==='STORECLONE_SIZE_DIAGNOSTICS_UNAVAILABLE')throw error;
    throw incomplete();
-  });
-  if(response?.errors!==undefined&&(!Array.isArray(response.errors)||response.errors.length)||
-     response?.data?.shop?.myshopifyDomain!==shop.myshopifyDomain)throw incomplete();
-  const diagnostics=response.extensions?.search;
-  if(diagnostics===undefined)throw firstLookup?unavailable():incomplete();
-  if(!Array.isArray(diagnostics)||diagnostics.length!==1)throw incomplete();
-  const [report]=diagnostics;
-  const parsed=report?.parsed;
-  if(!sameJson(report?.path,['files'])||report.query!==filter||
-     report.warnings!==undefined&&(!Array.isArray(report.warnings)||report.warnings.length)||
-     Object.keys(parsed??{}).length!==2||parsed.field!=='original_upload_size'||parsed.match_all!==String(bytes))throw incomplete();
-
-  const {nodes,pageInfo}=response.data.files??{};
-  if(!Array.isArray(nodes)||nodes.length>PAGE_SIZE||typeof pageInfo?.hasNextPage!=='boolean'||
-     after!==null&&!nodes.length||pageInfo.hasNextPage&&nodes.length!==PAGE_SIZE)throw incomplete();
-  for(const file of nodes){
-   const digits=IMAGE.exec(file?.id??'')?.[1];
-   if(!digits||file.__typename!=='MediaImage'||file.fileStatus!=='READY'||typeof file.updatedAt!=='string'||
-      !Number.isFinite(Date.parse(file.updatedAt))||file.imageOriginalSource?.fileSize!==bytes||
-      typeof file.imageOriginalSource.url!=='string'||files.length===MAX_CANDIDATES)throw incomplete();
-   const id=BigInt(digits);
+  }
+  for(const file of page.nodes){
+   if(!readyImage(file,bytes)||files.length===MAX_CANDIDATES)throw incomplete();
+   const id=BigInt(IMAGE.exec(file.id)[1]);
    if(id<=lastId)throw incomplete();
    lastId=id;
    files.push(file);
   }
-  if(!pageInfo.hasNextPage)return files;
-  after=pageInfo.endCursor;
-  if(typeof after!=='string'||!after||cursors.has(after)||files.length===MAX_CANDIDATES)throw incomplete();
-  cursors.add(after);
+  if(!page.pageInfo.hasNextPage)return files;
+  if(files.length===MAX_CANDIDATES)throw incomplete();
+  after=nextCursor(page.pageInfo,cursors);
  }
 }

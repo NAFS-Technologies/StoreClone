@@ -129,7 +129,7 @@ async function verifyStableOriginal(file,witness,{query,fetcher}){
 
 async function inspectSizeFiles(witness,access,expectedId){
  const scan=(allowMissingDiagnostics=false)=>readSizeFiles(
-  witness.bytes,access.shop,access.search,expectedId?()=>false:access.stop,{allowMissingDiagnostics},
+  witness.bytes,access.shop,access.search,expectedId?()=>false:access.stop,{allowMissingDiagnostics,calibration:access.calibration},
  );
  let files=await scan(true);
  // A successful create can take a moment to appear in the Files search index.
@@ -225,7 +225,7 @@ export async function previewWordPressImageWitness(sourceUrl,csv,{
  if(witnesses.some(({url})=>new URL(url).origin!==new URL(origin).origin))throw Error(SOURCE);
  const [shop,lock,localImages]=await Promise.all([verifyAccess(query,'media'),readHistoryLock(query),matchingLocalImages(files,witnesses,stop)]);
  if(!shop?.myshopifyDomain||!shop.currencyCode)throw Error(PREVIEW);
- const access={query,fetcher,search,shop,stop,preview:true};
+ const access={query,fetcher,search,shop,stop,preview:true,calibration:{}};
  const rows=[],ready=new Map(),counts={ready:0,alreadyPresent:0,held:0};
  for(const witness of witnesses){
   if(stop())throw Error(PREVIEW);
@@ -263,7 +263,7 @@ export async function applyWordPressImageWitness(preview,{
  let lock=await readHistoryLock(query);
  if(lock.ownerId!==saved.ownerId)throw Error(PREVIEW);
  if(lock.pending)throw Error('Reconcile the previous pending write before importing images.');
- const results=[],access={query,fetcher,search,shop:saved.shop,stop};
+ const results=[],access={query,fetcher,search,shop:saved.shop,stop,calibration:{}};
  for(const id of selected){
   if(stop())break;
   const {witness,attachment,blob}=saved.ready.get(id);
@@ -303,6 +303,7 @@ export async function applyWordPressImageWitness(preview,{
      const once=(document,variables)=>query(document,variables,{retryThrottles:false});
      const created=await createReadyMedia({...attachment.input,mimeType:attachment.mimeType},once,staged);
      if(!imageId.test(created.id))throw Error(UNCERTAIN);
+     access.calibration={};
      await inspectDestination(attachment,witness,access,created.id);
      result={id,status:'created',shopifyId:created.id};
     }
