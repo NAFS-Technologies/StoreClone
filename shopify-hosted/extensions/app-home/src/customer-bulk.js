@@ -19,8 +19,9 @@ export const incomplete=()=>Error(translate('z7k'));
 export const checkStop=stop=>{if(stop())throw Error(translate('y1t'))};
 const customerId=value=>/^gid:\/\/shopify\/Customer\/([1-9]\d*)$/.exec(value||'')?.[1];
 const after=(id,bound)=>id.length>bound.length||id.length===bound.length&&id>bound;
+const ownershipAudit=typeof STORECLONE_CUSTOMER_OWNERSHIP_AUDIT==='undefined'||STORECLONE_CUSTOMER_OWNERSHIP_AUDIT;
 
-export async function customerIndex(query,stop){
+export async function customerIndex(query,stop,allowUnkeyed=false){
   const latest=(await query(LATEST)).customers?.nodes;
   if(!Array.isArray(latest)||latest.length>1)throw incomplete();
   const upper=latest.length?customerId(latest[0]?.id):'0';
@@ -45,7 +46,7 @@ export async function customerIndex(query,stop){
       const match={id:row.id,tags:customerSourceTags(row.tags)};
       const identities=[emailKey(row.defaultEmailAddress?.emailAddress),phoneKey(row.defaultPhoneNumber?.phoneNumber,country),phoneKey(row.defaultAddress?.phone,country),
         ...match.tags.map(tagKey)].filter(Boolean);
-      if(!identities.length)throw incomplete();
+      if(!identities.length&&!(ownershipAudit&&allowUnkeyed))throw incomplete();
       for(const identity of identities){
         if(!keys.has(identity))keys.set(identity,match);
         else if(keys.get(identity)?.id!==match.id)keys.set(identity,null);

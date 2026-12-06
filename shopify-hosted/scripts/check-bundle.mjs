@@ -149,6 +149,7 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
   stdin:{contents:'import init from "./'+entry+'";shopify.extend("'+target+'",'+initializer+');',resolveDir:fileURLToPath(sourceRoot),sourcefile:handle+'-entry.js'},
   define:{STORECLONE_PRODUCTION:'true',STORECLONE_DIRECT_API:'true',STORECLONE_AUDIT_ONLY:String(Boolean(auditOnly||allowedMutations)),
    STORECLONE_APP_HOME:String(appHome),
+   STORECLONE_CUSTOMER_OWNERSHIP_AUDIT:String(handle==='customer-audit'),
    STORECLONE_ORDER_AUDIT:String(handle==='order-audit'),
    STORECLONE_TARGETED_PRODUCT_LINKS:String(handle==='targeted-product-links'),
    STORECLONE_SINGLE_PAGE:String(handle==='additional-data-action')},

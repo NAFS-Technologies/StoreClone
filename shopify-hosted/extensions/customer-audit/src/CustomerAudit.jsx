@@ -20,6 +20,7 @@ function CustomerAudit(){
  const [excluded,setExcluded]=useState(new Set());
  const [report,setReport]=useState(null);
  const [part,setPart]=useState(0);
+ const [ownershipPart,setOwnershipPart]=useState(0);
  const [busy,setBusy]=useState(false);
  const [progress,setProgress]=useState('');
  const [error,setError]=useState('');
@@ -31,7 +32,10 @@ function CustomerAudit(){
  const validPage=Number.isSafeInteger(pageNumber)&&pageNumber>=1&&pageNumber<=10000;
  const districtBackfill=report?.districtBackfill;
  const file=report?.files?.[part];
+ const ownership=scope==='all'?report?.shopifyOwnership:null;
+ const ownershipFile=ownership?.files?.[ownershipPart];
  const href=useMemo(()=>file?csvDownloadUrl(file.csv):'', [file]);
+ const ownershipHref=useMemo(()=>ownershipFile?csvDownloadUrl(ownershipFile.csv):'', [ownershipFile]);
  useEffect(()=>{
   active.current=true;
   return ()=>{active.current=false;stop.current=true};
@@ -41,6 +45,7 @@ function CustomerAudit(){
   setReport(null);
   setPreview(null);
   setPart(0);
+  setOwnershipPart(0);
   setExcluded(new Set());
   setError('');
  }
@@ -63,7 +68,7 @@ function CustomerAudit(){
     if(active.current&&!stop.current)setPreview(next);
    }else{
     const prepare=missingMode?prepareMissingCustomerCsv:postcodeMode?prepareBangladeshPostcodeCoverage:prepareCustomerAuditCsv;
-    const next=await prepare(connection,detailMode?{...options,page:pageNumber}:options);
+    const next=await prepare(connection,detailMode?{...options,page:pageNumber}:scope==='all'?{...options,includeShopifyOwnership:true}:options);
     if(active.current&&!stop.current)setReport(next);
    }
   }catch(cause){
@@ -159,6 +164,19 @@ function CustomerAudit(){
       </s-select>}
       <s-button href={href} download={file.name}>{missingMode?'Download customer CSV':'Download audit CSV'}</s-button>
      </>}
+     {ownership&&<s-section heading="Shopify customer ownership">
+      <s-stack gap="small">
+       <s-text>{ownership.counts.sourceLink} source links · {ownership.counts.registrationEmail} registration email matches · {ownership.counts.review} need review · {ownership.counts.noSourceMatch} no source match</s-text>
+       {!!ownership.unidentifiedProfiles&&<s-text>{ownership.unidentifiedProfiles} Shopify profiles have no usable identity. Unmatched WooCommerce customers also need review.</s-text>}
+       {ownershipFile&&<>
+        <s-text>The CSV lists hashed identities and ownership results only.</s-text>
+        {ownership.files.length>1&&<s-select label="Shopify ownership CSV file" value={String(ownershipPart)} onChange={event=>setOwnershipPart(Number(event.currentTarget.value))}>
+         {ownership.files.map((row,index)=><s-option key={row.name} value={String(index)}>File {index+1} · {row.rows} customers</s-option>)}
+        </s-select>}
+        <s-button href={ownershipHref} download={ownershipFile.name}>Download Shopify ownership CSV</s-button>
+       </>}
+      </s-stack>
+     </s-section>}
     </>}
    </>}
   </s-stack>

@@ -5,10 +5,11 @@ import {customerSourceTags,normalizeCustomer,unmappedCustomerAuditFields} from '
 import {addressKey,customerAddressIndex,customerDistrictAudit,emptyDistrictChecks,reviewDistrictChecks} from '../../app-home/src/customer-districts.js';
 import {translate} from '../../app-home/src/i18n.js';
 import {auditFieldsMatch,customerFieldChecks} from '../../app-home/src/mapped-updates.js';
-import {fingerprint,utf8} from '../../app-home/src/values.js';
+import {fingerprint,sameJson,utf8} from '../../app-home/src/values.js';
+import {prepareShopifyOwnershipCsv,shopifyOwnershipIdentity,verifyShopifyOwnershipSnapshot} from './shopify-ownership-audit.js';
 
 const AUDIT_IDENTITIES='query WooBulkCustomerIdentities($q:String){customers(first:250,sortKey:ID,query:$q){nodes{id updatedAt tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} defaultAddress{phone countryCodeV2}} pageInfo{hasNextPage}}}';
-const PROFILES='query WooCustomerAuditProfiles($ids:[ID!]!){nodes(ids:$ids){... on Customer{id updatedAt firstName lastName tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} defaultAddress{id} addressesV2(first:5){nodes{id firstName lastName company address1 address2 city provinceCode province countryCodeV2 zip phone} pageInfo{hasNextPage}} wooDistricts:metafield(namespace:"$app",key:"woo_address_districts"){jsonValue}}}}';
+const PROFILES='query WooCustomerAuditProfiles($ids:[ID!]!,$ownership:Boolean=false){nodes(ids:$ids){... on Customer{id updatedAt firstName lastName tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber} defaultAddress{id} addressesV2(first:5){nodes{id firstName lastName company address1 address2 city provinceCode province countryCodeV2 zip phone} pageInfo{hasNextPage}} wooDistricts:metafield(namespace:"$app",key:"woo_address_districts"){jsonValue} defaultAddress @include(if:$ownership){phone countryCodeV2}}}}';
 const EMPTY_BACKFILL={billing_district_address_match:'',shipping_district_address_match:'',district_metadata_backfill:''};
 const EMPTY_FIELDS={...customerFieldChecks(),...emptyDistrictChecks};
 const ROLES=['billing','shipping'];
@@ -97,27 +98,28 @@ export async function readCustomerAuditPage(conn,{page=1,demo=false,query=adminQ
   return {shop,page,...counts,records};
 }
 
-export async function readCustomerAuditProfiles(query,ids){
-  const {nodes}=await query(PROFILES,{ids});
+export async function readCustomerAuditProfiles(query,ids,ownership=false){
+  const {nodes}=await query(PROFILES,ownership?{ids,ownership}:{ids});
   if(!Array.isArray(nodes)||nodes.length!==ids.length||nodes.some((profile,i)=>profile!==null&&profile?.id!==ids[i]))throw incomplete();
   return nodes;
 }
 
-async function readProfiles(rows,revisions,query,stop,progress,includeBackfillData,detailedPage){
+async function readProfiles(rows,revisions,query,stop,progress,includeBackfillData,detailedPage,ownership){
   const pending=rows.filter(row=>row.target&&row.payload);
   for(let offset=0;offset<pending.length;offset+=25){
     checkStop(stop);
     const batch=pending.slice(offset,offset+25),ids=batch.map(row=>row.target.id);
-    const nodes=await readCustomerAuditProfiles(query,ids);
+    const nodes=await readCustomerAuditProfiles(query,ids,!!ownership);
     for(const [i,row] of batch.entries()){
       const c=nodes[i];
       const revision=revisions.get(row.target.id);
       if(!revision||revision!==c?.updatedAt||!Array.isArray(c.tags)){
-        if(detailedPage)throw incomplete();
+        if(detailedPage||ownership)throw incomplete();
         continue;
       }
       const sourceTags=customerSourceTags(c.tags);
       if(detailedPage&&(sourceTags.length!==row.target.tags.length||sourceTags.some(tag=>!row.target.tags.includes(tag))))throw incomplete();
+      if(ownership&&!sameJson(ownership.get(c.id),shopifyOwnershipIdentity(c)))throw incomplete();
       const tags=sourceTags.map(tagKey);
       if(tags.length&&tags.every(tag=>tag===row.stableTag))row.proof='matched';
       else if(!tags.length&&row.email&&emailKey(c.defaultEmailAddress?.emailAddress)===row.email)row.proof='missing';
@@ -165,11 +167,26 @@ export function readCustomerAuditCohort(conn,options={}){
   return readAudit(conn,options);
 }
 
-async function readAudit(conn,{query=adminQuery,fetcher=fetch,progress=()=>{},sourceProgress=()=>{},stop=()=>false,includeBackfillData=false},page){
+async function readAuditCustomerIndex(query,stop,includeOwnership){
+  const revisions=new Map(),ownership=includeOwnership?new Map():null;
+  const {count,keys}=await customerIndex(async(document,variables)=>{
+    if(document!==IDENTITIES)return query(document,variables);
+    const response=await query(AUDIT_IDENTITIES,variables);
+    for(const row of response.customers?.nodes||[]){
+      revisions.set(row.id,row.updatedAt);
+      if(ownership)ownership.set(row.id,shopifyOwnershipIdentity(row));
+    }
+    return response;
+  },stop,includeOwnership);
+  return {count,keys,revisions,ownership};
+}
+
+async function readAudit(conn,{query=adminQuery,fetcher=fetch,progress=()=>{},sourceProgress=()=>{},stop=()=>false,includeBackfillData=false,includeShopifyOwnership=false},page){
   if(page!==undefined)checkPageNumber(page);
   checkStop(stop);
   const shop=await verifyAccess(query,'customers_audit');
-  await customerIndex(query,stop);
+  const reverse=includeShopifyOwnership&&page===undefined;
+  await customerIndex(query,stop,reverse);
   checkStop(stop);
   const first=page===undefined?null:await readDetailedSourcePage(conn,page,fetcher);
   const source=first?[{rows:first.rows,total:first.rows.length}]:customerCohort(conn,fetcher,stop);
@@ -182,18 +199,16 @@ async function readAudit(conn,{query=adminQuery,fetcher=fetch,progress=()=>{},so
     }
     sourceProgress(candidates.length,total);
   }
-  const revisions=new Map();
-  const {count,keys}=await customerIndex(async(document,variables)=>{
-    if(document!==IDENTITIES)return query(document,variables);
-    const response=await query(AUDIT_IDENTITIES,variables);
-    for(const row of response.customers?.nodes||[])revisions.set(row.id,row.updatedAt);
-    return response;
-  },stop);
+  const {count,keys,revisions,ownership}=await readAuditCustomerIndex(query,stop,reverse);
   for(const row of candidates){
     const target=row.ids.some(id=>frequency.get(id)>1)?null:customerAuditOwner(row,keys);
     row.target=first&&target?.tags.length>1?null:target;
   }
-  await readProfiles(candidates,revisions,query,stop,progress,includeBackfillData,!!first);
+  await readProfiles(candidates,revisions,query,stop,progress,includeBackfillData,!!first,ownership);
+  if(ownership){
+    const latest=await readAuditCustomerIndex(query,stop,true);
+    verifyShopifyOwnershipSnapshot(ownership,latest.ownership);
+  }
   let scope;
   if(first){
     checkStop(stop);
@@ -204,13 +219,14 @@ async function readAudit(conn,{query=adminQuery,fetcher=fetch,progress=()=>{},so
   const latestShop=await verifyAccess(query,'customers_audit');
   if(latestShop.myshopifyDomain!==shop.myshopifyDomain)throw Error(translate('z6h'));
   checkStop(stop);
-  return {shop,count,candidates,...(scope?{scope}:{})};
+  return {shop,count,candidates,...(scope?{scope}:{}),...(ownership?{ownership}:{})};
 }
 
 export async function prepareCustomerAuditCsv(conn,{maxBytes=MAX_BYTES,stop=()=>false,page,...options}={}){
   const headerBytes=utf8(HEADER).length;
   if(!Number.isSafeInteger(maxBytes)||maxBytes<=headerBytes||maxBytes>MAX_BYTES)throw incomplete();
-  const {shop,count,candidates,scope}=await readAudit(conn,{...options,stop,includeBackfillData:false},page);
+  const {shop,count,candidates,scope,ownership}=await readAudit(conn,{...options,stop,includeBackfillData:false},page);
+  const shopifyOwnership=ownership?await prepareShopifyOwnershipCsv(shop,ownership,candidates,maxBytes,stop):null;
   const counts={source:candidates.length,destination:count,matched:0,missing:0,review:0};
   const districtBackfill={eligible:0,address_missing:0,address_review:0,metadata_present:0,metadata_unverified:0};
   if(scope)districtBackfill.binding_verified=0;
@@ -224,7 +240,7 @@ export async function prepareCustomerAuditCsv(conn,{maxBytes=MAX_BYTES,stop=()=>
   };
   for(const row of candidates){
     checkStop(stop);
-    const match=row.target===undefined&&row.payload&&auditFieldsMatch(row.unmapped)?'missing':row.proof==='matched'&&auditFieldsMatch(row.checks)?'matched':'review';
+    const match=!shopifyOwnership?.unidentifiedProfiles&&row.target===undefined&&row.payload&&auditFieldsMatch(row.unmapped)?'missing':row.proof==='matched'&&auditFieldsMatch(row.checks)?'matched':'review';
     counts[match]++;
     const checks=row.checks||(match==='review'&&row.payload?{...EMPTY_FIELDS,...row.unmapped,...reviewDistrictChecks(...row.payload.roles)}:EMPTY_FIELDS);
     const backfill=row.backfill||EMPTY_BACKFILL;
@@ -239,5 +255,5 @@ export async function prepareCustomerAuditCsv(conn,{maxBytes=MAX_BYTES,stop=()=>
   }
   checkStop(stop);
   flush();
-  return {shop,counts,districtBackfill,files,...(scope?{scope}:{})};
+  return {shop,counts,districtBackfill,files,...(scope?{scope}:{}),...(shopifyOwnership?{shopifyOwnership}:{})};
 }
