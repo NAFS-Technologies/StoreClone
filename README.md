@@ -118,6 +118,8 @@ Catalog and customer modules scan the source. Reviews are explicit CSV exports w
 
 Review exports use Judge.me template columns and mark the reviews pending. Review identities and revisions stay in a separate non-PII manifest. Load manifests for successfully imported batches into StoreClone to skip unchanged reviews and flag edits for review. Manifests are kept in memory and must be loaded again when resuming. Judge.me CSV imports preserve the review date and cannot transfer a verified-buyer badge. Existing coupons are reconciled by source identity and exact code. The optional update path modifies inactive, unused, store-wide amounts and usage limits. Restricted, activated, renamed or unmapped discounts require review.
 
+In **Additional data → Coupons**, enter up to 25 exact WooCommerce coupon IDs to preview a selected batch. StoreClone checks source records and Shopify code ownership again before creating the selected inactive coupons. The scheduled start keeps them inactive, and their WooCommerce expiry is retained as metadata for activation review.
+
 Change windows include the UTC start and exclude the UTC end. Earlier order timestamps remain readable in reports. A fresh unwindowed reconciliation is required before they can seed a new window. Paused runs created before the current order or WordPress original-byte checks need a fresh preview after closing the checkpoint through StoreClone's recovery flow.
 
 ## Checkpoints and recovery

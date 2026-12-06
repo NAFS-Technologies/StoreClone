@@ -8,7 +8,7 @@ import {orderSourceMatch,reconcileHistoricalOrder} from './order-reconcile.js';
 import {historicalLineProperties,orderAmountsMatch,orderMetadataChecks,orderMoneyMatches,orderRefundsMatch,orderTransactionsMatch} from './order-amounts.js';
 import {createReadyMedia,imageFilename,mediaFiles,readyMedia,stageMedia,wordPressMediaFiles} from './media.js';
 import {contentFieldsMatch,contentMatch,readContentIndex,wordpressTitle} from './content-reconcile.js';
-import {couponAction} from './coupon-sync.js';
+import {couponAction,couponOwnerTags,sameScopedItems,valueEqual} from './coupon-sync.js';
 import {reviewRevision} from './review-delta.js';
 import {wooRead,wooPages,wooProductKey} from './woo.js';
 import {reviewExtras,orderArchive,cutoverWindow,categoryMenu,mediaInput} from './fidelity.js';
@@ -193,14 +193,15 @@ function mappedProduct(mapping,origin,id){
  return result;
 }
 function exactSourceSelection(entity,page,demo,options,windowProof){
- const customers=options?.exactCustomerIds!==undefined;
- const ids=customers?options.exactCustomerIds:options?.exactProductIds;
+ const customers=options?.exactCustomerIds!==undefined,coupons=options?.exactCouponIds!==undefined;
+ const ids=customers?options.exactCustomerIds:coupons?options.exactCouponIds:options?.exactProductIds;
  if(ids===undefined)return null;
  const max=customers?50:25;
- if((customers?entity!=='customers'||options.exactProductIds!==undefined||options.pairedCustomers:!['product_updates','redirects'].includes(entity))||
+ if((coupons?entity!=='coupons'||Object.keys(options).some(key=>key!=='exactCouponIds'&&(key!=='updateCoupons'||options.updateCoupons!==false)):
+     customers?entity!=='customers'||options.exactProductIds!==undefined||options.pairedCustomers:!['product_updates','redirects'].includes(entity))||
     page!==1||demo||options.modifiedAfter||options.modifiedBefore||windowProof||
     !Array.isArray(ids)||!ids.length||ids.length>max||![...ids].every(positiveId)||new Set(ids).size!==ids.length){
-  throw Error('Enter 1 to '+max+' distinct WooCommerce '+(customers?'customer':'product')+' IDs for an exact preview.');
+  throw Error('Enter 1 to '+max+' distinct WooCommerce '+(coupons?'coupon':customers?'customer':'product')+' IDs for an exact preview.');
  }
  return [...ids].sort((a,b)=>a-b);
 }
@@ -212,9 +213,96 @@ function freshFullWooFetch(fetcher=fetch){
 }
 async function exactSourceFingerprint(entity,response,total,ids){
  if(total!==ids.length||response.body.length!==ids.length||response.body.some((row,i)=>row.id!==ids[i])||
-    entity==='customers'&&(response.total!==String(ids.length)||response.pages!=='1'))throw Error(translate('z4k'));
+    ['customers','coupons'].includes(entity)&&(response.total!==String(ids.length)||response.pages!=='1'))throw Error(translate('z4k'));
  return fingerprint([ids,await sourcePageFingerprint(entity,response.body)]);
 }
+const approvedCoupons=customerWitnessTarget&&new WeakMap();
+const discountGid=/^gid:\/\/shopify\/DiscountCodeNode\/[1-9]\d*$/;
+function safeCouponPreview(plan){
+ const {entity,shop,origin,page,total,pages,options,records}=plan;
+ Object.freeze(options.exactCouponIds);
+ Object.freeze(options);
+ approvedCoupons.set(options,plan);
+ return {entity,shop:{...shop},origin,page,total,pages,options,records:records.map(({payload,...row})=>
+  payload?{...row,payload:true}:row)};
+}
+function bindCouponPreview(plan){
+ const saved=approvedCoupons.get(plan.options);
+ if(!saved||plan.entity!==saved.entity||plan.origin!==saved.origin||!Array.isArray(plan.records)||!plan.records.length||
+    new Set(plan.records.map(row=>row.position)).size!==plan.records.length)throw Error(translate('z4k'));
+ const records=plan.records.map(row=>{
+  const approved=saved.records[row.position-1];
+  if(!approved||row.position!==approved.position||row.sourceId!==approved.sourceId||row.token!==approved.token)throw Error(translate('z4k'));
+  return approved;
+ });
+ return {...saved,records,beforeAdditionalMutation:plan.beforeAdditionalMutation};
+}
+function duplicatedCouponCodes(rows){
+ const seen=new Set(),duplicates=new Set();
+ for(const row of rows){
+  const code=text(row.code).slice(0,100).toLowerCase();
+  if(seen.has(code))duplicates.add(code);
+  seen.add(code);
+ }
+ return duplicates;
+}
+function couponCount(value){
+ if(value==null||value==='')return 0;
+ const count=typeof value==='string'&&/^\d+$/.test(value)?Number(value):value;
+ return Number.isInteger(count)&&count>=0&&count<2147483648?count:NaN;
+}
+const noCouponSpend=value=>value==null||value===''||value===0||typeof value==='string'&&/^0+(?:\.0+)?$/.test(value);
+const couponExpired=p=>p.originalEndsAt&&Date.parse(p.originalEndsAt)<=Date.now();
+function claimedCouponQuery(query,lock,row,stop){
+ return async(document,variables,options)=>{
+  if(document.startsWith('mutation')){
+   const current=await readHistoryLock(query).catch(()=>null);
+   if(current?.ownerId!==lock.ownerId||current.compareDigest!==lock.compareDigest||
+      current.pending?.entity!=='coupons'||current.pending.token!==row.token)throw Error(translate('z1t'));
+   if(stop())throw mutationHeld('y1t');
+   if(couponExpired(row.payload))throw mutationHeld('z5s');
+  }
+  return query(document,variables,options);
+ };
+}
+async function exactCouponAction(p,query){
+ const checkedQuery=async(document,variables)=>{
+  const mutation=document.startsWith('mutation');
+  if(mutation&&couponExpired(p))throw mutationHeld('z5s');
+  const result=await query(document,variables,mutation?{retryThrottles:false}:undefined);
+  if('code' in variables){
+   const byCode=result?.codeDiscountNodeByCode;
+   if(byCode!==null&&!discountGid.test(byCode?.id??''))throw review(translate('y3a'));
+  }
+  if(variables.q){
+   const {nodes,pageInfo}=result?.codeDiscountNodes??{};
+   if(!Array.isArray(nodes)||pageInfo?.hasNextPage!==false||nodes.some(node=>!discountGid.test(node?.id??'')))throw review(translate('y3a'));
+  }
+  if(mutation&&result?.discountCodeBasicCreate?.userErrors?.length!==0)throw review(translate('y3a'));
+  return result;
+ };
+ const create=await couponAction(p,checkedQuery,false);
+ if(!create)return null;
+ return async()=>{
+  const {id}=await create();
+  if(!discountGid.test(id))throw review(translate('y3a'));
+  const {codeDiscountNode:node}=await query('query ExactCouponReadback($id:ID!){codeDiscountNode(id:$id){id codeDiscount{__typename ... on DiscountCodeBasic{tags startsAt endsAt status asyncUsageCount usageLimit appliesOncePerCustomer codes(first:2){nodes{code} pageInfo{hasNextPage}} minimumRequirement{__typename} context{__typename} combinesWith{orderDiscounts productDiscounts shippingDiscounts} customerGets{items{__typename} value{__typename ... on DiscountPercentage{percentage} ... on DiscountAmount{amount{amount currencyCode} appliesOnEachItem}}}}}}}',{id});
+  const v=node?.codeDiscount,{input}=p,items=input.customerGets.items;
+  const expiry=tags=>list(tags).filter(tag=>tag.startsWith('storeclone-original-expiry-')).sort();
+  if(node?.id!==id||v?.__typename!=='DiscountCodeBasic'||v.status!=='SCHEDULED'||
+     Date.parse(v.startsAt)!==Date.parse(input.startsAt)||v.endsAt!==null||v.asyncUsageCount!==0||
+     v.minimumRequirement!==null||v.context?.__typename!=='DiscountBuyerSelectionAll'||
+     !['orderDiscounts','productDiscounts','shippingDiscounts'].every(key=>v.combinesWith?.[key]===false)||
+     !sameJson(couponOwnerTags(v.tags),[p.sourceTag])||!sameJson(expiry(v.tags),expiry(input.tags))||
+     v.codes?.pageInfo?.hasNextPage!==false||v.codes.nodes?.length!==1||
+     text(v.codes.nodes[0].code).toLowerCase()!==input.code.toLowerCase()||
+     v.usageLimit!==(input.usageLimit??null)||v.appliesOncePerCustomer!==input.appliesOncePerCustomer||
+     !valueEqual(v.customerGets?.value,input.customerGets.value,p.currency)||
+     (items.all?v.customerGets.items?.__typename!=='AllDiscountItems':!await sameScopedItems(id,items,query)))throw review(translate('y3a'));
+  return {id};
+ };
+}
+
 function duplicateCustomerContacts(rows){
  const owners=new Map(),conflicts=new Set();
  for(const {id,email,billing} of rows){
@@ -435,8 +523,9 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  if(customerWitnessTarget)checkCollectionTerm(entity,options);
  const exactIds=customerWitnessTarget&&exactSourceSelection(entity,page,demo,options,windowProof);
  const exactCustomers=customerWitnessTarget&&exactIds&&entity==='customers';
+ const exactCoupons=customerWitnessTarget&&exactIds&&entity==='coupons';
  if(customerWitnessTarget&&exactIds){
-  options={...options,[exactCustomers?'exactCustomerIds':'exactProductIds']:exactIds};
+  options={...options,[exactCustomers?'exactCustomerIds':exactCoupons?'exactCouponIds':'exactProductIds']:exactIds};
   fetcher=freshFullWooFetch(fetcher);
  }
  if(customerWitnessTarget&&entity==='collection_merge'&&options.linkedCollectionMembers===true){
@@ -449,7 +538,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  if(customerWitnessTarget&&exactIds)params.include=exactIds.join(',');
  if(productLinkScope&&entity==='product_links'&&options.productIds)params.include=options.productIds.join(',');
  if(params.modified_after&&!deltaEntities.includes(entity))throw Error(translate('zh'));
- const crossCheck=standaloneAdditional&&(standaloneCrossCheck||customerWitnessTarget&&exactCustomers);
+ const crossCheck=standaloneAdditional&&(standaloneCrossCheck||customerWitnessTarget&&(exactCustomers||exactCoupons));
  const checkSettledOrder=!standaloneAdditional&&standaloneCrossCheck&&entity==='orders';
  // Keep dependency digests in the targeted preview, including variants and refunds.
  const orderRecords=entity==='orders'||entity==='orders_audit';
@@ -497,8 +586,9 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
  if(previousLastId!=null&&response.body.length&&response.body[0].id<=previousLastId)throw Error(translate('zm'));
  const sourceRecords=demo?response.body.slice(0,5):response.body;
  const customerConflicts=customerWitnessTarget&&exactCustomers?duplicateCustomerContacts(sourceRecords):null;
+ const couponConflicts=customerWitnessTarget&&exactCoupons?duplicatedCouponCodes(sourceRecords):null;
  const catalog=orderRecords||productLinkScope&&entity==='product_links'?await readOrderCatalog(query):entity==='coupons'?await readDestination(query):null;
- const mapping=customerWitnessTarget&&exactIds&&!exactCustomers?await exactProductMappings(query):orderRecords?await orderProductMappings(conn.url,sourceRecords,catalog,read,stop):['reviews','redirects','product_updates','coupons'].includes(entity)?(mappedProducts??catalog?.productMappings??(await readDestination(query)).productMappings):null;
+ const mapping=customerWitnessTarget&&exactIds&&!exactCustomers&&!exactCoupons?await exactProductMappings(query):orderRecords?await orderProductMappings(conn.url,sourceRecords,catalog,read,stop):['reviews','redirects','product_updates','coupons'].includes(entity)?(mappedProducts??catalog?.productMappings??(await readDestination(query)).productMappings):null;
  const sourceCurrency=['coupons','product_updates'].includes(entity)?(await read('settings/general/woocommerce_currency')).body.value:null;
  if(entity==='product_updates'&&sourceCurrency!==shop.currencyCode)throw Error(translate('zn'));
  const blogId=entity==='posts'?await resolveBlog(query,blogHandle):null;
@@ -514,7 +604,7 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
   const baseToken=await fingerprint([conn.url,entity.replace(/_audit$/,''),r.id]);
   const token=options.modifiedAfter||['product_updates','customer_merge'].includes(entity)?await fingerprint([baseToken,r.date_modified_gmt||'',options]):baseToken,tag='scwoo-'+baseToken.slice(0,48);
   const record={token,position:records.length+1,revision:await fingerprint([r.id,r.date_modified_gmt||'',r.date_created_gmt||'',r.modified_gmt||''])};
-  if(customerWitnessTarget&&exactIds&&!exactCustomers)record.label='WooCommerce product '+r.id;
+  if(customerWitnessTarget&&exactIds&&!exactCustomers)record.label='WooCommerce '+(exactCoupons?'coupon':'product')+' '+r.id;
   try{
    if(entity==='customers'){
     if(customerWitnessTarget&&positiveId(r.id))record.label='WooCommerce customer '+r.id;
@@ -527,13 +617,26 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
    }
    else if(entity==='orders'){record.payload=await normalizeHistorical(r,tag,shop.currencyCode,read,options.terminalOrders===true);record.sourceId=r.id;}
    else if(entity==='coupons'){
+    let coupon=r;
+    if(customerWitnessTarget&&exactCoupons){
+     record.sourceId=r.id;
+     const code=text(r.code),usageLimit=couponCount(r.usage_limit);
+     if(code.length>100||couponConflicts.has(code.toLowerCase())||!Number.isInteger(usageLimit)||
+        ![0,1].includes(couponCount(r.usage_limit_per_user))||couponCount(r.usage_count)!==0||
+        couponCount(r.limit_usage_to_x_items)!==0||!noCouponSpend(r.minimum_amount)||!noCouponSpend(r.maximum_amount)||
+        ['free_shipping','individual_use','exclude_sale_items'].some(key=>r[key]!=null&&typeof r[key]!=='boolean')||
+        ['product_ids','product_categories','excluded_product_ids','excluded_product_categories','email_restrictions']
+         .some(key=>r[key]!=null&&!Array.isArray(r[key]))||
+        !/^[A-Z]{3}$/.test(sourceCurrency??''))throw review(translate('y3a'));
+     coupon={...r,usage_limit:usageLimit};
+    }
     const scopeKeys=[];
     const ids=(values,targets,prefix)=>[...new Set(list(values).map(id=>{
      const key=sourceIdentity(conn.url,prefix+id);
      scopeKeys.push(key);
      return targets.get(key)?.id;
     }).filter(Boolean))];
-    const payload=normalizeCoupon(r,shop.currencyCode,sourceCurrency,{productIds:ids(r.product_ids,mapping,'woo:'),collectionIds:ids(r.product_categories,catalog.collectionMappings,'woo:category:')});
+    const payload=normalizeCoupon(coupon,shop.currencyCode,sourceCurrency,{productIds:ids(r.product_ids,mapping,'woo:'),collectionIds:ids(r.product_categories,catalog.collectionMappings,'woo:category:')});
     payload.input.tags=[...(payload.input.tags||[]),tag];
     record.payload=Object.assign(payload,{sourceTag:tag,currency:shop.currencyCode,scopeKeys});
    }
@@ -602,7 +705,8 @@ export async function scanAdditional(conn,{entity,page=1,blogHandle='',demo=fals
   records.push(record);
  }
  if(entity==='orders_audit'&&!orderGuard)await guard.verify();
- return {entity,shop,origin:conn.url,page,...counts,records,mapping,demo,options,sourceChecks,windowFingerprint:windowProof?.fingerprint,sourceFingerprint:(customerWitnessTarget&&exactFingerprint)||await sourcePageFingerprint(entity,response.body),lastSourceId:response.body.at(-1)?.id??null};
+ const plan={entity,shop,origin:conn.url,page,...counts,records,mapping,demo,options,sourceChecks,windowFingerprint:windowProof?.fingerprint,sourceFingerprint:(customerWitnessTarget&&exactFingerprint)||await sourcePageFingerprint(entity,response.body),lastSourceId:response.body.at(-1)?.id??null};
+ return customerWitnessTarget&&exactCoupons?safeCouponPreview(plan):plan;
 }
 async function historicalOrderAudit(r,tag,shop,read,query,plan){
  let normalized,reason='';
@@ -1263,7 +1367,7 @@ async function action(plan,row,query,fetcher,preview){
  if(entity==='coupons'){
   const items=p.input.customerGets.items;
   await verifyMappingTargets(items.products?.productsToAdd||items.collections?.add||[],p.scopeKeys,query);
-  return couponAction(p,query,plan.options?.updateCoupons===true);
+  return customerWitnessTarget&&plan.options?.exactCouponIds?exactCouponAction(p,query):couponAction(p,query,plan.options?.updateCoupons===true);
  }
  if(entity==='pages'||entity==='posts'){
   if(p.inlineFiles?.length){
@@ -1318,6 +1422,7 @@ export async function verifyAdditionalSource(plan,sourceConnection,fetcher,windo
  const current=await sourcePage(sourceConnection,plan.entity,plan.page,fetcher,window,100,windowProof);
  if(pageCheck(current,plan.page).total!==plan.total||(customerWitnessTarget&&exactIds?await exactSourceFingerprint(plan.entity,current,plan.total,exactIds):await sourcePageFingerprint(plan.entity,current.body))!==plan.sourceFingerprint)throw Error(translate('z4k'));
  if(customerWitnessTarget&&exactIds&&plan.entity==='customers')await verifyExactCustomerRecords(plan,current.body);
+ if(customerWitnessTarget&&exactIds&&plan.entity==='coupons'&&plan.records.some(row=>!row.issue&&!row.skip&&couponExpired(row.payload)))throw Error(translate('z5s'));
  const read=readDependencies(sourceConnection,fetcher);
  for(const [args,digest] of plan.sourceChecks||[]){
   if(stop())throw Error(translate('y1t'));
@@ -1328,7 +1433,10 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
  if(!confirmed||exportOnly(plan.entity))throw Error(translate('z1o'));
  if(customerWitnessTarget)checkCollectionTerm(plan.entity,plan.options);
  const exactCustomers=customerWitnessTarget&&plan.options?.exactCustomerIds!==undefined;
- if(customerWitnessTarget&&exactCustomers&&(resumeKey||plan.settledCustomerWitness||plan.pairedCustomerOwners))throw Error(translate('z4k'));
+ const exactCoupons=customerWitnessTarget&&plan.options?.exactCouponIds!==undefined;
+ const exactRecords=customerWitnessTarget&&(exactCustomers||exactCoupons);
+ if(customerWitnessTarget&&exactRecords&&(resumeKey||plan.settledCustomerWitness||plan.pairedCustomerOwners))throw Error(translate('z4k'));
+ if(customerWitnessTarget&&exactCoupons)plan=bindCouponPreview(plan);
  const [shop,inventoryWrite]=await verifyAccess(
   customerWitnessTarget&&plan.options?.createMissingUnpublished===true?withCategoryPublicationAccess(query):query,plan.entity,true);
  if(shop.myshopifyDomain!==plan.shop.myshopifyDomain||shop.currencyCode!==plan.shop.currencyCode)throw Error(translate('z6h'));
@@ -1356,7 +1464,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
     linkedMode&&(!sameJson(latest.row,expected.row)||!sameJson(latest.scopeKeys,expected.scopeKeys)||
     latest.missing.some(id=>!expected.missing.includes(id))))throw Error(translate('z4k'));
   if(linkedMode)linkedCollectionWrite=latest.missing.length>0;
- }else if(customerWitnessTarget&&(witness||plan.options?.exactProductIds||exactCustomers)||plan.sourceChecks||['redirects','category_menu'].includes(plan.entity)||sourceConnection&&plan.windowFingerprint){
+ }else if(customerWitnessTarget&&(witness||plan.options?.exactProductIds||exactRecords)||plan.sourceChecks||['redirects','category_menu'].includes(plan.entity)||sourceConnection&&plan.windowFingerprint){
   await verifyAdditionalSource(plan,sourceConnection,fetcher,windowProof,stop);
   if(productLinkScope&&plan.entity==='product_links'){
    const {products,productMappings}=await readOrderCatalog(query);
@@ -1414,9 +1522,9 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
   let status='review';
   if(customerWitnessTarget&&witness)witness.reset();
   const remembered=lock.recent.includes(row.token);
-  if(customerWitnessTarget&&exactCustomers&&!row.issue&&(row.skip||remembered)){
+  if(customerWitnessTarget&&exactRecords&&!row.issue&&(row.skip||remembered)){
    const verified=await action(destinationPlan,row,query,fetcher).then(write=>!write).catch(()=>false);
-   emit({position:row.position,...(verified?{status:'skipped'}:{status:'review',reason:translate('z73')})});
+   emit({position:row.position,...(verified?{status:'skipped'}:{status:'review',reason:translate(exactCoupons?'y3a':'z73')})});
    continue;
   }
   if(!recheck&&(row.skip||!['product_updates','customer_merge','coupons'].includes(plan.entity)&&!plan.options?.modifiedAfter&&!plan.options?.auditExisting&&remembered))status='skipped';
@@ -1431,8 +1539,8 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
       await confirmRenamedProduct(row.payload,wooRead(sourceConnection,fetcher),query,stop);
      const exactWrite=customerWitnessTarget&&plan.options?.exactProductIds&&row.payload?.changeCount;
      const linkedWrite=customerWitnessTarget&&collectionMerge&&plan.options?.linkedCollectionMembers===true&&row.payload?.missing?.length;
-     if(customerWitnessTarget&&(exactWrite||linkedWrite||exactCustomers)){
-      if(exactCustomers&&stop())throw mutationHeld('y1t');
+     if(customerWitnessTarget&&(exactWrite||linkedWrite||exactRecords)){
+      if(exactRecords&&stop())throw mutationHeld('y1t');
       if(plan.beforeAdditionalMutation){
        try{await plan.beforeAdditionalMutation()}
        catch{throw mutationHeld('z4z')}
@@ -1447,17 +1555,17 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
       const latest=await collectionMemberSource(plan.options,wooRead(sourceConnection,freshFullWooFetch(fetcher)),stop,true).catch(()=>null);
       if(latest?.sourceFingerprint!==plan.sourceFingerprint)throw review(translate('z4h'));
      }
-     if(customerWitnessTarget&&exactCustomers){
+     if(customerWitnessTarget&&exactRecords){
       if(stop())throw mutationHeld('y1t');
       try{await verifyAdditionalSource({...plan,records:[row]},sourceConnection,fetcher,windowProof,stop);}
       catch{throw mutationHeld(stop()?'y1t':'z4k');}
       if(stop())throw mutationHeld('y1t');
      }
-     const write=await action(destinationPlan,row,query,fetcher);
-     if(customerWitnessTarget&&exactCustomers&&stop())throw mutationHeld('y1t');
+     const write=await action(destinationPlan,row,customerWitnessTarget&&exactCoupons?claimedCouponQuery(query,lock,row,stop):query,fetcher);
+     if(customerWitnessTarget&&exactRecords&&stop())throw mutationHeld('y1t');
      if(recheck&&(row.skip||remembered&&!collectionMerge)&&write)throw review(translate(recheck));
      if(write){
-      if(customerWitnessTarget&&!exactWrite&&!linkedWrite&&!exactCustomers&&plan.beforeAdditionalMutation){
+      if(customerWitnessTarget&&!exactWrite&&!linkedWrite&&!exactRecords&&plan.beforeAdditionalMutation){
        try{await plan.beforeAdditionalMutation()}
        catch{throw mutationHeld('z4z')}
       }
@@ -1475,7 +1583,8 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
      reason=created?.reviewReason;
      status=reason?'review':write?'created':'skipped';
     }catch(e){
-     if(customerWitnessTarget&&!attempted&&(e?.code==='STORECLONE_MUTATION_HELD'||exactCustomers&&stop())){
+     if(customerWitnessTarget&&exactCoupons&&e?.code==='STORECLONE_MUTATION_HELD')attempted=false;
+     if(customerWitnessTarget&&!attempted&&(e?.code==='STORECLONE_MUTATION_HELD'||exactRecords&&stop())){
       await writeLock(query,lock,null);
       throw e?.code==='STORECLONE_MUTATION_HELD'?e:mutationHeld('y1t');
      }

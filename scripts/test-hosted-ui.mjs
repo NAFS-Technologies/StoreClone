@@ -241,6 +241,7 @@ try{
    const collectionMutations=[];
    window.__collectionMutations=collectionMutations;
    const exactOrderPilotFixture=additionalAction&&sessionStorage.getItem('mock-exact-order-pilot')==='yes';
+   const exactCouponImport=additionalAction&&sessionStorage.getItem('mock-exact-coupon-import')==='yes';
    const isOrderAuditFixture=()=>orderPage||exactOrderPilotFixture||isLinkFixture()&&sessionStorage.getItem('mock-order-audit')==='yes';
    const customerAuditProfile={id:'gid://shopify/Customer/101',updatedAt:'2026-12-01T00:00:00Z',firstName:'Test',lastName:'Changed',tags:[customerAuditTag],defaultEmailAddress:{emailAddress:'fixture@example.com'},
     addressesV2:closedPage([{id:'gid://shopify/MailingAddress/101',address1:'District Fixture Road',city:'Dhaka',countryCodeV2:'BD',zip:'1207'}]),wooDistricts:null};
@@ -483,7 +484,9 @@ try{
        else if((query.startsWith('mutation WriteAppField')&&variables.fields[0].key==='workspace_v1')){const f=variables.fields[0];if(f.compareDigest!==digest)throw Error('Checkpoint digest mismatch');saved=JSON.parse(f.value);window.__saved=saved;digest='r'+(++rev);data={metafieldsSet:{metafields:[{compareDigest:digest}],userErrors:[]}}}
        else if(query.startsWith('query HistoryPermissions'))data={shop,currentAppInstallation:{id:customerMigrationOwner,accessScopes:orderAction?
         historicalScopes.filter(scope=>historyAccessFixture()!=='missing-scope'||scope.handle!=='read_all_orders'):
-        ['write_customers','write_products','read_orders','read_all_orders','write_content',...(exactMappedPreview?['write_inventory']:[]),...(exactRedirectPreview?['write_online_store_navigation']:[]),...(isCutover()||exactOrderPilotFixture?['write_orders']:[])].map(handle=>({handle}))}};
+        ['write_customers','write_products','read_orders','read_all_orders','write_content',...(exactCouponImport?['write_discounts']:[]),...(exactMappedPreview?['write_inventory']:[]),...(exactRedirectPreview?['write_online_store_navigation']:[]),...(isCutover()||exactOrderPilotFixture?['write_orders']:[])].map(handle=>({handle}))}};
+       else if(exactCouponImport&&query.startsWith('query HistoryCoupon'))data={codeDiscountNodeByCode:null};
+       else if(exactCouponImport&&query.startsWith('query MappedCoupon'))data={codeDiscountNodes:closedPage([])};
        else if(orderAction&&query.startsWith('query HistoricalOrderAccess')){
         if(!query.replace(/[\s,]/g,'').includes('orders(first:1sortKey:CREATED_ATquery:$q){nodes{createdAt}}')||
            !/^created_at:<'[\dT:.Z-]+'$/.test(variables.q))throw Error('Unexpected access verification query');
@@ -786,6 +789,13 @@ try{
          else throw Error('Unexpected order for the bounded order window');
          return Response.json(rows.slice((page-1)*per,page*per),{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':String(Math.ceil(rows.length/per))}});
        }
+     }
+     if(exactCouponImport&&url.includes('/wp-json/wc/v3/coupons')){
+       const params=new URL(url).searchParams,page=params.get('page'),include=params.get('include');
+       if(page!=='1'||include!=='301,302'||params.get('order')!=='asc'||params.get('orderby')!=='id'||
+          params.has('modified_after')||opts.cache!=='no-store')throw Error('Unexpected exact coupon import scope');
+       couponSourceReads.push({page,include});
+       return Response.json(coupons,{headers:{'X-WP-Total':'2','X-WP-TotalPages':'1'}});
      }
      if(discountAction&&url.includes('/wp-json/wc/v3/coupons')){
        const params=new URL(url).searchParams;
@@ -1504,7 +1514,55 @@ try{
  await customerResults.getByText('Record 2 · Saved · District in metadata. Review the native address.',{exact:true}).waitFor({state:'attached'});
  assert.equal(await customerResults.locator('s-link').getAttribute('href'),'shopify:admin/customers/501');
  assert.deepEqual(await page.evaluate(()=>window.__writes),[{customer:203}]);
- await page.evaluate(()=>sessionStorage.removeItem('mock-customer-selection-preview'));
+ await page.evaluate(()=>{
+  sessionStorage.removeItem('mock-customer-selection-preview');
+  sessionStorage.setItem('mock-exact-coupon-import','yes');
+ });
+ await page.reload();await heading('Additional WooCommerce data');
+ await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
+ await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
+ await action('Continue to data selection');
+ await field('Data to migrate','coupons');
+ const couponIdsLabel='WooCommerce coupon IDs';
+ const couponIdsField=page.locator(`s-text-area[label="${couponIdsLabel}"]`);
+ const couponUpdateLabel='Update amounts and limits for mapped, inactive, unused store-wide discounts.';
+ const updateCoupon=page.locator(`s-checkbox[label="${couponUpdateLabel}"]`);
+ const demoCoupon=page.locator('s-checkbox[label="Demo: five records"]');
+ assert.equal(await couponIdsField.count(),1);
+ await field('Source page (100 records)','2');
+ await field(couponUpdateLabel,true);
+ await field('Demo: five records',true);
+ await field(couponIdsLabel,'302, 302');
+ assert.equal(await sourcePageField.count(),0);
+ assert.equal(await updateCoupon.count(),0);
+ assert.equal(await demoCoupon.count(),0);
+ await action('Preview selected coupons');
+ assert.equal(await couponIdsField.getAttribute('error'),'Enter up to 25 different WooCommerce coupon IDs.');
+ assert.deepEqual(await page.evaluate(()=>window.__couponSourceReads),[]);
+ await field(couponIdsLabel,'  ');
+ assert.equal(await sourcePageField.getAttribute('value'),'2');
+ assert.equal(await updateCoupon.evaluate(el=>el.checked),true);
+ assert.equal(await demoCoupon.evaluate(el=>el.checked),true);
+ await field(couponIdsLabel,'302\n301');
+ await action('Preview selected coupons');
+ const couponReview=page.locator('s-section[heading="Review migration batch"]');
+ await couponReview.getByText('2 selected source coupons',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__couponSourceReads),[{page:'1',include:'301,302'}]);
+ const firstCoupon='Record 1 · WooCommerce coupon 301 — eligible';
+ const secondCoupon='Record 2 · WooCommerce coupon 302 — eligible';
+ const couponRows=couponReview.locator(`s-checkbox[label="${firstCoupon}"],s-checkbox[label="${secondCoupon}"]`);
+ assert.deepEqual(await couponRows.evaluateAll(rows=>rows.map(row=>row.checked)),[true,true]);
+ assert.doesNotMatch(await couponReview.innerHTML(),/synthetic-(?:exact|drift)-coupon/);
+ const createCoupons=couponReview.getByText('Create selected inactive coupons',{exact:true});
+ assert.equal(await createCoupons.evaluate(el=>el.disabled),true);
+ await field(customerConfirmation,true);
+ await field(firstCoupon,false);
+ assert.deepEqual(await couponRows.evaluateAll(rows=>rows.map(row=>row.checked)),[false,true]);
+ assert.equal(await createCoupons.evaluate(el=>el.disabled),true);
+ await field(customerConfirmation,true);
+ assert.equal(await createCoupons.evaluate(el=>el.disabled),false);
+ assert.deepEqual(await page.evaluate(()=>window.__writes),[]);
+ await page.evaluate(()=>sessionStorage.removeItem('mock-exact-coupon-import'));
  await page.goto(base+'/customer-audit');
  await page.locator('s-admin-action[heading="StoreClone customer audit"]').waitFor({state:'attached'});
  await page.locator('s-text-field[label="Passphrase (16–256 characters)"]').waitFor({state:'attached'});
