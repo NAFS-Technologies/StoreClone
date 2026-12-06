@@ -65,6 +65,8 @@ Choose **Verify historical order access** in the same action to verify that Stor
 
 The full audit rechecks the source orders observed at the start. If some orders change or cannot be reread, the report retains verified comparisons and marks the affected rows for review. A partial report leaves the full source scope open.
 
+Use **Check WooCommerce date filter** to corroborate a short, closed HPOS change window. The check rereads candidate IDs and revisions after the final boundary ranks. When a witnessed revision changes on the same side of the window, StoreClone verifies the exact order ID and final revision before offering the candidate CSV. Changed counts, ranks or in-window revisions require another check or the full census.
+
 Select **Previously imported StoreClone orders** to check tagged orders without reading the full WooCommerce history. StoreClone verifies each source link against its recorded marker before comparing fields. Unresolved links appear in review.
 
 Select **Shopify order identities** when reconciling a private WooCommerce database snapshot. StoreClone rechecks the full Shopify order index before offering CSV files. Keep the files private and save every part from the same export. For each source order, prepare a JSONL row with numeric `id`, ISO UTC `date_created_gmt`, `total` as a decimal string, `currency`, and the verified WooCommerce display `number` as a string. Run `node scripts/reconcile-snapshot-orders.mjs <canonical-woo-url> <shop.myshopify.com> <source.jsonl> <index.csv> [more-index-parts.csv ...]`. The script checks the evidence checksum and reports source IDs, exact Shopify links, and review status. Fresh order previews still control imports.

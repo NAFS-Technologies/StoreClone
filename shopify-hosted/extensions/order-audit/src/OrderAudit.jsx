@@ -280,6 +280,7 @@ function OrderAudit() {
         </> : filteredWindow ? <>
           <s-text>{report.count} candidate order IDs · {report.sourceTotal} source orders · WooCommerce {report.sourceVersion} HPOS</s-text>
           <s-text>{report.counts.older} before · {report.counts.window} in window · {report.counts.newer} after</s-text>
+          {report.outsideRevisionsVerified > 0 && <s-text>Rechecked {report.outsideRevisionsVerified} {report.outsideRevisionsVerified === 1 ? 'order revision' : 'order revisions'} that stayed outside the window.</s-text>}
           <s-banner tone="info">{report.scopeLimitation}</s-banner>
         </> : censusWindow ? <>
           <s-text>{report.count} modified {report.count === 1 ? 'order' : 'orders'} verified · {report.sourceTotal} starting {report.sourceTotal === 1 ? 'order' : 'orders'} rechecked</s-text>

@@ -100,7 +100,7 @@ try{
    window.__catalogSourceReads=catalogSourceReads;
    window.__wooStamps=wooStamps;
    const orderReads=[],orderSourceReads=[],orderExternalReads=[],orderContactIds=[];
-   let orderDetailReads=0,censusResumeFirstPageReads=0;
+   let orderDetailReads=0,censusResumeFirstPageReads=0,orderFilterPartitionReads=0;
    window.__orderReads=orderReads;
    window.__orderSourceReads=orderSourceReads;
    window.__orderExternalReads=orderExternalReads;
@@ -874,12 +874,15 @@ try{
          const include=params.get('include')?.split(',').map(Number),after=params.get('modified_after'),before=params.get('modified_before');
          const page=Number(params.get('page')),per=Number(params.get('per_page'));
          const kind=params.get('orderby');
+         if(kind==='id'&&page===1&&per===1&&!include&&!after&&!before)orderFilterPartitionReads++;
+         const rechecking=orderFilterPartitionReads>1;
          const revisions=[{id:74,date_modified_gmt:'2020-01-02T12:00:00'},{id:73,date_modified_gmt:'2020-01-02T12:00:01'},
-           {id:75,date_modified_gmt:'2020-01-02T12:00:02'}];
+           {id:75,date_modified_gmt:rechecking?'2020-01-02T12:00:03':'2020-01-02T12:00:02'}];
          const rows=revisions.filter(({id,date_modified_gmt:time})=>(!include||include.includes(id))&&(!after||time>after)&&(!before||time<before));
          if(kind==='modified'&&params.get('order')==='desc')rows.sort((a,b)=>b.date_modified_gmt.localeCompare(a.date_modified_gmt)||b.id-a.id);
          else if(kind==='id'&&params.get('order')==='asc')rows.sort((a,b)=>a.id-b.id);
          else throw Error('Unexpected order for the bounded order window');
+         if(rechecking&&!after&&!before&&include?.includes(75))(window.__orderFilterClosingWitnesses??=[]).push(...rows);
          return Response.json(rows.slice((page-1)*per,page*per),{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':String(Math.ceil(rows.length/per))}});
        }
      }
@@ -2736,6 +2739,10 @@ try{
  await field('Modified before (UTC, exclusive)','2020-01-02T12:00:01.500Z');
  await action('Check WooCommerce date filter');
  await page.getByText('1 before · 1 in window · 1 after',{exact:true}).waitFor({state:'attached'});
+ await page.getByText('Rechecked 1 order revision that stayed outside the window.',{exact:true}).waitFor({state:'attached'});
+ assert.deepEqual(await page.evaluate(()=>window.__orderFilterClosingWitnesses),[
+  {id:73,date_modified_gmt:'2020-01-02T12:00:01'}, {id:74,date_modified_gmt:'2020-01-02T12:00:00'}, {id:75,date_modified_gmt:'2020-01-02T12:00:03'},
+ ]);
  const filteredWindowDownload=page.locator('s-button[download="storeclone-order-filter-diagnostic.csv"]');
  assert.deepEqual(await csvRows(filteredWindowDownload),[{source_order_id:'73',modified_utc:'2020-01-02T12:00:01.000Z'}]);
  assert.deepEqual(await page.evaluate(()=>window.__writes),[]);

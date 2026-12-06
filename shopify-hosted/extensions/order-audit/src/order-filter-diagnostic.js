@@ -169,6 +169,35 @@ export async function prepareFilteredOrderWindowAuditCsv(conn, {
     window:dateFilter(startSecond - SECOND,endSecond,offset),newer:dateFilter(endSecond - SECOND,undefined,offset)});
   const gmtFilters = filters(), windowFilter = gmtFilters.window;
   const within = time => time >= after && time < before;
+  const side = time => time < after ? -1 : time < before ? 0 : 1;
+  const outsideRevisions = new Set();
+  function compareWitnesses(previous, current, mismatch = changed) {
+    if (previous.length !== current.length) throw mismatch();
+    for (const [index,[id,time]] of previous.entries()) {
+      const [seen,revision] = current[index];
+      if (id !== seen) throw mismatch();
+      if (time === revision) continue;
+      const bin = side(time);
+      if (!bin || side(revision) !== bin) throw mismatch();
+      outsideRevisions.add(id);
+    }
+  }
+  function anchorRows(partition, ranks) {
+    const anchors = new Map();
+    for (const row of [...ranks,...Object.values(partition).flatMap(({rows})=>rows)]) {
+      if (anchors.has(row[0]) && !sameJson(anchors.get(row[0]),row)) throw changed();
+      anchors.set(row[0],row);
+    }
+    return [...anchors.values()].sort((a,b)=>a[0]-b[0]);
+  }
+  async function rereadWitnesses(points) {
+    if (!points.length) return [];
+    const ids = points.map(([id])=>id).join(',');
+    const observed = await readPage(read,{include:ids},1,points.length);
+    if (observed.total !== points.length) throw changed();
+    compareWitnesses(points,observed.rows);
+    return observed.rows;
+  }
   async function observePartition(criteria) {
     const bins = Object.entries(criteria);
     const observed = await Promise.allSettled(bins.map(([,filter])=>readPage(read,filter)));
@@ -277,33 +306,38 @@ export async function prepareFilteredOrderWindowAuditCsv(conn, {
   const candidates = await readCandidates(first,'source');
   const candidateTimes = new Map(candidates);
   if (firstRanks.some(([id,time])=>within(time)&&candidateTimes.get(id)!==time)) throw rankHold();
-  const anchors = new Map();
-  for (const row of [...firstRanks,...Object.values(first).flatMap(({rows})=>rows)]) {
-    if (anchors.has(row[0]) && !sameJson(anchors.get(row[0]),row)) throw changed();
-    anchors.set(row[0],row);
-  }
-  const points = [...anchors.values()].sort((a,b)=>a[0]-b[0]);
-  await exactRows(read,points);
-  const control = controlPoint(points,metadata);
+  const witnessed = await rereadWitnesses(anchorRows(first,firstRanks));
+  const control = controlPoint(witnessed.filter(([,time])=>within(time)),metadata) ?? controlPoint(witnessed,metadata);
   if (!control) throw Error('WooCommerce did not return a suitable order for checking exact date boundaries. ' + fullCensus);
   const point = [control];
   for (const [params,wanted] of Object.values(boundaryControls(control[1]))) await exactRows(read,wanted ? point : [],params,point);
 
-  const verified = await readCandidates(first,'verify');
+  const final = await readPartition(metadata);
+  for (const [bin,observed] of Object.entries(final)) {
+    if (observed.total !== first[bin].total) throw changed();
+    compareWitnesses(first[bin].rows,observed.rows);
+  }
+  const finalRanks = await readBoundaryRanks(final);
+  compareWitnesses(firstRanks,finalRanks,rankHold);
+  const finalPoints = anchorRows(final,finalRanks);
+  compareWitnesses(witnessed,finalPoints);
+
+  const verified = await readCandidates(final,'verify');
   if (!sameJson(candidates,verified)) throw changed();
   for (let start = 0; start < candidates.length; start += PAGE) {
     await exactRows(read,candidates.slice(start,start + PAGE));
     progress({phase:'details',done:Math.min(start + PAGE,candidates.length),total:candidates.length});
   }
-  const final = await readPartition(metadata);
-  if (!sameJson(first,final)) throw changed();
-  if (!sameJson(firstRanks,await readBoundaryRanks(final))) throw rankHold();
+  await exactRows(read,finalPoints);
+  const closingWindow = await readPage(read,windowFilter);
+  if (!sameJson(closingWindow,final.window)) throw changed();
   if (!sameJson(metadata,await readMetadata())) throw changed();
   checkStop();
 
   const csv = exportCsv(candidates.map(([id,time])=>({source_order_id:id,modified_utc:timestamp(time)})));
   return {state:'corroborated',count:candidates.length,sourceTotal:first.all.total,pages:Math.ceil(candidates.length / PAGE),
     counts:{older:first.older.total,window:first.window.total,newer:first.newer.total},
+    outsideRevisionsVerified:outsideRevisions.size,
     sourceVersion:metadata.sourceVersion,wordpressVersion:metadata.wordpressVersion,timezone:metadata.timezone,
     scopeLimitation:'This read-only check corroborates window boundaries against unfiltered order ranks. ' + fullCensus,
     files:csv ? [{name:'storeclone-order-filter-diagnostic.csv',csv,rows:candidates.length}] : []};

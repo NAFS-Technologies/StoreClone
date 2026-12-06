@@ -20,6 +20,7 @@ const row = (id,time) => ({id,date_modified_gmt:time,billing:{email:'fixture-pri
 const older = row(71,lowerPrevious), newer = row(74,upper);
 const windowRows = [row(4,lower),...Array.from({length:100},(_,i)=>row(101+i,i===99?upperPrevious:'2026-01-02T00:06:00'))];
 const cohort = [older,newer,...windowRows];
+const anchorIds = [windowRows[0].id,older.id,newer.id,windowRows.at(-1).id];
 
 function fixture(rows, {readStatus = () => status(), readWp = () => wp, alter} = {}) {
   const metadata = [], pages = [];
@@ -95,25 +96,158 @@ test('the filtered diagnostic proves all partition counts, UTC seconds and exact
   assert.equal(report.state,'corroborated');
   assert.equal(report.count,101);
   assert.equal(report.counts.window,101);
+  assert.equal(report.outsideRevisionsVerified??0,0);
   assert.deepEqual(resultIds(report),windowRows.map(({id})=>id));
   assert.deepEqual(run.metadata,['woocommerce','wordpress','woocommerce','wordpress']);
   const partitions = run.pages.filter(r=>!r.rank&&!r.ids&&r.perPage===1);
   const expected = [[undefined,undefined,103],[undefined,lower,1],[lowerPrevious,upper,101],[upperPrevious,undefined,1]];
-  assert.deepEqual(partitions.map(r=>[r.after,r.before,r.total]),[...expected,...expected]);
+  assert.deepEqual(partitions.map(r=>[r.after,r.before,r.total]),[...expected,...expected,expected[2]]);
   assert.deepEqual(run.pages.filter(r=>r.rank).map(r=>r.page),[1,2,102,103,1,2,102,103]);
   const exactRead = run.pages.findIndex(r=>r.ids?.length===100&&!r.after&&!r.before);
-  assert.equal(run.pages.slice(0,exactRead).filter(r=>r.rank).length,4);
-  assert.equal(run.pages.slice(exactRead).filter(r=>r.rank).length,4);
   assert.match(report.scopeLimitation,/read-only.*full order census/i);
-  assert.equal(run.metadata.length+run.pages.length,31);
+  assert.equal(run.metadata.length+run.pages.length,33);
   const dataPages = run.pages.filter(r=>!r.ids&&r.perPage===100);
   assert.deepEqual(dataPages.map(r=>[r.after,r.before,r.page]),[1,2,1,2].map(page=>[lowerPrevious,upper,page]));
+  assert.ok(run.pages.findLastIndex(r=>r.rank)<run.pages.indexOf(dataPages[2]));
+  assert.ok(run.pages.indexOf(dataPages[3])<exactRead);
   const included = run.pages.filter(r=>r.ids&&!r.after&&!r.before);
-  assert.deepEqual(included.at(-2).ids,windowRows.slice(0,100).map(({id})=>id));
-  assert.deepEqual(included.at(-1).ids,[windowRows.at(-1).id]);
+  assert.deepEqual(included.at(-3).ids,windowRows.slice(0,100).map(({id})=>id));
+  assert.deepEqual(included.at(-2).ids,[windowRows.at(-1).id]);
+  assert.deepEqual(included.at(-1).ids,anchorIds);
+  assert.equal(run.pages.at(-2),included.at(-1));
+  assert.equal(run.pages.at(-1),partitions.at(-1));
   assert.deepEqual(run.pages.filter(r=>r.ids&&(r.after||r.before)).map(r=>r.total),[1,0,0,1]);
   assert.ok(!run.pages.some(r=>r.gmt==='false'));
   assert.doesNotMatch(JSON.stringify(report),/fixture-private|billing|ck_|cs_|authorization/i);
+});
+
+test('late revisions on the same outside sides require exact-ID witnesses and preserve the window', async t => {
+  const maxWindow = [row(4,lower),...Array.from({length:999},(_,i)=>row(101+i,lower))];
+  for (const selected of [windowRows,maxWindow]) await t.test(`${selected.length} candidates`,async()=>{
+    const rows = [row(older.id,'2026-01-01T23:59:57'),newer,...selected];
+    const updated = [older,row(newer.id,'2026-01-02T00:15:01')];
+    let partitions = 0;
+    const run = fixture(rows,{alter:query=>{
+      if (!query.rank&&!query.ids&&query.perPage===1&&!query.after&&!query.before&&++partitions===2) {
+        rows.splice(0,2,...updated);
+      }
+    }});
+    const report = await prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher});
+    assert.equal(partitions,2);
+    assert.equal(report.state,'corroborated');
+    assert.equal(report.outsideRevisionsVerified,2);
+    assert.deepEqual(report.counts,{older:1,window:selected.length,newer:1});
+    assert.deepEqual(resultIds(report),selected.map(({id})=>id));
+    const finalRank = run.pages.findLastIndex(query=>query.rank);
+    for (const {id,date_modified_gmt} of updated) {
+      assert.ok(run.pages.slice(finalRank+1).some(query=>!query.after&&!query.before&&query.ids?.includes(id)&&
+        query.body.some(item=>item.id===id&&item.date_modified_gmt===date_modified_gmt)),`Verify the final revision of outside order ${id} by ID.`);
+    }
+    assert.equal(run.metadata.length+run.pages.length,selected.length===1_000?57:33);
+    assert.doesNotMatch(JSON.stringify(report),/fixture-private|billing|ck_|cs_|authorization/i);
+  });
+});
+
+test('the final window checks with outside drift still hold candidate and witness contradictions', async t => {
+  for (const scenario of [
+    'boundary crossing with the same totals',
+    'same-count outside ID replacement',
+    'late interior candidate replacement',
+    'late interior candidate revision',
+    'late candidate pagination',
+    'same-phase outside disagreement',
+    'outside exact-ID revision disagreement',
+  ]) await t.test(scenario,async()=>{
+    const rows = structuredClone(cohort);
+    let partitions = 0, sweptFinalRanks = false, triggered = false;
+    const run = fixture(rows,{alter:(query,pages)=>{
+      if (!query.rank&&!query.ids&&query.perPage===1&&!query.after&&!query.before&&++partitions===2) {
+        const updatedNewer = row(newer.id,'2026-01-02T00:15:01');
+        if (scenario==='boundary crossing with the same totals') {
+          rows.splice(0,2,row(older.id,upper),row(newer.id,lowerPrevious));
+          triggered = true;
+        } else if (scenario==='same-count outside ID replacement') {
+          rows[1] = row(75,updatedNewer.date_modified_gmt);
+          triggered = true;
+        } else rows[1] = updatedNewer;
+      }
+      if (query.rank&&query.page===103&&pages.filter(r=>r.rank&&r.page===103).length===2) {
+        sweptFinalRanks = true;
+        const index = rows.findIndex(({id})=>id===150);
+        if (scenario==='late interior candidate replacement') {
+          rows[index] = {...rows[index],id:1510};
+          triggered = true;
+        } else if (scenario==='late interior candidate revision') {
+          rows[index] = {...rows[index],date_modified_gmt:'2026-01-02T00:06:01'};
+          triggered = true;
+        }
+      }
+      if (scenario==='same-phase outside disagreement'&&partitions===2&&!query.rank&&!query.ids&&
+          query.perPage===1&&query.before===lower) {
+        triggered = true;
+        return query.reply([row(older.id,'2026-01-01T23:59:58')]);
+      }
+      if (!sweptFinalRanks) return;
+      if (scenario==='late candidate pagination'&&query.perPage===100&&query.page===2&&!query.ids) {
+        triggered = true;
+        return Response.json(query.body,{headers:{'X-WP-Total':'101','X-WP-TotalPages':'1'}});
+      }
+      if (scenario==='outside exact-ID revision disagreement'&&!query.after&&!query.before&&query.ids?.includes(newer.id)) {
+        triggered = true;
+        return query.reply(query.body.map(item=>item.id===newer.id?newer:item));
+      }
+    }});
+    await assert.rejects(prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),/full order census/i);
+    assert.equal(triggered,true);
+    assert.ok(run.metadata.length+run.pages.length<=60);
+  });
+});
+
+test('an outside order crossing during the last exact candidate read withholds the CSV', async t => {
+  const lastCandidateId = windowRows.at(-1).id;
+  const unseen = row(72,'2026-01-01T23:59:58');
+  for (const [name,crossing] of [['stable outside anchor',older],['outside order beyond the anchors',unseen]]) await t.test(name,async()=>{
+    const rows = [...cohort,unseen];
+    let crossingRead;
+    const run = fixture(rows,{alter:query=>{
+      if (query.after||query.before||query.ids?.length!==1||query.ids[0]!==lastCandidateId) return;
+      const index = rows.findIndex(({id})=>id===crossing.id);
+      rows[index] = row(crossing.id,'2026-01-02T00:00:01');
+      crossingRead = query;
+    }});
+    await assert.rejects(prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),{code:'FILTER_SOURCE_CHANGED'});
+    assert.ok(crossingRead);
+    const observedAnchor = run.pages.slice(0,run.pages.indexOf(crossingRead)).some(query=>query.body.some(({id})=>id===crossing.id));
+    assert.equal(observedAnchor,crossing===older);
+    const closing = run.pages.at(-1);
+    if (crossing===unseen) {
+      assert.equal(closing.total,windowRows.length+1);
+      assert.equal(closing.body[0].id,windowRows[0].id);
+    }
+    assert.ok(run.metadata.length+run.pages.length<=60);
+  });
+});
+
+test('a late same-count swap of a window rank anchor with an unseen order withholds the CSV', async () => {
+  const lastCandidateId = windowRows.at(-1).id;
+  const unseenId = 72;
+  const rows = [...cohort,row(unseenId,'2026-01-01T23:59:58')];
+  let swapRead;
+  const run = fixture(rows,{alter:query=>{
+    if (query.after||query.before||query.ids?.length!==1||query.ids[0]!==lastCandidateId) return;
+    rows[rows.findIndex(({id})=>id===lastCandidateId)] = row(lastCandidateId,'2026-01-02T00:15:01');
+    rows[rows.findIndex(({id})=>id===unseenId)] = row(unseenId,'2026-01-02T00:00:01');
+    swapRead = query;
+  }});
+  await assert.rejects(prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),{code:'FILTER_SOURCE_CHANGED'});
+  assert.ok(swapRead);
+  const earlier = run.pages.slice(0,run.pages.indexOf(swapRead));
+  assert.ok(earlier.some(query=>query.rank&&query.body[0].id===lastCandidateId));
+  assert.ok(!earlier.some(query=>query.body.some(({id})=>id===unseenId)));
+  const closing = run.pages.at(-1);
+  assert.ok(closing.ids?.includes(lastCandidateId));
+  assert.equal(closing.body.find(({id})=>id===lastCandidateId).date_modified_gmt,'2026-01-02T00:15:01');
+  assert.ok(run.metadata.length+run.pages.length<=60);
 });
 
 test('balanced partitions cannot hide a stable omission behind a valid newer head', async () => {
@@ -140,14 +274,14 @@ test('fractional UTC endpoints preserve the inclusive start and exclusive end', 
   assert.deepEqual(run.pages.filter(r=>r.rank).map(r=>r.page),[1,101,102,1,101,102]);
 });
 
-test('rank evidence must stay complete and stable after exact rereads', async t => {
+test('the final rank evidence must stay complete and stable', async t => {
   for (const [name,override] of [
     ['same-count changed revision',query=>query.reply([{...query.body[0],date_modified_gmt:'2026-01-02T00:14:58'}])],
     ['contradictory total',query=>query.reply(query.body,query.total-1)],
     ['partial HTTP response',query=>Response.json(query.body,{status:206})],
   ]) await t.test(name,async()=>{
     const run = fixture(cohort,{alter:(query,pages)=>query.rank&&query.page===2&&
-      pages.some(r=>r.ids?.length===100) ? override(query) : null});
+      pages.filter(r=>r.rank&&r.page===2).length===2 ? override(query) : null});
     await assert.rejects(prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),error=>{
       assert.match(error.message,/full order census/i);
       assert.doesNotMatch(error.message,/fixture-private|billing|ck_|cs_|authorization/i);
@@ -270,18 +404,46 @@ test('a shared out-of-range head is reread once unfiltered and separately inside
 
 test('late partition disambiguation stays within the existing 60-read budget', async () => {
   const rows = [older,newer,...Array.from({length:1000},(_,i)=>row(101+i,lower))];
-  const run = fixture(rows,{alter:(query,pages)=>!query.ids&&query.perPage===1&&query.gmt==='true'&&query.after===lowerPrevious&&
-    query.before===upper&&pages.filter(r=>!r.ids&&r.perPage===1&&r.gmt==='true'&&r.after===lowerPrevious&&r.before===upper).length===2
-    ? query.reply([older],999) : null});
+  const attempts = new Map();
+  const run = fixture(rows,{alter:(query,pages)=>{
+    // Spend verified transport reads on concurrent transient failures before
+    // exercising the late diagnostic's remaining budget.
+    const local = query.gmt==='false'&&!query.ids&&query.perPage===1;
+    if (query.rank||local) {
+      const key = query.rank?`rank:${query.page}`:`local:${query.after}:${query.before}`;
+      attempts.set(key,(attempts.get(key)??0)+1);
+      if (attempts.get(key)<=(query.rank?3:1)) return new Response(null,{status:503});
+    }
+    if (!query.ids&&query.perPage===1&&query.gmt==='true'&&query.after===lowerPrevious&&query.before===upper&&
+        pages.filter(r=>!r.ids&&r.perPage===1&&r.gmt==='true'&&r.after===lowerPrevious&&r.before===upper).length===2) {
+      return query.reply([older],999);
+    }
+  }});
   await assert.rejects(prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),error=>{
     assert.equal(error.code,'FILTER_PARTITION_UNCORROBORATED');
     assert.deepEqual(error.evidence.gmt.counts,{all:1002,older:1,window:999,newer:1});
     assert.deepEqual(error.evidence.local.counts,{all:1002,older:1,window:1000,newer:1});
     assert.equal(error.evidence.metadataRecheck,'matched');
     assert.deepEqual(error.evidence.outsideRows,[{mode:'GMT',bin:'window',sourceId:older.id,modifiedUtc:lowerPrevious+'.000Z',
-      unfiltered:'unverified',inBin:'unverified'}]);
+      unfiltered:'matched',inBin:'unverified'}]);
     return true;
   });
+  assert.equal(run.metadata.length+run.pages.length,60);
+});
+
+test('a full candidate window withholds the CSV when retries exhaust the closing metadata budget', async () => {
+  const rows = [older,newer,...Array.from({length:1_000},(_,i)=>row(101+i,lower))];
+  const ranks = new Set();
+  const run = fixture(rows,{alter:query=>{
+    if (query.rank&&!ranks.has(query.page)) {
+      ranks.add(query.page);
+      return new Response(null,{status:503});
+    }
+  }});
+  await assert.rejects(prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),/WordPress timezone could not be verified/i);
+  assert.equal(ranks.size,4);
+  assert.deepEqual(run.metadata,['woocommerce','wordpress','woocommerce']);
+  assert.deepEqual([run.pages.at(-1).perPage,run.pages.at(-1).total],[1,1_000]);
   assert.equal(run.metadata.length+run.pages.length,60);
 });
 
@@ -293,7 +455,7 @@ test('rejects changed WooCommerce or WordPress metadata after the proofs', async
     const run = fixture(cohort,options);
     await assert.rejects(prepareFilteredOrderWindowAuditCsv(conn,{...range,fetcher:run.fetcher}),/WooCommerce|WordPress|timezone|changed/i);
     assert.ok(run.metadata.length>2);
-    assert.deepEqual(run.pages.filter(r=>r.ids&&!r.after&&!r.before).at(-1).ids,[windowRows.at(-1).id]);
+    assert.deepEqual(run.pages.filter(r=>r.ids&&!r.after&&!r.before).at(-1).ids,anchorIds);
   });
 });
 
