@@ -1,5 +1,5 @@
 import {adminQuery} from '../../app-home/src/admin.js';
-import {pageCheck, previewContent, sourcePage} from '../../app-home/src/additional.js';
+import {functionalWordPressShortcode, pageCheck, previewContent, sourcePage} from '../../app-home/src/additional.js';
 import {descriptionHtml, publicHttps} from '../../app-home/src/catalog.js';
 import {contentMatch, readContentIndex, wordpressTitle} from '../../app-home/src/content-reconcile.js';
 import {fingerprint, sameJson} from '../../app-home/src/values.js';
@@ -141,8 +141,8 @@ function sourceIssue(row, kind, origin) {
     }
   }
   if (kind === 'pages' && reservedPage.test(row.slug)) return 'This commerce route is controlled by Shopify.';
-  if (/\[(?:woocommerce_(?:cart|checkout|my_account)|product_page)(?:\s|\])/i.test(row.content?.rendered || '')) {
-    return 'The WordPress body contains a commerce shortcode.';
+  if (functionalWordPressShortcode.test(row.content?.rendered)) {
+    return 'The WordPress body contains an unsupported shortcode.';
   }
   return '';
 }

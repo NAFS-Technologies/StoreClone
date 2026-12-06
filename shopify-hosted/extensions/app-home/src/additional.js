@@ -122,7 +122,7 @@ export async function previewContent(record,r,entity,blogId,conn,query,fetcher,r
  record.label=title;
  const base=publicHttps(r.link||origin+'/',origin);
  const post=entity==='posts';
- if(base.origin!==new URL(origin).origin||!post&&(/^(cart|checkout|my-account|shop)$/.test(r.slug)||r.link&&base.href===origin+'/'))throw Error(translate('z9'));
+ if(base.origin!==new URL(origin).origin||functionalWordPressShortcode.test(r.content?.rendered)||!post&&(/^(cart|checkout|my-account|shop)$/.test(r.slug)||r.link&&base.href===origin+'/'))throw Error(translate('z9'));
  let unresolvedMedia=0;
  const images=[];
  const format=html=>descriptionHtml(html,tag=>{
@@ -1677,3 +1677,5 @@ export async function executeAdditionalSeries(first,conn,{confirmed=false,query=
   return await finish('interrupted');
  }
 }
+
+export const functionalWordPressShortcode=/\[(?:woocommerce_(?:cart|checkout|my_account)|product_page|automatewoo_communication_preferences)(?:\s|])/i;

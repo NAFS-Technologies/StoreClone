@@ -325,6 +325,21 @@ test('exact order preview and confirmation hold a registered customer without it
  assert.equal(JSON.parse(run.fields.get('history_pending_v1').value).pending,null);
 });
 
+test('exact orders require an explicit guest or registered WooCommerce customer ID',async t=>{
+ for(const [label,customerId] of [['missing',undefined],['null',null],['string','7'],['negative',-1]]){
+  await t.test(label,async()=>{
+   const run=fixture();
+   if(customerId===undefined)delete run.orders[0].customer_id;
+   else run.orders[0].customer_id=customerId;
+   const preview=await run.preview([41,42]);
+   assert.deepEqual(preview.rows.map(row=>row.status),['held','ready']);
+   await assert.rejects(run.apply(preview,[41]),/Choose ready orders/);
+   assert.equal(run.fields.size,0);
+   assert.equal(run.creates.length,0);
+  });
+ }
+});
+
 test('late installation or shop drift stops the order create after the history claim',async t=>{
  for(const field of ['shop','install'])await t.test(field,async()=>{
   let run;

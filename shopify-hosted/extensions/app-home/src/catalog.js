@@ -8,6 +8,22 @@ const sourceHandlePattern = /^(?!\.{1,2}$)[^/\\?#%\s\p{Cc}\p{Cs}]{1,255}$/u;
 export const defaultFields={images:true,description:true,vendor:true,tags:true,collections:true,metadata:true};
 export const catalogFields=fields=>Object.fromEntries(Object.keys(defaultFields).map(key=>[key,fields?.[key]!==false]));
 
+// A stored key without an owner is ambiguous. An absent key permits a handle match.
+export function catalogMapping(mappings,origin,sourceId){
+  const identity=sourceIdentity(origin,sourceId);
+  const mapped=mappings?.get(identity);
+  return mappings?.has(identity)&&!mapped?null:mapped??undefined;
+}
+
+export const existingCatalogRow=(row,existingId,mapped)=>({...row,existingId,...(mapped?{destinationHandle:mapped.handle}:{})});
+
+export function applyCatalogFields(input,fields){
+ for(const [option,property] of [['description','descriptionHtml'],['vendor','vendor'],['tags','tags'],['images','files']]){
+  if(fields[option]===false)delete input[property];
+ }
+ if(fields.images===false)for(const variant of input.variants||[])delete variant.file;
+}
+
 export const normalizedCatalogTitle = value => typeof value==='string' ? value.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase() : '';
 
 function destinationHandle(record, kind, reserved) {
@@ -235,12 +251,12 @@ export async function prepareImport(source, percentage, destination, fetchPage =
     const row = {handle: product.handle, title: product.title,sourceId:String(product.id??product.handle)};
     try {
       if (!target.products.has(row.handle)) row.handle = destinationHandle(product, 'product', productHandles);
-      const identity=sourceIdentity(origin,row.sourceId),mapped=target.productMappings?.get(identity);
-      if(target.productMappings?.has(identity)&&!mapped)throw Error(translate('y2v'));
+      const mapped=catalogMapping(target.productMappings,origin,row.sourceId);
+      if(mapped===null)throw Error(translate('y2v'));
       const existingId = mapped?.id||target.products.get(row.handle);
       if (existingId) {
         selected.set(product.handle, row.handle);
-        return {...row, existingId,...(mapped?{destinationHandle:mapped.handle}:{})};
+        return existingCatalogRow(row,existingId,mapped);
       }
       const input = toProduct(product, origin, row.handle);
       const omitted = (product.images?.length ?? 0) - (input.files?.length ?? 0);
@@ -261,10 +277,10 @@ export async function prepareImport(source, percentage, destination, fetchPage =
       const row = {handle: collection.handle, title: collection.title,sourceId:String(collection.id??collection.handle)};
       try {
         if (!target.collections.has(row.handle)) row.handle = destinationHandle(collection, 'collection', collectionHandles);
-        const identity=sourceIdentity(origin,row.sourceId),mapped=target.collectionMappings?.get(identity);
-        if(target.collectionMappings?.has(identity)&&!mapped)throw Error(translate('y2w'));
+        const mapped=catalogMapping(target.collectionMappings,origin,row.sourceId);
+        if(mapped===null)throw Error(translate('y2w'));
         const existingId = mapped?.id||target.collections.get(row.handle);
-        if (existingId) return {...row, existingId,...(mapped?{destinationHandle:mapped.handle}:{})};
+        if (existingId) return existingCatalogRow(row,existingId,mapped);
         const members = collectionPath ? allProducts : await publicPages(origin, `/collections/${encodeURIComponent(collection.handle)}/products.json`, 'products', request);
         const handles = members.map(product => selected.get(product.handle)).filter(Boolean);
         if (percentage < 100 && !handles.length) return null;

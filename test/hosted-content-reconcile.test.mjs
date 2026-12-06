@@ -31,6 +31,13 @@ test('WordPress preview retains safe links and stops before losing inline media'
   assert.equal(rich.label,expectedTitle);
   assert.match(rich.issue,/2 unresolved inline media references/);
   assert.equal(rich.payload,undefined);
+  const literal=await scan({rendered:'<p>Please read [this note].</p>'});
+  assert.equal(literal.payload.input.body,'<p>Please read [this note].</p>');
+  for(const shortcode of ['automatewoo_communication_preferences','WOOCOMMERCE_CHECKOUT','product_page id="42"']){
+    const blocked=await scan({rendered:'<p>['+shortcode+']</p>'});
+    assert.equal(blocked.issue,'Unsupported content');
+    assert.equal(blocked.payload,undefined);
+  }
 });
 
 test('WordPress drafts reuse proven Shopify Files images and hold changed dependencies',async()=>{

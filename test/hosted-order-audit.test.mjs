@@ -119,7 +119,7 @@ test('exact source order audit projects only the selected Woo IDs and verifies n
 test('exact missing orders preflight actual links while keeping identity and unsupported data independent', async () => {
   const line = {name:'Exact item',sku:'SKU-59',product_id:58,variation_id:59,quantity:1,total:'5.00',subtotal:'5.00',total_tax:'0.00'};
   const guestLine = {...line,product_id:0,variation_id:0};
-  const drafts = [4,8,12,16].map(id=>({...order(id),billing:{},line_items:[guestLine],total_tax:'0.00',discount_total:'0.00',shipping_total:'0.00'}));
+  const drafts = [4,8,12,16].map(id=>({...order(id),customer_id:0,billing:{},line_items:[guestLine],total_tax:'0.00',discount_total:'0.00',shipping_total:'0.00'}));
   Object.assign(drafts[0],{customer_id:7,line_items:[line],billing:{...order(4).billing,first_name:'Private',last_name:'Buyer',city:'Dhaka',country:'BD'}});
   drafts[2].refunds=[{id:21,total:'-1.00'}];
   Object.assign(drafts[3],{discount_total:'1.00',line_items:[{...guestLine,subtotal:'6.00'}],coupon_lines:[{code:'Private coupon code',discount:'1.00'}]});
@@ -253,7 +253,7 @@ test('exact aggregate failures report independent and combined cents-check categ
     {shipping_total:'1.75'}, {discount_total:'2.50'}, {total_tax:'3.75'}, {total:'7.50'},
     {shipping_total:'1.75',discount_total:'2.50',total_tax:'3.75',total:'7.50'}, {shipping_total:'1.75'},
     {}, {total_tax:'invalid private amount'},
-  ].map((patch,i)=>({...order(4*(i+1)),billing:{},line_items:[line],total_tax:'0.00',discount_total:'0.00',shipping_total:'0.00',...patch}));
+  ].map((patch,i)=>({...order(4*(i+1)),customer_id:0,billing:{},line_items:[line],total_tax:'0.00',discount_total:'0.00',shipping_total:'0.00',...patch}));
   const woo = source(drafts,(rows,{fields,requests})=>!fields&&requests.filter(row=>!row.fields).length===2
     ? rows.map(row=>row.id===24 ? {...row,customer_note:'Private source changed'} : row) : rows);
   const result = await prepareExactSourceOrderAuditCsv(conn,{sourceIds:drafts.map(row=>row.id),fetcher:woo.fetcher,query:native().query,

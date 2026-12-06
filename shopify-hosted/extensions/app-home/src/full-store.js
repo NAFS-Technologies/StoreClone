@@ -10,6 +10,7 @@ import {prepareWooImport,wooRead} from './woo.js';
 import {adminQuery,readDestination,readOrderCatalog,importCatalog,supportsBulkQueries,wooDuplicateMatch} from './admin.js';
 import {readState,beginSession,unfinished,releaseFullRunBatch} from './state.js';
 import {scanAdditional,executeAdditional,additionalCsv,exportOnly,modules,sourcePage,sourcePageFingerprint,sourceWindow,pageCheck,verifyAccess,verifyAdditionalSource,readHistoryLock,resolveBlog,wooMenuCategories} from './additional.js';
+import {sourceWindowChanged} from './woo-window.js';
 import {createShopifyOrderMarkerGuard} from './shopify-order-markers.js';
 
 export const storeModules={products:translate('z3t'),collections:translate('tp'),...modules};
@@ -206,7 +207,7 @@ async function previousPage(conn,entity,page,summary,fetcher,config,windowProof)
  if(page===1||special.has(entity))return;
  const r=await sourcePage(conn,entity,page-1,fetcher,windowProof?config.window:{},100,windowProof);
  const {total}=pageCheck(r,page-1);
- if(summary.total!=null&&total!==summary.total||!summary.previousPageFingerprint||await sourcePageFingerprint(entity,r.body)!==summary.previousPageFingerprint)throw Error(translate('z4k'));
+ if(summary.total!=null&&total!==summary.total||!summary.previousPageFingerprint||await sourcePageFingerprint(entity,r.body)!==summary.previousPageFingerprint)throw sourceWindowChanged();
  return r.body.at(-1)?.id;
 }
 async function verifyAuditSource(conn,audit,fetcher,config,windowProof,stop){
@@ -214,28 +215,28 @@ async function verifyAuditSource(conn,audit,fetcher,config,windowProof,stop){
  for(let page=1;page<audit.nextPage;page++){
   if(stop())return;
   const r=await sourcePage(conn,audit.entity,page,fetcher,windowProof?config.window:{},100,windowProof);
-  if(pageCheck(r,page).total!==audit.total)throw Error(translate('z4k'));
+  if(pageCheck(r,page).total!==audit.total)throw sourceWindowChanged();
   digest=await fingerprint([digest,await sourcePageFingerprint(audit.entity,r.body)]);
  }
- if(digest!==audit.orderSourceFingerprint)throw Error(translate('z4k'));
+ if(digest!==audit.orderSourceFingerprint)throw sourceWindowChanged();
 }
 async function verifySettledOrders(conn,summary,config,shop,{query,fetcher,stop,windowProof,orderGuard}){
  const options=additionalOptions('orders',config,true);
  let matched=0,previousLastId,orderSourceFingerprint;
  try{
   const held=new Set(summary.exceptions.filter(row=>row.position&&row.page&&row.page<summary.nextPage).map(row=>row.page+':'+row.position));
-  if(held.size!==summary.review)throw Error(translate('z4k'));
+  if(held.size!==summary.review)throw sourceWindowChanged();
   for(let page=1;page<summary.nextPage;page++){
    if(stop())return false;
    const plan=await scanAdditional(conn,{entity:'orders',page,authorized:true,crossCheck:true,stop,options,
     expectedTotal:summary.total,previousLastId,windowProof,orderGuard},query,fetcher);
    if(plan.shop.myshopifyDomain!==shop.myshopifyDomain||plan.shop.currencyCode!==shop.currencyCode)throw Error(translate('z6h'));
-   if(plan.records.some(row=>(row.issue||!row.skip)&&!held.has(page+':'+row.position))||page===summary.nextPage-1&&plan.sourceFingerprint!==summary.previousPageFingerprint)throw Error(translate('z4k'));
+   if(plan.records.some(row=>(row.issue||!row.skip)&&!held.has(page+':'+row.position))||page===summary.nextPage-1&&plan.sourceFingerprint!==summary.previousPageFingerprint)throw sourceWindowChanged();
    matched+=plan.records.length;
    previousLastId=plan.lastSourceId;
    orderSourceFingerprint=await fingerprint([orderSourceFingerprint,plan.sourceFingerprint]);
   }
-  if(matched!==summary.processed||summary.orderSourceFingerprint&&orderSourceFingerprint!==summary.orderSourceFingerprint)throw Error(translate('z4k'));
+  if(matched!==summary.processed||summary.orderSourceFingerprint&&orderSourceFingerprint!==summary.orderSourceFingerprint)throw sourceWindowChanged();
   if(!stop()){
    await orderGuard.verify();
    if(!stop())summary.orderSourceFingerprint=orderSourceFingerprint;
@@ -257,11 +258,11 @@ async function runDurablePages(first,conn,summary,config,{query,fetcher,stop,pro
   if(plan.shop.myshopifyDomain!==first.shop.myshopifyDomain||plan.shop.currencyCode!==first.shop.currencyCode)throw Error(translate('z6h'));
   if(first.entity==='orders_audit'){
    const observed=await orderGuard.fingerprint();
-   if(summary.orderAuditFingerprint&&observed!==summary.orderAuditFingerprint)throw Error(translate('z4k'));
+   if(summary.orderAuditFingerprint&&observed!==summary.orderAuditFingerprint)throw sourceWindowChanged();
    if(observed)summary.orderAuditFingerprint=observed;
   }
   const dependencyFingerprint=plan.sourceChecks&&await fingerprint(plan.sourceChecks);
-  if(summary.pageFingerprint&&(summary.pageFingerprint!==plan.sourceFingerprint||summary.pageDependencyFingerprint!==dependencyFingerprint))throw Error(translate('z4k'));
+  if(summary.pageFingerprint&&(summary.pageFingerprint!==plan.sourceFingerprint||summary.pageDependencyFingerprint!==dependencyFingerprint))throw sourceWindowChanged();
   summary.pageFingerprint=plan.sourceFingerprint;
   summary.pageDependencyFingerprint=dependencyFingerprint;
   summary.nextPage=page;
@@ -307,7 +308,7 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
  for(const expected of windows){
   if(stop())throw Error(translate('y1t'));
   const current=await previewSourcePage(conn,expected.entity,fetcher,config,await readWindow(expected.entity),stop);
-  if(current.total!==expected.total||current.windowFingerprint!==expected.windowFingerprint||current.firstSourceFingerprint!==expected.firstSourceFingerprint)throw Error(translate('z4k'));
+  if(current.total!==expected.total||current.windowFingerprint!==expected.windowFingerprint||current.firstSourceFingerprint!==expected.firstSourceFingerprint)throw sourceWindowChanged();
  }
  const active=(await readState(query)).value.active;
  if(unfinished(active)&&(!resume||!active.fullRunId||active.fullRunId!==(await readRunLedger(query)).value?.id||active.rows.some(r=>['started','archive_started'].includes(r.state)))||(await readHistoryLock(query)).pending)throw Error(translate('z92'));
@@ -366,24 +367,23 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
    }
    summary.state='running';await publish();
    const moduleProgress=current=>{const snapshot=structuredClone(report);progress(current?{...snapshot,current:{entity:summary.entity,...current}}:snapshot);};
+   let ok;
    if(catalog){
-    const ok=await runCatalogRows(preview.catalog,summary.entity,config,summary,query,stop,moduleProgress,()=>publish(),ledger.id);
-    summary.state=ok?(summary.review||summary.auditMissing?'review':'complete'):'interrupted';
-    if(!ok){report.state=stop()?'paused':'interrupted';await publish();break;}
+    ok=await runCatalogRows(preview.catalog,summary.entity,config,summary,query,stop,moduleProgress,()=>publish(),ledger.id);
    }else{
     const options=additionalOptions(summary.entity,config,true);
     const page=Math.max(1,summary.nextPage||1);
-    if(page>1&&special.has(summary.entity)){summary.state=summary.review?'review':'complete';await publish();continue;}
-    if(summary.total!=null&&!special.has(summary.entity)&&page>Math.max(1,Math.ceil(summary.total/100))){summary.state=summary.review?'review':'complete';await publish();continue;}
+    const finished=special.has(summary.entity)?page>1:summary.total!=null&&page>Math.max(1,Math.ceil(summary.total/100));
+    if(finished){summary.state=summary.review?'review':'complete';await publish();continue;}
     const windowProof=await readWindow(summary.entity);
     const first=await scanAdditional(conn,{entity:summary.entity,page,blogHandle:config.blogHandle,authorized:true,demo:config.demo,options,windowProof,orderGuard,previousLastId:await previousPage(conn,summary.entity,page,summary,fetcher,config,windowProof),...(!special.has(summary.entity)&&summary.total!=null?{expectedTotal:summary.total}:{})},query,fetcher);
     if(first.shop.myshopifyDomain!==preview.target.domain||first.shop.currencyCode!==preview.target.currency)throw Error(translate('z6h'));
     const firstSourceFingerprint=preview.counts.find(row=>row.entity===summary.entity)?.firstSourceFingerprint;
-    if(page===1&&firstSourceFingerprint&&first.sourceFingerprint!==firstSourceFingerprint)throw Error(translate('z4k'));
-    const ok=await runDurablePages(first,conn,summary,config,{query,fetcher,stop,progress:moduleProgress,onExport,save:()=>publish(),runId:ledger.id,windowProof,orderGuard});
-    summary.state=ok?(summary.review?'review':'complete'):'interrupted';
-    if(!ok){report.state=stop()?'paused':'interrupted';await publish();break;}
+    if(page===1&&firstSourceFingerprint&&first.sourceFingerprint!==firstSourceFingerprint)throw sourceWindowChanged();
+    ok=await runDurablePages(first,conn,summary,config,{query,fetcher,stop,progress:moduleProgress,onExport,save:()=>publish(),runId:ledger.id,windowProof,orderGuard});
    }
+   summary.state=ok?(summary.review||catalog&&summary.auditMissing?'review':'complete'):'interrupted';
+   if(!ok){report.state=stop()?'paused':'interrupted';await publish();break;}
    await publish();
   }
   if(report.state==='running'&&productAudit){
@@ -397,7 +397,7 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
    try{
     if(!stop()){
      const finalWindow=sourceWindows(conn,config,fetcher,stop,onSourceProgress);
-     for(const row of windows)if((await finalWindow(row.entity)).fingerprint!==row.windowFingerprint)throw Error(translate('z4k'));
+     for(const row of windows)if((await finalWindow(row.entity)).fingerprint!==row.windowFingerprint)throw sourceWindowChanged();
      const audited=audit?.orderAuditFingerprint&&audit.state==='complete'&&audit.verified===audit.total;
      if(!stop()&&!config.demo&&orders?.state==='complete'&&orders.processed&&!audited){
       const windowProof=await finalWindow('orders');

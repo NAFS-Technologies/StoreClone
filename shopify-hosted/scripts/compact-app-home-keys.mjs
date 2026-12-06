@@ -18,6 +18,8 @@ const sharedNames=[
  'defaultPhoneNumber getDerivedStateFromProps fields billingAddress addresses refund_archive label blogHandle contentType'
 ].join(' ').split(' ');
 const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ$_';
+// Pool the two longer nullish expressions without changing their types.
+const nullishValues=[['void 0','Ω'],['null','Δ']];
 const parseOptions={ecmaVersion:'latest'};
 
 function walk(node,visit,parent){
@@ -38,6 +40,11 @@ function internableKey(node,parent){
  if(node.type==='MemberExpression'&&!node.computed&&node.property.type==='Identifier')return node.property.name;
  if(node.type==='Property'&&!node.computed&&!node.method&&node.kind==='init'&&node.key.type==='Identifier')return node.key.name;
  if(isStringExpression(node,parent))return node.value;
+}
+
+function nullishValue(node){
+ if(node.type==='Literal'&&node.value===null)return 'null';
+ if(node.type==='UnaryExpression'&&node.operator==='void'&&node.argument.type==='Literal'&&node.argument.value===0)return 'void 0';
 }
 
 function compactMap(map,edits){
@@ -71,16 +78,28 @@ export function compactAppHomeKeys(code,map){
   if(weights.has(key))weights.set(key,weights.get(key)+key.length-3);
  });
  // Keeping low-weight names literal reduces the Brotli payload.
- const aliases=new Map([...weights].filter(([,weight])=>weight>=72)
+ const aliases=new Map([...weights].filter(([,weight])=>weight>=40)
   .sort((a,b)=>b[1]-a[1]).map(([key],index)=>[key,candidates[index]]));
  if(!aliases.size)return {code,map};
  const offset=body.body.find(node=>!node.directive)?.start;
  if(offset===undefined)return {code,map};
+ const nullishAliases=new Map(nullishValues.filter(([,alias])=>!names.has(alias)));
+ const usedNullish=new Set();
  const updates=[];
  const replace=(start,end,text)=>updates.push({start,end,text});
  walk(ast,(node,parent)=>{
   const alias=aliases.get(internableKey(node,parent));
-  if(!alias)return;
+  if(!alias){
+   if(parent?.type==='UnaryExpression'&&parent.operator==='delete')return;
+   const value=nullishValue(node),name=nullishAliases.get(value);
+   if(name){
+    const {start,end}=node;
+    const before=/[$\w]/.test(code[start-1])?' ':'',after=/[$\w]/.test(code[end])?' ':'';
+    replace(start,end,before+name+after);
+    usedNullish.add(value);
+   }
+   return;
+  }
   if(node.type==='MemberExpression'){
    const {start,end}=node.property;
    if(code[start-1]==='.')replace(start-(code[start-2]==='?'?0:1),end,'['+alias+']');
@@ -95,7 +114,9 @@ export function compactAppHomeKeys(code,map){
  });
  const aliasNames=[...aliases.values()],aliasKeys=[...aliases.keys()];
  const declaration='const ['+aliasNames.join(',')+']='+JSON.stringify(aliasKeys.join('|'))+'.split("|");';
- const edits=[{start:offset,end:offset,text:declaration},...updates.sort((a,b)=>a.start-b.start)];
+ const constants=[...nullishAliases].filter(([value])=>usedNullish.has(value));
+ const constantsDeclaration=constants.length?'const '+constants.map(([value,name])=>name+'='+value).join(',')+';':'';
+ const edits=[{start:offset,end:offset,text:declaration+constantsDeclaration},...updates.sort((a,b)=>a.start-b.start)];
  let cursor=0;
  const chunks=[];
  for(const {start,end,text} of edits){
@@ -117,7 +138,25 @@ export function compactAppHomeKeys(code,map){
  assert.equal(init.callee.property.name,'split');
  assert.deepEqual(init.arguments.map(node=>node.value),['|']);
  assert.deepEqual(init.callee.object.value.split('|'),aliasKeys);
+ const nullish=new Map();
+ if(constants.length){
+  const [declaration]=bindings.splice(first,1);
+  assert.equal(declaration.kind,'const');
+  assert.equal(declaration.declarations.length,constants.length);
+  for(const [index,{id,init}] of declaration.declarations.entries()){
+   const [value,name]=constants[index];
+   assert.equal(id.name,name);
+   assert.equal(nullishValue(init),value);
+   nullish.set(name,init);
+  }
+ }
  walk(roundTrip,node=>{
+  if(node.type==='Identifier'&&nullish.has(node.name)){
+   const original=nullish.get(node.name);
+   delete node.name;
+   Object.assign(node,original);
+   return;
+  }
   const field=node.type==='MemberExpression'?'property':node.type==='Property'?'key':null;
   if(field&&node.computed&&node[field].type==='Identifier'){
    const key=originals.get(node[field].name);

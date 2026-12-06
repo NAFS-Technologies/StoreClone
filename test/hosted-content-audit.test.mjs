@@ -78,7 +78,8 @@ test('audits native fields, target blog placement, and legacy or unsupported Wor
   const source = fixture({
     pages: [home, wp(2, 'cart'), secret, policy, wp(5, 'contact-us', {title: {rendered: 'Contact Us'}}),
       wp(6, 'missing'), wp(7, 'builder', {content: {rendered: '<p>[woocommerce_checkout]</p>'}}),
-      wp(8, 'same-slug'), wp(9, 'same-slug'), wp(10, 'embed', {content: {rendered: '<p>Video</p><iframe src="https://youtube.com/embed/testing"></iframe>'}})],
+      wp(8, 'same-slug'), wp(9, 'same-slug'), wp(10, 'embed', {content: {rendered: '<p>Video</p><iframe src="https://youtube.com/embed/testing"></iframe>'}}),
+      wp(104652, 'communication-preferences', {content: {rendered: '<p>[automatewoo_communication_preferences]</p>\n'}})],
     posts: [wp(1, 'guide'), wp(2, 'different-blog'), wp(3, 'collision')],
     nativePages: [native('Page', 4, 'shipping', {title: 'Shipping & returns', isPublished: false, templateSuffix: 'alternate'}),
       native('Page', 5, 'contact'), native('Page', 8, 'same-slug'), native('Page', 10, 'embed'), native('Page', 15, 'shopify-only')],
@@ -87,7 +88,7 @@ test('audits native fields, target blog placement, and legacy or unsupported Wor
       native('Article', 13, 'collision'), native('Article', 14, 'collision', {blog: extra})],
   });
   const result = await readContentAudit(conn, shop.myshopifyDomain, {...source, blogHandle: 'journal'});
-  assert.deepEqual(result.sourceCounts, {pages: 10, posts: 3});
+  assert.deepEqual(result.sourceCounts, {pages: 11, posts: 3});
   assert.deepEqual(result.destinationCounts, {pages: 5, blogs: 2, posts: 4});
   const page = id => result.rows.find(r => r.record === 'page' && r.source_id === id);
   const post = id => result.rows.find(r => r.record === 'post' && r.source_id === id);
@@ -100,6 +101,8 @@ test('audits native fields, target blog placement, and legacy or unsupported Wor
   assert.deepEqual([page(5).match, page(6).match, page(7).match, page(8).match, page(9).match],
     ['ambiguous', 'missing', 'unsupported', 'ambiguous', 'ambiguous']);
   assert.deepEqual([page(10).body_match, page(10).inline_media_match], ['unverified', 'unsupported']);
+  assert.equal(page(104652).match, 'unsupported');
+  assert.match(page(104652).reason, /shortcode/);
   assert.deepEqual([post(1).summary_match, post(1).blog_match, post(2).blog_match, post(3).match],
     ['different', 'matched', 'different', 'ambiguous']);
   assert.equal(result.rows.find(row => row.destination_handle === 'shopify-only').match, 'destination_only');

@@ -90,7 +90,8 @@ export async function createReadyMedia(input,query,stagedUrl,fetcher=fetch){
   if(node?.id!==id)throw Error(translate('q2d'));
   return node;
  };
- for(let i=0;i<8&&(file.fileStatus==='UPLOADED'||file.fileStatus==='PROCESSING'||file.status==='PROCESSING'||file.status==='UPLOADED');i++){
+ const processing=status=>status==='UPLOADED'||status==='PROCESSING';
+ for(let i=0;i<8&&(processing(file.fileStatus)||processing(file.status));i++){
   await sleep(Math.min(500*2**i,4000));
   file=await read();
  }

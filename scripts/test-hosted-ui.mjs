@@ -1123,7 +1123,7 @@ try{
          return new Response(JSON.stringify([detail]),{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
        }
        if(!fields&&['74','73,74'].includes(include)){
-         const detail={...absent,total_tax:'0.00',shipping_total:'0.00',discount_total:'0.00',
+         const detail={...absent,customer_id:0,total_tax:'0.00',shipping_total:'0.00',discount_total:'0.00',
           line_items:[{id:130,product_id:0,variation_id:0,name:'Fixture guest item',quantity:1,total:'5.00',subtotal:'5.00',total_tax:'0.00'}]};
          if(fault==='totals'){
            detail.total_tax='1.00';

@@ -1,5 +1,6 @@
 import {translate} from './i18n.js';
 import {sourceIdentity} from './values.js';
+import {applyCatalogFields} from './catalog.js';
 export function matches(row,query){
  const q=String(query||'').trim().toLowerCase();
  return !q||[row.title,row.handle,row.input?.vendor,row.input?.productType,row.issue,...(row.input?.variants||[]).map(v=>v.inventoryItem?.sku)].some(v=>String(v||'').toLowerCase().includes(q));
@@ -29,12 +30,9 @@ export function transformPlan(plan,{markup=0,vendor='',type='',fields={},suggest
  const products=plan.products.map(r=>{
    if(!r.input)return r;
    const input={...r.input,variants:r.input.variants?.map(v=>({...v}))};
-   if(fields.description===false)delete input.descriptionHtml;
-   if(fields.vendor===false)delete input.vendor;
-   else if(vendor||maps.vendor.has(input.vendor))input.vendor=vendor||maps.vendor.get(input.vendor);
+   if(fields.vendor!==false&&(vendor||maps.vendor.has(input.vendor)))input.vendor=vendor||maps.vendor.get(input.vendor);
    if(type||maps.productType.has(input.productType))input.productType=type||maps.productType.get(input.productType);
-   if(fields.tags===false)delete input.tags;
-   if(fields.images===false){delete input.files;for(const v of input.variants||[])delete v.file;}
+   applyCatalogFields(input,fields);
    if(multiplier!==1)for(const v of input.variants||[])for(const k of ['price','compareAtPrice'])if(v[k]!=null){
      const n=Number(v[k])*multiplier;if(!Number.isFinite(n)||n<0||n>999999999)return {...r,input:undefined,issue:translate('tx')};
      v[k]=n.toFixed(2);
