@@ -1418,6 +1418,9 @@ async function action(plan,row,query,fetcher,preview){
   const guest=customerWitnessTarget&&plan.options?.exactOrderPilot&&p.sourceCustomerId===null?await historicalGuestContact(p,query):null;
   const {id:customer,state:customerState}=customerWitnessTarget&&guest?{id:null}:
    await (customerWitnessTarget&&plan.options?.exactOrderPilot?historicalPilotCustomer:historicalCustomer)(p,plan.origin,query);
+  const savedRoles=customerWitnessTarget&&typeof customerState==='object';
+  // Detached creation can drop a lone billing address, which Shopify cannot update later.
+  if(savedRoles&&!p.input.shippingAddress)throw review(translate('z1g'));
   if(customerWitnessTarget&&plan.options?.exactOrderPilot){
    const proof=await fingerprint([customer,customerState??guest?.state??null]);
    if(preview){
@@ -1440,9 +1443,13 @@ async function action(plan,row,query,fetcher,preview){
    const result=checked(await query('mutation HistoryOrderCreate($order:OrderCreateOrderInput!,$options:OrderCreateOptionsInput){orderCreate(order:$order,options:$options){order{id sourceIdentifier customer{id}} userErrors{field}}}',{order:customerWitnessTarget?projectOrderDistricts(submitted):submitted,options:{inventoryBehaviour:'BYPASS',sendReceipt:false,sendFulfillmentReceipt:false}}),'orderCreate','order');
    if(customerState){
     if(result.customer!==null||result.sourceIdentifier!==tag)throw Error(translate('z11'));
-    if(customerWitnessTarget&&typeof customerState==='object')await verifySavedBuyerState(p,query,customerState);
+    if(savedRoles){
+     const detached=await orderMoneyCheck(query,result.id);
+     if(detached.customer!==null||!auditFieldsMatch(orderDetailChecks(submitted,detached)))throw Error(translate('z1g'));
+     await verifySavedBuyerState(p,query,customerState);
+    }
     await attachHistoricalCustomer(result.id,customer,order,query);
-    if(customerWitnessTarget&&typeof customerState==='object'){
+    if(savedRoles){
      await verifySavedBuyerState(p,query,customerState);
     }else if(orderCustomerState(await readCustomerProfile(customer,query))!==customerState)throw Error(CUSTOMER_REVIEW);
    }

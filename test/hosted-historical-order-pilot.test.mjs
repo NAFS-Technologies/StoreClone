@@ -79,7 +79,7 @@ function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},afterCreate=()=>{
     customAttributes:order.customAttributes,customer:null,email:order.email,phone:order.phone,
     billingAddress:order.billingAddress,shippingAddress:order.shippingAddress,
     lineItems:page(lines),shippingLines:page([]),discountCodes:[]});
-   afterCreate();
+   afterCreate(destination.at(-1));
    return {orderCreate:{order:{id,sourceIdentifier:order.sourceIdentifier,customer:null},userErrors:[]}};
   }
   if(op==='LinkImportedOrderCustomer'){
@@ -502,7 +502,7 @@ async function registeredSavedPhone({override=()=>{},afterClaim=()=>{},afterCrea
    [['billing',billing],['shipping',shipping]].map(async([role,address])=>[role,await sha256(utf8(addressKey(address)))]))}}};
  const other={id:'gid://shopify/Customer/20',tags:[],defaultPhoneNumber:null};
  const searchResults=[buyer,other];
- const run=fixture({customerSearch:searchResults,afterClaim:()=>afterClaim(buyer),afterCreate:()=>afterCreate(buyer),registeredOwners(vars){
+ const run=fixture({customerSearch:searchResults,afterClaim:()=>afterClaim(buyer),afterCreate:order=>afterCreate(buyer,order),registeredOwners(vars){
   assert.equal(vars.sourceId,'19');
   const result={sourceOwner:structuredClone(buyer),emailOwner:{id},tagOwners:page([{id}]),billingOwner:null,shippingOwner:null};
   override(result,buyer);
@@ -557,6 +557,27 @@ test('a saved historical buyer role changed under the claim blocks creation',asy
  assert.equal(preview.rows[0].status,'ready');
  assert.equal((await run.apply(preview,[41])).results[0].status,'held');
  assert.equal(run.creates.length,0);
+});
+
+test('a saved-role historical order with only a billing address holds before creation',async()=>{
+ const {run}=await registeredSavedPhone();
+ run.orders[0].shipping={};
+ assert.equal((await run.preview([41])).rows[0].status,'held');
+ assert.ok(run.calls.includes('ExactHistoricalRegisteredContacts'));
+ assert.equal(run.creates.length,0);
+ assert.equal(run.fields.size,0);
+});
+
+test('a dropped detached billing address blocks association and contact restoration',async()=>{
+ const {run}=await registeredSavedPhone({afterCreate:(_buyer,order)=>{order.billingAddress=null;}});
+ const preview=await run.preview([41]);
+ assert.equal(preview.rows[0].status,'ready');
+ assert.equal((await run.apply(preview,[41])).results[0].status,'held');
+ assert.equal(run.creates.length,1);
+ assert.equal(run.destination[0].customer,null);
+ assert.equal(run.calls.includes('LinkImportedOrderCustomer'),false);
+ assert.equal(run.calls.includes('RestoreImportedOrderContact'),false);
+ assert.equal(JSON.parse(run.fields.get('history_pending_v1').value).pending.entity,'orders');
 });
 
 test('a saved buyer role lost during detached creation blocks order association and contact restoration',async()=>{
