@@ -1513,6 +1513,11 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
  }
  const paceOrders=plan.entity==='orders'&&(shop.plan?.partnerDevelopment||/trial/i.test(shop.plan?.displayName||''));
  let lock=await readHistoryLock(query);if(lock.pending)throw Error(translate('z1q'));
+ const orderPilot=customerWitnessTarget&&plan.options?.exactOrderPilot;
+ const beforeWrite=async(...args)=>{
+  try{await plan.beforeAdditionalMutation(...args)}
+  catch{throw mutationHeld('z4z')}
+ };
  if(standaloneAdditional&&customerWitnessTarget&&linkedCollectionWrite!==undefined){
   if(!linkedCollectionWrite){
    if(stop())return [];
@@ -1575,10 +1580,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
      const linkedWrite=customerWitnessTarget&&collectionMerge&&plan.options?.linkedCollectionMembers===true&&row.payload?.missing?.length;
      if(customerWitnessTarget&&(exactWrite||linkedWrite||exactRecords)){
       if(exactRecords&&stop())throw mutationHeld('y1t');
-      if(plan.beforeAdditionalMutation){
-       try{await plan.beforeAdditionalMutation()}
-       catch{throw mutationHeld('z4z')}
-      }
+      if(plan.beforeAdditionalMutation)await beforeWrite();
      }
      if(customerWitnessTarget&&exactWrite){
       const {id,sourceId,origin}=row.payload;
@@ -1599,10 +1601,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
      if(customerWitnessTarget&&exactRecords&&stop())throw mutationHeld('y1t');
      if(recheck&&(row.skip||remembered&&!collectionMerge)&&write)throw review(translate(recheck));
      if(write){
-      if(customerWitnessTarget&&!exactWrite&&!linkedWrite&&!exactRecords&&plan.beforeAdditionalMutation){
-       try{await plan.beforeAdditionalMutation()}
-       catch{throw mutationHeld('z4z')}
-      }
+      if(customerWitnessTarget&&!orderPilot&&!exactWrite&&!linkedWrite&&!exactRecords&&plan.beforeAdditionalMutation)await beforeWrite();
       if(customerWitnessTarget&&(exactWrite||linkedWrite)&&stop())throw mutationHeld('y1t');
       let stagedUrl;
       if(!productLinkOnly&&plan.entity==='media'){
@@ -1611,6 +1610,7 @@ export async function executeAdditional(plan,{query=adminQuery,fetcher=fetch,sou
       }
       // Shopify limits order creation to five per minute on development and trial stores.
       if(paceOrders&&lock.orderAt){const wait=12500-Math.max(0,Date.now()-lock.orderAt);if(wait>0)await sleep(wait);}
+      if(customerWitnessTarget&&orderPilot&&plan.beforeAdditionalMutation)await beforeWrite(lock);
       attempted=true;
       created=await write(stagedUrl);
      }

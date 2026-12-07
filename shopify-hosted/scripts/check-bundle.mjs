@@ -175,7 +175,7 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
   sourceMap:{content:optimized.map,filename}
  });
  const output={code:optimizedBundle.code,map:JSON.parse(optimizedBundle.map)};
- const {code,map}=appHome?compactAppHomeKeys(output.code,output.map):output;
+ const {code,map}=appHome||handle==='additional-data-action'?compactAppHomeKeys(output.code,output.map):output;
  const mutations=new Set();
  for(const token of tokenizer(code,{ecmaVersion:'latest'})){
   if(token.type.label!=='string'&&token.type.label!=='template')continue;

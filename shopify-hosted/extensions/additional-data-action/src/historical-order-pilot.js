@@ -2,6 +2,7 @@ import {adminQuery} from '../../app-home/src/admin.js';
 import {executeAdditional, readHistoryLock, scanAdditional, verifyAccess, verifyAdditionalSource} from '../../app-home/src/additional.js';
 import {validBangladeshDistrict} from '../../app-home/src/customer-districts.js';
 import {readRunLedger} from '../../app-home/src/run-ledger.js';
+import {createShopifyOrderMarkerGuard} from '../../app-home/src/shopify-order-markers.js';
 import {readState, unfinished} from '../../app-home/src/state.js';
 import {positiveId, sameJson} from '../../app-home/src/values.js';
 import {connection} from '../../app-home/src/woo.js';
@@ -80,10 +81,10 @@ function scopedFetcher(conn, ids, fetcher, stop) {
   };
 }
 
-async function scan(conn, ids, {query,fetcher,stop}) {
+async function scan(conn, ids, {query,fetcher,stop,orderGuard}) {
   checkStop(stop);
   try {
-    const plan=await scanAdditional(conn,{entity:'orders',authorized:true,crossCheck:true,expectedTotal:ids.length,stop,
+    const plan=await scanAdditional(conn,{entity:'orders',authorized:true,crossCheck:true,expectedTotal:ids.length,stop,orderGuard,
       options:{exactOrderPilot:true}},query,fetcher);
     if(plan.records.length!==ids.length||plan.records.some((row,i)=>row.position!==i+1||row.payload&&row.sourceId!==ids[i])) throw changed();
     return plan;
@@ -183,22 +184,37 @@ export async function applyHistoricalOrders(preview, conn, {
   if(history.ownerId!==saved.ownerId)throw changed();
   if(history.pending)throw Error('Reconcile the previous uncertain write before importing exact orders.');
 
+  let count;
+  const orderGuard=createShopifyOrderMarkerGuard({shop:saved.plan.shop,stop,verifyAtStart:false,query:async(...args)=>{
+    const data=await query(...args);
+    count??=data.ordersCount?.count;
+    return data;
+  }});
   const transport=scopedFetcher(source,saved.ids,fetcher,stop);
-  const current=await scan(source,saved.ids,{query,fetcher:transport,stop});
+  const current=await scan(source,saved.ids,{query,fetcher:transport,stop,orderGuard});
   if(!sameJson(shopOf(current.shop),shopOf(saved.plan.shop))||current.sourceFingerprint!==saved.plan.sourceFingerprint||
      !sameJson(current.sourceChecks,saved.plan.sourceChecks))throw changed();
   const records=current.records.filter(row=>selection.has(row.sourceId));
   if(records.length!==ids.length||records.some(row=>previewStatus(row)==='held'||
      !row.skip&&!sameJson(destinationProof(row),destinationProof(saved.ready.get(row.sourceId)))))throw changed();
 
-  const beforeAdditionalMutation=async()=>{
+  let completed=[], verified;
+  // The confirmation's first census is rechecked inside the history claim.
+  const claimedGuard={async lookup(...args){
+    await (verified??=orderGuard.verify());
+    return orderGuard.lookup(...args);
+  }};
+  const beforeAdditionalMutation=async lock=>{
     await verifyAdditionalSource(current,source,transport,undefined,stop);
     await ensureWritable(query,saved,stop);
+    const {ordersCount,currentAppInstallation}=await query('query ExactHistoricalOrderSubmitFence{ordersCount(limit:null){count precision} currentAppInstallation{id metafield(namespace:"storeclone",key:"history_pending_v1"){compareDigest}}}');
+    if(ordersCount?.precision!=='EXACT'||ordersCount.count!==count+completed.filter(row=>row.status==='created').length||
+       currentAppInstallation?.metafield?.compareDigest!==lock.compareDigest)throw changed();
+    checkStop(stop);
   };
-  let completed=[];
   let interrupted=false;
   try {
-    completed=await executeAdditional({...current,records,beforeAdditionalMutation},{query,fetcher:transport,sourceConnection:source,
+    completed=await executeAdditional({...current,records,beforeAdditionalMutation},{query,fetcher:transport,sourceConnection:source,orderGuard:claimedGuard,
       confirmed:true,stop,progress:rows=>{completed=rows;progress(rows.length,records.length);}});
   } catch {
     if(!completed.length){checkStop(stop);throw changed();}

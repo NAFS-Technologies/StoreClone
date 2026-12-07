@@ -3,6 +3,7 @@ import test from 'node:test';
 import {applyHistoricalOrders, parseHistoricalOrderIds, previewHistoricalOrders} from '../shopify-hosted/extensions/additional-data-action/src/historical-order-pilot.js';
 import {normalizeOrder} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
 import {customerSourceTag} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
+import {fingerprint} from '../shopify-hosted/extensions/app-home/src/values.js';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 import {shopifyOrderIndexFixture} from './helpers/shopify-order-index-fixture.mjs';
 
@@ -31,6 +32,8 @@ function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},atFinalScope=()=>
   if(op==='HistoryPermissions'&&JSON.parse(fields.get('history_pending_v1')?.value??'null')?.pending) atFinalScope();
   const install={id:installationId,accessScopes:['write_customers','write_orders','read_all_orders'].map(handle=>({handle}))};
   if(op==='ReadAppField')return {currentAppInstallation:{...install,metafield:fields.get(vars.key)??null}};
+  if(op==='ExactHistoricalOrderSubmitFence')return {shop:destinationShop,ordersCount:{count:destination.length,precision:'EXACT'},
+   currentAppInstallation:{...install,metafield:fields.get('history_pending_v1')??null}};
   if(op==='HistoryPermissions')return {shop:destinationShop,currentAppInstallation:install};
   const index=shopifyOrderIndexFixture(document,vars,destinationShop,destination);
   if(index)return index;
@@ -139,6 +142,56 @@ test('exact preview writes nothing, confirmation creates only a selected order a
  await assert.rejects(run.apply(preview,[41]),/current exact order preview/);
  assert.deepEqual((await run.preview([42])).rows,[{sourceId:42,status:'already_present'}]);
  assert.equal(run.creates.length,1);
+});
+
+test('exact historical confirmation shares two native census passes across the claim',async()=>{
+ const run=fixture(),preview=await run.preview([41,42]);
+ const marker=op=>op==='StoreCloneOrderMarkerPage';
+ assert.equal(run.calls.filter(marker).length,2);
+ const start=run.calls.length;
+ const result=await run.apply(preview,[41,42]);
+ const calls=run.calls.slice(start),claim=calls.indexOf('WriteAppField');
+ assert.equal(calls.slice(0,claim).filter(marker).length,1);
+ assert.equal(calls.slice(claim).filter(marker).length,1);
+ assert.equal(calls.filter(op=>op==='ExactHistoricalOrderSubmitFence').length,2);
+ assert.deepEqual(result.counts,{created:2,alreadyPresent:0,held:0,notAttempted:0});
+ assert.equal(run.destination.filter(row=>row.customer===null).length,2);
+ assert.equal((await run.preview([41])).rows[0].status,'already_present');
+ assert.equal(run.creates.length,2);
+});
+
+test('exact historical confirmation holds a same-count marker added while the claim starts',async()=>{
+ const tag='scwoo-'+(await fingerprint([conn.url,'orders',41])).slice(0,48);
+ const native={id:'gid://shopify/Order/9',name:'#9',tags:[],sourceIdentifier:null,updatedAt:time};
+ const run=fixture({afterClaim:()=>{native.tags=[tag];}});
+ run.destination.push(native);
+ const preview=await run.preview([41]);
+ const start=run.calls.length;
+ const result=await run.apply(preview,[41]);
+ assert.deepEqual(result.counts,{created:0,alreadyPresent:0,held:1,notAttempted:0});
+ assert.equal(run.calls.slice(start).filter(op=>op==='StoreCloneOrderMarkerPage').length,2);
+ assert.equal(run.creates.length,0);
+});
+
+test('exact historical confirmation fences a late concurrent create or manual claim removal',async t=>{
+ for(const event of ['order count increased','claim cleared'])await t.test(event,async()=>{
+  let run;
+  run=fixture({atFinalScope:()=>{
+   if(event==='claim cleared')run.fields.delete('history_pending_v1');
+   else run.destination.push({id:'gid://shopify/Order/9',name:'#9',tags:[],sourceIdentifier:null,updatedAt:time});
+  }});
+  const preview=await run.preview([41]);
+  await assert.rejects(run.apply(preview,[41]),/could not be verified/);
+  assert.equal(run.creates.length,0);
+ });
+});
+
+test('the shared census retains the under-claim WooCommerce fingerprint recheck',async()=>{
+ let run;
+ run=fixture({afterClaim:()=>{run.orders[0].customer_note='Changed after the first confirmation pass';}});
+ await assert.rejects(run.apply(await run.preview([41]),[41]),/could not be verified/);
+ assert.equal(run.creates.length,0);
+ assert.equal(JSON.parse(run.fields.get('history_pending_v1').value).pending,null);
 });
 
 test('exact preview shows only ordered source quantities, subtotals and planned variant IDs',async()=>{
