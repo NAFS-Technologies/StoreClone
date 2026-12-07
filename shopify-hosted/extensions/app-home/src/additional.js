@@ -6,7 +6,7 @@ import {fingerprint,customerSourceTag,deltaEntities} from './run-ledger.js';
 import {developmentRepairs,lifecycleAction} from './order-lifecycle.js';
 import {orderSourceMatch,reconcileHistoricalOrder} from './order-reconcile.js';
 import {historicalLineProperties,orderAmountsMatch,orderMetadataChecks,orderMoneyMatches,orderRefundsMatch,orderTransactionsMatch} from './order-amounts.js';
-import {archivedOrderLineIdentity,readArchivedOrderReceipts} from './order-archive-receipts.js';
+import {archivedOrderLineIdentity,readArchivedLinkedVariant,readArchivedOrderReceipts} from './order-archive-receipts.js';
 import {createReadyMedia,imageFilename,mediaFiles,readyMedia,stageMedia,wordPressMediaFiles} from './media.js';
 import {contentFieldsMatch,contentMatch,readContentIndex,wordpressTitle} from './content-reconcile.js';
 import {couponAction,couponOwnerTags,sameScopedItems,valueEqual} from './coupon-sync.js';
@@ -940,11 +940,24 @@ async function auditOrderDifference(plan,p,actual,tag,query,checks,details,conta
   if(Array.isArray(lines))lines=ORDER_VARIANT_REVIEW;
   archived=await readArchivedOrderReceipts({...source,actual,tag,origin:plan.origin,mapping:plan.mapping,query},p.lineItems).catch(()=>null);
   if(archived){
+   archived.linkedChecks=[];
+   archived.identities=new Map(archived.archive);
+   for(const [index,link] of archived.linked){
+    const line=p.lineItems[index],mapping=plan.mapping?.get(wooProductKey(plan.origin,line.sourceProductId));
+    if(line.sourceVariationId&&!mapping?.orderVariants?.has(line.sourceVariationId)){
+     const recorded=await readArchivedLinkedVariant(link,line,plan.origin,source.read,query).catch(()=>null);
+     if(recorded){
+      archived.resolved.set(index,recorded.line);
+      archived.identities.set(String(link.sourceOrderItemId),recorded.proof);
+      archived.linkedChecks.push(recorded.verify);
+     }
+    }
+   }
    const ordinary=p.lineItems.filter((_,index)=>!archived.resolved.has(index));
    const resolved=await historicalLines(plan,ordinary,query,checks).catch(()=>null);
    let next=0;
    const combined=resolved&&p.lineItems.map((_,index)=>archived.resolved.get(index)??resolved[next++]);
-   if(combined&&[...archived.linked].every(([index,id])=>combined[index]?.variantId===id)){
+   if(combined&&[...archived.linked].every(([index,link])=>combined[index]?.variantId===link.variant)){
     lines=combined;
     checks.catalog_source_link_match||='matched';
     delete checks.catalog_mapping_issue;
@@ -959,9 +972,10 @@ async function auditOrderDifference(plan,p,actual,tag,query,checks,details,conta
  if(check('',auditFieldsMatch(details??orderDetailChecks(p.input,actual))))return difference;
  const comparable=mapped?lines:p.lineItems.map(line=>({...line,properties:historicalLineProperties(line)}));
  let amountsMatch=await orderAmountsMatch(actual,p.input,comparable,query,p.couponCodes,checks,p.lineNetTotals,
-  orderAuditTarget&&archived?(line,native)=>archivedOrderLineIdentity(line,native?line.customAttributes:line.properties,native?'key':'name',archived.archive,native):undefined).catch(()=>false);
+  orderAuditTarget&&archived?(line,native)=>archivedOrderLineIdentity(line,native?line.customAttributes:line.properties,native?'key':'name',archived.identities,native):undefined).catch(()=>false);
  if(orderAuditTarget&&archived){
   if(amountsMatch)amountsMatch=await archived.verify().catch(()=>false);
+  if(amountsMatch)for(const verify of archived.linkedChecks)if(!await verify().catch(()=>false)){amountsMatch=false;break;}
   if(amountsMatch)plan.archivedProofs.set(source.raw.id,archived.catalog);
   else checks.catalog_source_link_match='review';
  }

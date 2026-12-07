@@ -1,5 +1,6 @@
 import {historicalLines, orderProductMappings} from '../../app-home/src/additional.js';
 import {readOrderCatalog} from '../../app-home/src/admin.js';
+import {archivedOrderItemId,archivedOrderLineIdentity,readArchivedLinkedVariant,readArchivedOrderReceipts} from '../../app-home/src/order-archive-receipts.js';
 import {cents} from '../../app-home/src/history-normalize.js';
 import {orderSourceMatch} from '../../app-home/src/order-reconcile.js';
 import {boundedText, fingerprint, positiveId, text} from '../../app-home/src/values.js';
@@ -11,9 +12,12 @@ const VARIANT_ID = /^gid:\/\/shopify\/ProductVariant\/[1-9]\d*$/;
 const LINES = `query ImportedOrderLineEvidence($id:ID!,$after:String) {
   order(id:$id) {
     id updatedAt tags sourceIdentifier cancelledAt
+    parentReceiptType:metafield(namespace:"$app",key:"woo_order_parent_only_items"){type}
+    retiredReceiptType:metafield(namespace:"$app",key:"woo_order_retired_items"){type}
     lineItems(first:40,after:$after) {
       nodes {
         id title sku quantity currentQuantity requiresShipping variant{id} customAttributes{key value}
+        product{id metafield(namespace:"$app",key:"storeclone_source_identity"){value}}
         originalTotalSet{shopMoney{amount currencyCode}}
         discountAllocations{allocatedAmountSet{shopMoney{amount currencyCode}}}
         taxLines{priceSet{shopMoney{amount currencyCode}}}
@@ -52,7 +56,7 @@ export function pinOrderLineEvidence(query) {
 async function nativeLines(query, reference, verifySource) {
   const nodes = [], cursors = new Set(), ids = new Set();
   if (!Number.isFinite(Date.parse(reference.updatedAt))) throw Error();
-  let after = null, cancelled;
+  let after = null, cancelled, anchor;
   do {
     const {order} = await query(LINES,{id:reference.shopifyId,after});
     const page = order?.lineItems, more = page?.pageInfo?.hasNextPage, cursor = page?.pageInfo?.endCursor;
@@ -62,6 +66,7 @@ async function nativeLines(query, reference, verifySource) {
         after && cancelled !== order.cancelledAt || !Array.isArray(page?.nodes) || page.nodes.length > PAGE ||
         nodes.length + page.nodes.length > MAX_LINES || typeof more !== 'boolean' ||
         (more && (!page.nodes.length || typeof cursor !== 'string' || !cursor || cursors.has(cursor)))) throw Error();
+    if (!after) anchor = order;
     cancelled = order.cancelledAt;
     for (const line of page.nodes) {
       if (!LINE_ID.test(line?.id) || ids.has(line.id)) throw Error();
@@ -71,7 +76,7 @@ async function nativeLines(query, reference, verifySource) {
     after = more ? cursor : null;
     if (after) cursors.add(after);
   } while (after);
-  return {nodes, cancelled};
+  return {nodes, cancelled, anchor};
 }
 
 const nameOrSku = line => [line.sku || '', line.sku ? '' : line.title];
@@ -109,10 +114,11 @@ function sourceLines(order) {
     const title = boundedText(line.name), sku = boundedText(line.sku);
     const subtotal = cents(line.subtotal), total = cents(line.total), tax = cents(line.total_tax);
     if (total > subtotal || (!title && !sku)) throw Error();
-    const key = JSON.stringify([product,variation,quantity,...nameOrSku({title,sku}),subtotal]);
-    return {id,product,variation,quantity,title,sku,subtotal,discount:subtotal-total,tax,key};
+    return {id,product,variation,quantity,title,sku,subtotal,discount:subtotal-total,tax};
   });
 }
+const sourceKey = line => JSON.stringify([line.product,line.variation,line.quantity,...nameOrSku(line),line.subtotal]);
+const archivedKey = (key,item) => JSON.stringify([item,key]);
 
 function attributes(line) {
   const fields = ['WooCommerce product ID','WooCommerce variation ID','Original subtotal'];
@@ -129,7 +135,7 @@ function nativeKey(line) {
   const values = attributes(line);
   if (!values || !positiveId(line.quantity)) return null;
   const [product,variation,subtotal] = values;
-  const id = value => value==='' ? 0 : /^[1-9]\d*$/.test(value) && positiveId(Number(value)) ? Number(value) : null;
+  const id = value => value==='' || value==='0' ? 0 : /^[1-9]\d*$/.test(value) && positiveId(Number(value)) ? Number(value) : null;
   const productId = id(product), variationId = id(variation), original = money(()=>cents(subtotal));
   if (productId===null || variationId===null || original===null) return null;
   return JSON.stringify([productId,variationId,line.quantity,...nameOrSku({sku:text(line.sku),title:text(line.title)}),original]);
@@ -146,17 +152,36 @@ function group(rows,key) {
   return groups;
 }
 
-async function variantEvidence(source,line,plan,query) {
+async function variantEvidence(source,line,plan,query,read,receipt,sourceIndex,needsReceipt) {
   const actualVariant = nativeVariant(line);
-  const base = {actualVariant,variantStatus:'unverified'};
+  const base = {actualVariant,nativeProduct:line.product?.id,variantStatus:'unverified'};
+  if (needsReceipt && !receipt) return {...base,sourceLink:'review'};
+  const archived = receipt?.archive.get(String(source.id));
+  if (archived) {
+    try {
+      if (archivedOrderLineIdentity(line,line.customAttributes,'key',receipt.archive,true)!==String(source.id)) throw Error();
+      return {...base,variantStatus:'not_applicable',sourceLink:'matched',expectedProduct:archived.productId,
+        archiveLink:archived.productId?'parent_only':'retired_unlinked',shipping:archived.productId?'matched':''};
+    } catch { return {...base,variantStatus:'conflict',sourceLink:'review',expectedProduct:archived.productId}; }
+  }
   if (!source.product && !source.variation) return {...base,variantStatus:actualVariant?'conflict':line.variant===null?'not_applicable':'unverified'};
-  const checks = {};
+  const checks = {},recorded=receipt?.linked.get(sourceIndex);
+  const input={title:source.title,sku:source.sku,quantity:source.quantity,sourceProductId:source.product,
+    sourceVariationId:source.variation,originalSubtotal:String(source.subtotal/100)};
   try {
-    const [mapped] = await historicalLines(plan,[{
-      title:source.title,sku:source.sku,quantity:source.quantity,sourceProductId:source.product,
-      sourceVariationId:source.variation,originalSubtotal:String(source.subtotal/100),
-    }],query,checks);
+    let [mapped] = await historicalLines(plan,[input],query,checks).catch(()=>[]);
+    if(!mapped&&checks.catalog_mapping_issue==='source_variant_unverified'&&recorded){
+      const historical=await readArchivedLinkedVariant(recorded,input,plan.origin,read,query);
+      if(historical){
+        const id=String(recorded.sourceOrderItemId),proof=new Map([[id,historical.proof]]);
+        if(archivedOrderLineIdentity(line,line.customAttributes,'key',proof,true)!==id)throw Error();
+        mapped=historical.line;
+        checks.catalog_source_link_match='matched';
+      }
+    }
+    if(!mapped)return {...base,issue:checks.catalog_mapping_issue};
     if (!VARIANT_ID.test(mapped.variantId)) return base;
+    if (recorded&&recorded.variant!==mapped.variantId) return {...base,sourceLink:'review'};
     if (checks.catalog_source_link_match!=='matched') {
       return {...base,candidateVariant:mapped.variantId,sourceLink:checks.catalog_source_link_match};
     }
@@ -203,23 +228,43 @@ export async function reviewImportedOrderLines({rows,references,origin,shop,read
       result.push({...base,lines:nativeOnly(native.nodes,'source_lines_unverified')});
       continue;
     }
-    const sourceGroups = group(sources,line=>line.key), nativeGroups = group(native.nodes,nativeKey);
+    const needsReceipt=Boolean(native.anchor.parentReceiptType||native.anchor.retiredReceiptType);
+    const receipt=needsReceipt?await readArchivedOrderReceipts({raw:order,actual:native.anchor,tag:reference.tag,
+      origin,mapping,read,query:lineEvidence.readLines},sources.map(line=>({sourceProductId:line.product,sourceVariationId:line.variation,
+      originalSubtotal:String(line.subtotal/100)}))).catch(()=>null):null;
+    const expectedKey=line=>{
+      const archived=receipt?.archive.get(String(line.id));
+      const key=sourceKey(archived?{...line,product:archived.wooProductId,variation:archived.wooVariantId,sku:archived.wooSku}:line);
+      return archived?archivedKey(key,String(line.id)):key;
+    };
+    const observedKey=line=>{
+      const key=nativeKey(line);
+      if(!key||!receipt)return key;
+      try{
+        const item=archivedOrderItemId(line.customAttributes,'key');
+        return receipt.archive.has(item)?archivedKey(key,item):key;
+      }catch{return null;}
+    };
+    const orderIndexes = new Map(sources.map((line,index)=>[line.id,index]));
+    const sourceGroups = group(sources,expectedKey), nativeGroups = group(native.nodes,observedKey);
     const matched = new Set(), lines = [];
     const currency = order.currency===shop.currencyCode ? order.currency : '';
     const refunded = order.status==='refunded' || order.refunds?.length>0;
     for (const line of native.nodes) {
-      const key = nativeKey(line), candidates = sourceGroups.get(key) ?? [];
+      const key = observedKey(line), candidates = sourceGroups.get(key) ?? [];
       if (candidates.length!==1 || nativeGroups.get(key).length!==1) {
         lines.push(...nativeOnly([line],candidates.length?'ambiguous_line':'source_line_unverified'));
         continue;
       }
       const [source] = candidates;
       matched.add(source.id);
+      const archival=receipt?.archive.get(String(source.id));
       const subtotal=money(()=>nativeMoney(line.originalTotalSet,currency));
       const discount=money(()=>sum(line.discountAllocations,'allocatedAmountSet',currency));
       lines.push({
-        nativeId:line.id,sourceId:source.id,product:source.product,variation:source.variation,lineStatus:'matched',
-        ...await variantEvidence(source,line,plan,lineEvidence.read),
+        nativeId:line.id,sourceId:source.id,product:archival?.wooProductId??source.product,
+        variation:archival?.wooVariantId??source.variation,lineStatus:'matched',
+        ...await variantEvidence(source,line,plan,lineEvidence.read,read,receipt,orderIndexes.get(source.id),needsReceipt),
         currentQuantity:refunded ? '' : amountVerdict(line.currentQuantity,native.cancelled?0:source.quantity),
         subtotal:amountVerdict(subtotal,source.subtotal),
         discount:amountVerdict(discount,source.discount),
@@ -229,7 +274,7 @@ export async function reviewImportedOrderLines({rows,references,origin,shop,read
     }
     for (const source of sources) if (!matched.has(source.id)) {
       lines.push({sourceId:source.id,product:source.product,variation:source.variation,
-        lineStatus:nativeGroups.has(source.key)?'ambiguous_line':'destination_line_unverified',variantStatus:'unverified'});
+        lineStatus:nativeGroups.has(expectedKey(source))?'ambiguous_line':'destination_line_unverified',variantStatus:'unverified'});
     }
     result.push({...base,lines});
   }

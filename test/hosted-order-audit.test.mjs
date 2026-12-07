@@ -83,6 +83,7 @@ test('the order audit verifies existing parent-only and retired receipt lines', 
   const parent = {id:601,name:'Rose parent',sku:'ROSE',product_id:58,variation_id:0,
     quantity:1,total:'4.50',subtotal:'5.00',subtotal_tax:'0.00',total_tax:'0.00'};
   const retired = {...parent,id:602,name:'Retired shade',sku:'',product_id:88,variation_id:89,total:'9.00',subtotal:'10.00'};
+  const ordinary = {...parent,id:603,name:'Linked shade',sku:'LINKED',product_id:88,variation_id:90};
   const woo = {...order(4),customer_id:0,billing:{},status:'completed',total:'13.50',total_tax:'0.00',
     date_paid_gmt:'2020-01-01T01:01:00',date_completed_gmt:'2020-01-01T01:02:00',
     discount_total:'1.50',shipping_total:'0.00',coupon_lines:[{code:'archived-qa',discount:'1.50'}],line_items:[parent,retired]};
@@ -101,7 +102,7 @@ test('the order audit verifies existing parent-only and retired receipt lines', 
     parentReceipt:{type:'json',jsonValue:{version:1,parent_only_items:[{woo_line:parent,native_product_id:productId,native_variant_id:null,
       source_parent_identity:marker.value,source_current_parent_virtual:false}]}},
     retiredReceipt:{type:'json',jsonValue:{retired_items:[{woo_line:retired,source_catalog_evidence:'parent_wp_post_absent',woo_requires_shipping_recorded:false}]}}};
-  const rows = [parent,retired].map((line,index)=>({title:line.name,sku:line.sku,quantity:1,currentQuantity:1,
+  const rows = [parent,retired].map((line,index)=>({id:'gid://shopify/LineItem/'+(501+index),title:line.name,sku:line.sku,quantity:1,currentQuantity:1,
     product:index?null:{id:productId,metafield:marker},variant:null,requiresShipping:index===0,
     customAttributes:[...historicalLineProperties({sourceProductId:line.product_id,sourceVariationId:line.variation_id,originalSubtotal:line.subtotal})
       .map(({name:key,value})=>({key,value:key==='WooCommerce variation ID'&&!index?'0':value})),
@@ -109,10 +110,24 @@ test('the order audit verifies existing parent-only and retired receipt lines', 
     originalTotalSet:money(line.subtotal),discountAllocations:[{allocatedAmountSet:money(index?'1.00':'0.50')}],taxLines:[]}));
   const currentRetiredProduct={id:'gid://shopify/Product/88',handle:'returned',metafield:{value:JSON.stringify([conn.url,'woo:88'])}};
   let mode = 'verified', catalogReads = 0, retiredReads = 0, receiptReads = 0;
-  const wooSource = source([woo],orders=>mode.startsWith('retired REST alias')?orders.map(row=>({...row,line_items:[parent,
-    {...retired,product_id:0,variation_id:0,sku:null,subtotal:'10',subtotal_tax:'0',total:'9',total_tax:'0'}]})):orders);
+  const wooSource = source([woo],orders=>mode.startsWith('retired REST alias')||mode.startsWith('retired variation')?
+    orders.map(row=>({...row,line_items:[parent,{...retired,product_id:mode.startsWith('retired variation')?88:0,
+      variation_id:0,sku:mode==='retired variation wrong SKU'?'OTHER':mode.startsWith('retired variation')?'CURRENT-PARENT':null,
+      subtotal:'10',subtotal_tax:'0',total:'9',total_tax:'0'},...row.line_items.slice(2)]})):orders);
   const fetcher = (url,options) => {
     const {pathname,searchParams} = new URL(url);
+    if(mode.startsWith('retired variation')&&pathname.endsWith('/products/88/variations')){
+      const include=searchParams.get('include');
+      if(mode.startsWith('retired variation mixed')&&include!=='89,90'){
+        const primary={id:90,parent_id:88,sku:'LINKED',virtual:false,attributes:[{name:'Shade',option:'Rose'}]};
+        const variants=include==='90'?[primary]:[primary,{id:91,parent_id:88,sku:'OTHER',virtual:false,attributes:[]}];
+        return Response.json(variants,{headers:{'X-WP-Total':String(variants.length),'X-WP-TotalPages':'1'}});
+      }
+      assert.equal(searchParams.get('include'),'89,90');
+      assert.ok(searchParams.get('include_status').split(',').includes('trash'));
+      const variants=[{id:90,parent_id:88,status:'publish'},...(mode==='retired variation returned'?[{id:89,parent_id:88,status:'trash'}]:[])];
+      return Response.json(variants,{headers:{'X-WP-Total':String(variants.length),'X-WP-TotalPages':'1'}});
+    }
     if(mode==='receipt conflicts with current variant'&&pathname.endsWith('/products/88/variations'))return Response.json([
       {id:89,sku:'MAPPED',virtual:false,attributes:[{name:'Shade',option:'Rose'}]}],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
     if(!pathname.endsWith('/products'))return wooSource.fetcher(url,options);
@@ -121,6 +136,7 @@ test('the order audit verifies existing parent-only and retired receipt lines', 
     const nowMapped=mode==='receipt conflicts with current variant';
     const catalog = [{id:58,name:'Rose',slug:'rose',sku:'ROSE',type:nowMapped?'simple':'variable',virtual:false},
       ...(nowMapped?[{id:88,name:'Returned',slug:'returned',sku:'',type:'variable',virtual:false}]:[]),
+      ...(mode.startsWith('retired variation')?[{id:88,name:'Returned',slug:'returned',sku:'CURRENT-PARENT',type:'variable',virtual:false,variations:[90]}]:[]),
       ...(reappeared?[{id:88,name:'Returned',slug:'returned',sku:'',type:'simple',virtual:false}]:[])];
     const body = catalog.filter(product=>ids.includes(product.id));
     return Response.json(body,{headers:{'X-WP-Total':String(body.length),'X-WP-TotalPages':body.length?'1':'0'}});
@@ -129,7 +145,7 @@ test('the order audit verifies existing parent-only and retired receipt lines', 
     assert.match(document,/^query /);
     switch (document.match(/^query (\w+)/)[1]) {
       case 'HistoryPermissions': return {shop,currentAppInstallation:{accessScopes:permissions}};
-      case 'ProductHandles': return {products:list([product,...(mode==='receipt conflicts with current variant'?[currentRetiredProduct]:[]),...(mode==='catalog drift'&&catalogReads++>0?
+      case 'ProductHandles': return {products:list([product,...(mode==='receipt conflicts with current variant'||mode.startsWith('retired variation')?[currentRetiredProduct]:[]),...(mode==='catalog drift'&&catalogReads++>0?
         [{...product,id:'gid://shopify/Product/585',handle:'rose-copy'}]:[])])};
       case 'OrderDuplicateIdentity': return {orders:list([{id:orderId,tags:[tag],sourceIdentifier:tag}])};
       case 'ImportedOrderMoney': return {order:{...actual,parentReceiptType:{type:'json'},retiredReceiptType:{type:'json'},
@@ -143,6 +159,10 @@ test('the order audit verifies existing parent-only and retired receipt lines', 
         if(mode==='receipt conflicts with current variant')receiptReads++;
         assert.equal(variables.id,orderId);
         const result=structuredClone(receipt);
+        if(mode.startsWith('retired variation'))result.retiredReceipt.jsonValue.retired_items[0].source_catalog_evidence='variant_wp_post_absent';
+        if(mode.startsWith('retired variation mixed'))result.retiredReceipt.jsonValue.native_catalog_links=[{
+          sourceOrderItemId:603,product:currentRetiredProduct.id,variant:'gid://shopify/ProductVariant/90',
+          ...(!mode.includes('legacy')?{wooProductId:88,wooVariantId:90,sku:'LINKED'}:{})}];
         if(mode==='missing receipt')result.retiredReceipt=null;
         if(mode==='changed receipt revision')result.updatedAt='2026-12-01T09:52:00Z';
         if(mode==='receipt drift'&&++receiptReads>1)result.retiredReceipt.jsonValue.retired_items[0].woo_line.sku='replaced';
@@ -151,12 +171,22 @@ test('the order audit verifies existing parent-only and retired receipt lines', 
       }
       case 'HistoryCustomer': return {customers:list(mode==='detached guest'?[{
         id:'gid://shopify/Customer/90',tags:[],defaultEmailAddress:{emailAddress:woo.billing.email}}]:[])};
+      case 'ArchivedReceiptVariant': return {productVariant:{id:variables.id,sku:'LINKED',product:currentRetiredProduct,
+        selectedOptions:[{name:'Shade',value:mode==='retired variation mixed changed option'?'Changed':'Rose'}],inventoryItem:{requiresShipping:true}}};
+      case 'ImportedOrderLineEvidence': {
+        const detail=structuredClone(rows);
+        if(mode==='retired REST alias changed product')detail[0].product.id='gid://shopify/Product/581';
+        if(mode==='retired variation mixed legacy wrong item ID')detail[2].customAttributes[0].value='605';
+        return {order:{id:orderId,updatedAt,sourceIdentifier:tag,tags:[tag],cancelledAt:null,
+          parentReceiptType:{type:'json'},retiredReceiptType:{type:'json'},lineItems:list(detail)}};
+      }
       case 'OrderLineAudit': {
         const details = structuredClone(rows);
         if(mode==='swapped product')details[0].product.id='gid://shopify/Product/585';
         if(mode==='retired variant')details[1].variant={id:'gid://shopify/ProductVariant/89'};
         if(mode==='retired shipping')details[1].requiresShipping=true;
         if(mode==='erased parent variation')details[0].customAttributes.splice(1,1);
+        if(mode==='retired variation mixed legacy wrong item ID')details[2].customAttributes[0].value='605';
         if(mode==='wrong item ID')details[1].customAttributes.at(-1).value='601';
         if(mode==='swapped amount')details.reverse().forEach((line,index)=>{line.discountAllocations=[{allocatedAmountSet:money(index?'1.00':'0.50')}];});
         return {order:{id:orderId,updatedAt,discountCodes:['archived-qa'],shippingLines:list([]),lineItems:list(details)}};
@@ -171,6 +201,24 @@ test('the order audit verifies existing parent-only and retired receipt lines', 
   assert.equal(exact.line_items_match,'matched');
   mode='retired REST alias';
   assert.equal((await audit()).match,'matched');
+  const auditLines=async()=>readCsv((await prepareImportedOrderLineCsv(conn,{query,fetcher,
+    loadReferences:async()=>({references:[{shopifyId:orderId,tag,number:woo.id,updatedAt}],count:1,verify:async()=>{}})})).files);
+  const details=await auditLines();
+  assert.equal(details.length,2);
+  assert.deepEqual(details.map(line=>[line.source_product_id,line.source_line_id,line.variant_link,line.catalog_source_link,
+    line.historical_catalog_link,line.native_product_id,line.line_money_representation]),[
+    ['58','601','not_applicable','matched','parent_only',productId,'native_exact'],
+    ['88','602','not_applicable','matched','retired_unlinked','','native_exact'],
+  ]);
+  mode='retired REST alias changed product';
+  const changedProduct=(await auditLines()).find(line=>line.source_line_id==='601');
+  assert.equal(changedProduct.variant_link,'conflict');
+  assert.equal(changedProduct.catalog_source_link,'review');
+  mode='retired variation';
+  assert.equal((await audit()).match,'matched');
+  assert.deepEqual((await auditLines()).filter(line=>line.historical_catalog_link==='retired_unlinked').map(line=>[
+    line.source_product_id,line.source_variation_id,line.line_money_representation]),[['88','89','native_exact']]);
+  for(mode of ['retired variation wrong SKU','retired variation returned'])assert.equal((await audit()).match,'review',mode);
   mode='retired REST alias drift';
   assert.equal((await audit()).review_reason,'source_dependency_changed');
   for(mode of ['missing receipt','changed receipt revision','receipt drift','duplicate receipt ID','swapped product','retired variant','retired shipping',
@@ -202,6 +250,31 @@ test('the order audit verifies existing parent-only and retired receipt lines', 
   assert.equal(guest.buyer_email_match,'matched');
   assert.equal(guest.customer_link_match,'matched');
   assert.equal(guest.match,'matched');
+  mode='retired variation mixed';
+  woo.billing={};
+  woo.line_items.push(ordinary);
+  woo.total='18.00'; woo.discount_total='2.00'; woo.coupon_lines[0].discount='2.00';
+  const mixed=normalizeOrder(woo,tag,'BDT').input;
+  Object.assign(actual,{totalPriceSet:money('18.00'),currentTotalPriceSet:money('18.00'),totalReceivedSet:money('18.00'),
+    netPaymentSet:money('18.00'),transactions:mixed.transactions,customAttributes:mixed.customAttributes});
+  rows.push({...rows[0],id:'gid://shopify/LineItem/503',title:ordinary.name,sku:ordinary.sku,product:currentRetiredProduct,
+    variant:{id:'gid://shopify/ProductVariant/90'},customAttributes:[
+      {key:'WooCommerce source order item ID',value:'603'},{key:'WooCommerce product ID',value:'88'},
+      {key:'WooCommerce variation ID',value:'90'},{key:'Original subtotal',value:'5.00'},
+    ]});
+  assert.equal((await audit()).match,'matched');
+  const linked=(await auditLines()).find(line=>line.source_line_id==='603');
+  assert.equal(linked.variant_link,'matched');
+  assert.equal(linked.native_variant_id,'gid://shopify/ProductVariant/90');
+  mode='retired variation mixed changed option';
+  assert.equal((await audit()).match,'review');
+  assert.equal((await auditLines()).find(line=>line.source_line_id==='603').variant_link,'unverified');
+  mode='retired variation mixed legacy';
+  assert.equal((await audit()).match,'matched');
+  assert.equal((await auditLines()).find(line=>line.source_line_id==='603').variant_link,'matched');
+  mode='retired variation mixed legacy wrong item ID';
+  assert.equal((await audit()).match,'review');
+  assert.equal((await auditLines()).find(line=>line.source_line_id==='603').variant_link,'unverified');
 });
 
 test('exact source order audit projects only the selected Woo IDs and verifies native Shopify evidence', async () => {

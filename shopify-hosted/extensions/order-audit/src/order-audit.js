@@ -1,6 +1,7 @@
 import {createHistoricalOrderReviewer, isOrderNormalizationReason, pageCheck, preflightMissingHistoricalOrders, verifyAccess} from '../../app-home/src/additional.js';
 import {adminQuery} from '../../app-home/src/admin.js';
 import {ORDER_TOTAL_DISCREPANCIES} from '../../app-home/src/history-normalize.js';
+import {ARCHIVE_WOO_PRODUCT_FIELDS} from '../../app-home/src/order-archive-receipts.js';
 import {translate} from '../../app-home/src/i18n.js';
 import {fingerprint, positiveId} from '../../app-home/src/values.js';
 import {wooRead} from '../../app-home/src/woo.js';
@@ -43,6 +44,7 @@ const LINE_AMOUNT_COLUMNS = [
 const LINE_COLUMNS = [
   'source_order_id','source_line_id','destination_line_id','source_product_id','source_variation_id',
   'expected_variant_id','provisional_variant_id','native_variant_id','line_identity','variant_link','catalog_source_link','catalog_mapping_issue',
+  'historical_catalog_link','expected_product_id','native_product_id',
   'current_quantity_match','subtotal_match','discount_match','tax_match','requires_shipping_match',
   'line_currency',...LINE_AMOUNT_COLUMNS,'line_money_representation',
 ];
@@ -53,6 +55,7 @@ const CONTACT_REASONS = new Set(['customer_link_unverified','financial_state_unv
 const REASONS = new Set(['invalid_source', 'destination_unavailable', 'unverified_reference', 'source_order_unavailable', 'destination_reference_mismatch', 'source_changed', 'source_unrechecked', 'unverifiable_revision', 'source_dependency_changed', 'source_dependency_unverified', 'destination_catalog_changed']);
 const LINE_STATUSES = new Set([...REASONS,'matched','ambiguous_line','source_line_unverified','destination_line_unverified','source_lines_unverified','destination_lines_unverified','no_lines']);
 const VARIANT_STATUSES = new Set(['matched','missing','conflict','unverified','not_applicable']);
+const ARCHIVE_LINKS = new Set(['parent_only','retired_unlinked']);
 export const ORDER_STATUSES = new Set(['completed', 'processing', 'on-hold', 'pending', 'cancelled', 'failed', 'refunded']);
 const sourceChanged = () => Object.assign(Error(translate('z4k')), {code:'SOURCE_CHANGED'});
 const AUDIT_TAG = /^scwoo-[a-f0-9]{48}$/;
@@ -122,7 +125,7 @@ function dependencyOrders(rows, [path, params]) {
     path === 'products' && /^[1-9]\d*(?:,[1-9]\d*)*$/.test(params?.include) ? params.include.split(',').map(Number) : null;
   if (!products) return rows.map(row => row.id);
   const ids = new Set(products);
-  const archiveParent = !variation && params?._fields === 'id,type,virtual';
+  const archiveParent = !variation && params?._fields === ARCHIVE_WOO_PRODUCT_FIELDS;
   return rows.filter(row => Array.isArray(row.line_items) && row.line_items.some(line => ids.has(line?.product_id) ||
     archiveParent && line?.product_id === 0 && line.variation_id === 0)).map(row => row.id);
 }
@@ -564,6 +567,7 @@ function appendOrderLine(output,summary,identity,line) {
   const source = numeric(line.sourceId);
   const native = /^gid:\/\/shopify\/LineItem\/[1-9]\d*$/.test(line.nativeId ?? '') ? line.nativeId : '';
   const variant = value => /^gid:\/\/shopify\/ProductVariant\/[1-9]\d*$/.test(value ?? '') ? value : '';
+  const product = value => /^gid:\/\/shopify\/Product\/[1-9]\d*$/.test(value ?? '') ? value : '';
   const status = VARIANT_STATUSES.has(line.variantStatus) ? line.variantStatus : 'unverified';
   const fields = [line.currentQuantity,line.subtotal,line.discount,line.tax,line.shipping].map(value=>VERDICTS.has(value)?value:'');
   const evidence = line.lineStatus==='matched' && source && native ? line.moneyEvidence : null;
@@ -579,6 +583,7 @@ function appendOrderLine(output,summary,identity,line) {
     variant(line.expectedVariant),variant(line.candidateVariant),variant(line.actualVariant),
     LINE_STATUSES.has(line.lineStatus)?line.lineStatus:'source_line_unverified',status,
     VERDICTS.has(line.sourceLink)?line.sourceLink:'',CATALOG_ISSUES.has(line.issue)?line.issue:'',
+    ARCHIVE_LINKS.has(line.archiveLink)?line.archiveLink:'',product(line.expectedProduct),product(line.nativeProduct),
     ...fields,...moneyFields,
   ]);
   if (native) summary.nativeLines++;
