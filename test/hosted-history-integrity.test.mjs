@@ -4,7 +4,7 @@ import {executeAdditional,preflightMissingHistoricalOrders,scanAdditional} from 
 import {normalizeOrder,normalizeCustomer} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 import {fingerprint} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
-import {historicalLineProperties,orderAmountsMatch,orderRefundsMatch,orderTransactionsMatch} from '../shopify-hosted/extensions/app-home/src/order-amounts.js';
+import {historicalLineProperties,orderAmountsMatch,orderMetadataChecks,orderRefundsMatch,orderTransactionsMatch} from '../shopify-hosted/extensions/app-home/src/order-amounts.js';
 import {shopifyCustomerFixture} from './helpers/shopify-customer-fixture.mjs';
 import {shopifyOrderIndexFixture} from './helpers/shopify-order-index-fixture.mjs';
 
@@ -607,6 +607,16 @@ test('the order audit requires exact provenance, variant links and customer iden
   assert.equal(record.payload.shipment_tracking_match,mode==='wrong tracking'?'review':'matched');
   assert.doesNotMatch(JSON.stringify(record.payload),/buyer@example\.com|different@example\.com|12025550197|Private delivery note|Changed note|Changed-123|Sample Buyer|Private (?:Shipping )?Road|gid:\/\/shopify\/Customer|gid:\/\/shopify\/ProductVariant/);
  }
+});
+
+test('order audit recognizes Shopify trimming a Bangladesh checkout mobile trunk zero', ()=>{
+ const input={phone:'+88001712345678',billingAddress:{countryCode:'BD'},customAttributes:[]};
+ assert.equal(orderMetadataChecks(input,{phone:'+8801712345678'}).buyer_phone_match,'matched');
+ assert.equal(orderMetadataChecks(input,{phone:input.phone}).buyer_phone_match,'matched');
+ assert.equal(orderMetadataChecks(input,{phone:'+8801712345679'}).buyer_phone_match,'review');
+ assert.equal(orderMetadataChecks({...input,billingAddress:{countryCode:'US'}},{phone:'+8801712345678'}).buyer_phone_match,'review');
+ assert.equal(orderMetadataChecks({...input,phone:'+88001212345678'},{phone:'+8801212345678'}).buyer_phone_match,'review');
+ assert.equal(orderMetadataChecks(input,{phone:''}).buyer_phone_match,'missing');
 });
 
 function historicalVariantPreviewFixture(){

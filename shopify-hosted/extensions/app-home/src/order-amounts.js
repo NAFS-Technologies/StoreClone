@@ -30,6 +30,10 @@ const sourceLine=(fields,name)=>Array.isArray(fields)?sourceFields.map((key,inde
 export function orderMetadataChecks(input,actual){
  const status=(matches,present=true)=>input&&actual?(present?(matches?'matched':'review'):'missing'):'';
  const buyerEmail=actual?.email?.trim(),buyerPhone=actual?.phone?.trim();
+ const normalizedBuyer=normalizedPhone(buyerPhone);
+ // A Bangladesh mobile's domestic trunk zero is redundant after the international prefix.
+ const checkoutPhone=input?.billingAddress?.countryCode==='BD'
+  ?input.phone?.replace(/^\+8800(1[3-9]\d{8})$/,'+880$1'):input?.phone;
  const attributes=input?.customAttributes.every(({key,value})=>{
   const matches=actual?.customAttributes?.filter(attribute=>attribute.key===key);
   return matches?.length===0&&!value||matches?.length===1&&(matches[0].value??'')===value;
@@ -39,7 +43,7 @@ export function orderMetadataChecks(input,actual){
  const trackingKey=rows=>rowsKey(rows.map(shipment=>[shipment?.provider,shipment?.number,shipment?.date]));
  return {
   buyer_email_match:input?.email?status(buyerEmail?.toLowerCase()===input.email,!!buyerEmail):'',
-  buyer_phone_match:input?.phone?status(normalizedPhone(buyerPhone)===input.phone,!!buyerPhone):'',
+  buyer_phone_match:input?.phone?status(normalizedBuyer===input.phone||normalizedBuyer===checkoutPhone,!!buyerPhone):'',
   order_note_match:input?.note?status(actual?.note===input.note):'',
   source_attributes_match:status(attributes),
   shipment_tracking_match:status(Array.isArray(stored)&&trackingKey(shipments)===trackingKey(stored))
