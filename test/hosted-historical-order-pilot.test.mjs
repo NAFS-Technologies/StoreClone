@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {applyHistoricalOrders, parseHistoricalOrderIds, previewHistoricalOrders} from '../shopify-hosted/extensions/additional-data-action/src/historical-order-pilot.js';
 import {normalizeOrder} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
+import {addressKey} from '../shopify-hosted/extensions/app-home/src/customer-districts.js';
 import {customerSourceTag} from '../shopify-hosted/extensions/app-home/src/run-ledger.js';
-import {fingerprint} from '../shopify-hosted/extensions/app-home/src/values.js';
+import {fingerprint,sha256,utf8} from '../shopify-hosted/extensions/app-home/src/values.js';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 import {shopifyOrderIndexFixture} from './helpers/shopify-order-index-fixture.mjs';
 
@@ -21,7 +22,7 @@ const sourceOrder=id=>({id,number:String(id),customer_id:0,currency:'BDT',status
  line_items:[{id:50+id,name:'Fixture item',sku:'PILOT',quantity:1,total:'10.00',subtotal:'10.00',total_tax:'0.00',product_id:8,variation_id:0}],
  shipping_lines:[],fee_lines:[],refunds:[]});
 
-function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},atFinalScope=()=>{},badReadback=false,missingMarker=false,exactGuestOwners,guestRestore,source=conn}={}) {
+function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},afterCreate=()=>{},atFinalScope=()=>{},badReadback=false,missingMarker=false,exactGuestOwners,registeredOwners,customerSearch,guestRestore,source=conn}={}) {
  const orders=[41,42,43].map(sourceOrder), destination=[], fields=new Map(), calls=[], reads=[], creates=[];
  const product={id:8,name:'Fixture item',slug:'fixture',sku:'PILOT',type:'simple',virtual:false};
  const variation={id:87,sku:'PILOT',attributes:[{name:'Shade',option:'Sample'}],virtual:false};
@@ -40,7 +41,8 @@ function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},atFinalScope=()=>
   if(op==='ProductHandles')return {products:page([{id:productId,handle:product.slug,metafield:{value:JSON.stringify([conn.url,'woo:8'])}}])};
   if(op==='OrderDuplicateIdentity')return {orders:page(destination.filter(row=>vars.q.includes(row.sourceIdentifier)))};
   if(op==='OrderDuplicateLegacy')return {orders:page([])};
-  if(op==='HistoryCustomer')return {customers:page(Array.isArray(customer)?customer:customer?[customer]:[])};
+  if(op==='HistoryCustomer')return {customers:page(customerSearch??(Array.isArray(customer)?customer:customer?[customer]:[]))};
+  if(op==='ExactHistoricalRegisteredContacts')return registeredOwners(vars,customer);
   if(op==='ExactHistoricalGuestContacts'){
    if(exactGuestOwners)return exactGuestOwners;
    const holders=Array.isArray(customer)?customer:customer?[customer]:[];
@@ -77,6 +79,7 @@ function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},atFinalScope=()=>
     customAttributes:order.customAttributes,customer:null,email:order.email,phone:order.phone,
     billingAddress:order.billingAddress,shippingAddress:order.shippingAddress,
     lineItems:page(lines),shippingLines:page([]),discountCodes:[]});
+   afterCreate();
    return {orderCreate:{order:{id,sourceIdentifier:order.sourceIdentifier,customer:null},userErrors:[]}};
   }
   if(op==='LinkImportedOrderCustomer'){
@@ -84,13 +87,13 @@ function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},atFinalScope=()=>
    assert.equal(vars.customer,customer.id);
    order.customer={id:customer.id};
    order.email=customer.defaultEmailAddress.emailAddress.trim().toLowerCase();
-   order.phone=customer.defaultPhoneNumber.phoneNumber.replace(/[ ().-]/g,'');
+   order.phone=customer.defaultPhoneNumber?.phoneNumber?.replace(/[ ().-]/g,'')??null;
    return {orderCustomerSet:{order,userErrors:[]}};
   }
   if(op==='RestoreImportedOrderContact'){
    const order=destination.find(row=>row.id===vars.input.id);
    assert.deepEqual(Object.keys(vars.input),['id','email','phone']);
-   assert.equal(order.customer,null);
+   if(order.tags.includes('storeclone-guest-detached'))assert.equal(order.customer,null);
    Object.assign(order,{email:vars.input.email,phone:vars.input.phone});
    guestRestore?.(order);
    return {orderUpdate:{order:{id:order.id},userErrors:[]}};
@@ -486,6 +489,95 @@ test('matched registered buyer contacts preserve distinct historical recipient n
  assert.deepEqual(created.shippingAddress,{lastName:'Shipping Recipient',address1:'Shipping Road',countryCode:'BD',phone:'+8801712345678'});
  assert.deepEqual(buyer,snapshot);
  assert.equal((await run.preview([41])).rows[0].status,'already_present');
+ assert.equal(run.creates.length,1);
+});
+
+async function registeredSavedPhone({override=()=>{},afterClaim=()=>{},afterCreate=()=>{}}={}){
+ const id='gid://shopify/Customer/19', tag=await customerSourceTag(conn.url,19);
+ const billing={id:'gid://shopify/MailingAddress/19?model_name=CustomerAddress',address1:'Saved billing',countryCodeV2:'BD',phone:'+8801812345678'};
+ const shipping={id:'gid://shopify/MailingAddress/20?model_name=CustomerAddress',address1:'Saved shipping',countryCodeV2:'BD',phone:'+8801712345678'};
+ const buyer={id,tags:[tag],firstName:'Account',lastName:'Owner',defaultAddress:{id:billing.id},
+  defaultEmailAddress:{emailAddress:email.toUpperCase()},defaultPhoneNumber:null,addressesV2:page([billing,shipping]),
+  sourceId:{type:'id',value:'19'},savedPhoneRoles:{type:'json',jsonValue:{version:1,addresses:await Promise.all(
+   [['billing',billing],['shipping',shipping]].map(async([role,address])=>[role,await sha256(utf8(addressKey(address)))]))}}};
+ const other={id:'gid://shopify/Customer/20',tags:[],defaultPhoneNumber:null};
+ const searchResults=[buyer,other];
+ const run=fixture({customerSearch:searchResults,afterClaim:()=>afterClaim(buyer),afterCreate:()=>afterCreate(buyer),registeredOwners(vars){
+  assert.equal(vars.sourceId,'19');
+  const result={sourceOwner:structuredClone(buyer),emailOwner:{id},tagOwners:page([{id}]),billingOwner:null,shippingOwner:null};
+  override(result,buyer);
+  return result;
+ }});
+ run.customer=buyer;
+ Object.assign(run.orders[0],{customer_id:19,
+  billing:{first_name:'Billing Recipient',address_1:'Order billing',country:'BD',email,phone:'01812345678'},
+  shipping:{first_name:'Shipping Recipient',address_1:'Order shipping',country:'BD',phone:'01712345678'}});
+ return {run,buyer,billing,shipping,searchResults};
+}
+
+test('an exact registered archive order uses proven saved phone roles when the phone search matches multiple profiles',async()=>{
+ const {run,buyer,billing,shipping}=await registeredSavedPhone();
+ const protectedProfile=structuredClone(buyer),preview=await run.preview([41]);
+ assert.equal(preview.rows[0].status,'ready');
+ assert.equal(run.creates.length,0);
+ assert.equal((await run.apply(preview,[41])).results[0].status,'created');
+ const [submission]=run.creates, [order]=run.destination;
+ assert.equal(submission.order.customer,undefined);
+ assert.equal(submission.order.email,undefined);
+ assert.equal(submission.order.phone,undefined);
+ assert.deepEqual(submission.options,{inventoryBehaviour:'BYPASS',sendReceipt:false,sendFulfillmentReceipt:false});
+ assert.equal(order.customer.id,buyer.id);
+ assert.equal(order.email,email);
+ assert.equal(order.phone,billing.phone);
+ assert.equal(order.shippingAddress.phone,shipping.phone);
+ assert.deepEqual(buyer,protectedProfile);
+ assert.equal((await run.preview([41])).rows[0].status,'already_present');
+ assert.equal(run.creates.length,1);
+});
+
+test('an exact registered archive order requires matching unique roots and current saved phone roles',async t=>{
+ for(const [reason,override] of [
+  ['another root billing phone owner',r=>{r.billingOwner={id:'gid://shopify/Customer/20'};}],
+  ['another root shipping phone owner',r=>{r.shippingOwner={id:'gid://shopify/Customer/20'};}],
+  ['a different email owner',r=>{r.emailOwner={id:'gid://shopify/Customer/20'};}],
+  ['a duplicate source tag',r=>{r.tagOwners.nodes.push({id:'gid://shopify/Customer/20'});}],
+  ['a missing role',r=>{r.sourceOwner.savedPhoneRoles.jsonValue.addresses.pop();}],
+  ['a stale role hash',r=>{r.sourceOwner.addressesV2.nodes[0].address1='Changed billing';}],
+ ])await t.test(reason,async()=>{
+  const {run}=await registeredSavedPhone({override});
+  assert.equal((await run.preview([41])).rows[0].status,'held');
+  assert.ok(run.calls.includes('ExactHistoricalRegisteredContacts'));
+  assert.equal(run.creates.length,0);
+ });
+});
+
+test('a saved historical buyer role changed under the claim blocks creation',async()=>{
+ const {run}=await registeredSavedPhone({afterClaim:buyer=>{buyer.savedPhoneRoles.jsonValue.addresses.pop();}});
+ const preview=await run.preview([41]);
+ assert.equal(preview.rows[0].status,'ready');
+ assert.equal((await run.apply(preview,[41])).results[0].status,'held');
+ assert.equal(run.creates.length,0);
+});
+
+test('a saved buyer role lost during detached creation blocks order association and contact restoration',async()=>{
+ const {run}=await registeredSavedPhone({afterCreate:buyer=>{buyer.savedPhoneRoles.jsonValue.addresses.pop();}});
+ const preview=await run.preview([41]);
+ assert.equal(preview.rows[0].status,'ready');
+ assert.equal((await run.apply(preview,[41])).results[0].status,'held');
+ assert.equal(run.creates.length,1);
+ assert.equal(run.destination[0].customer,null);
+ assert.equal(run.calls.includes('LinkImportedOrderCustomer'),false);
+ assert.equal(run.calls.includes('RestoreImportedOrderContact'),false);
+ assert.equal(JSON.parse(run.fields.get('history_pending_v1').value).pending.entity,'orders');
+});
+
+test('exact replay holds when a saved buyer role is lost even if the broad customer search becomes unique',async()=>{
+ const {run,buyer,searchResults}=await registeredSavedPhone();
+ const preview=await run.preview([41]);
+ assert.equal((await run.apply(preview,[41])).results[0].status,'created');
+ searchResults.pop();
+ buyer.savedPhoneRoles.jsonValue.addresses.pop();
+ assert.equal((await run.preview([41])).rows[0].status,'held');
  assert.equal(run.creates.length,1);
 });
 

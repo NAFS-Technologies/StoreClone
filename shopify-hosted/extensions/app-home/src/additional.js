@@ -16,6 +16,7 @@ import {reviewExtras,orderArchive,cutoverWindow,categoryMenu,mediaInput} from '.
 import {originalImageMatches,readImageProof,unchangedImage} from './image-proof.js';
 import {readWooWindow,readWooWindowPage} from './woo-window.js';
 import {sourceConfiguration} from './configuration.js';
+import {verifiedHistoricalAddressBuyer} from './historical-address-buyer.js';
 import {previewMappedProduct,mappedProductAction,productLinkAction,productLinkError,previewCustomerMerge,customerMergeAction,customerProfileMatches,readCustomerProfile,customerFieldChecks,auditFieldsMatch,addressKey,normalizedProductTitle,verifyUniqueVariantSkus,readVariantBarcodes} from './mapped-updates.js';
 import {adminQuery,readDestination,readOrderCatalog,readMappedCollectionMembers,collectionMembershipAction,checkMappingTargets,CREATE_COLLECTION,collectionSources,wooDuplicateMatch} from './admin.js';
 import {descriptionHtml,normalizedCatalogTitle,publicHttps,wooUploadSource} from './catalog.js';
@@ -926,7 +927,7 @@ async function auditOrderDifference(plan,p,actual,tag,query,checks,details,conta
  const guestPilot=customerWitnessTarget&&plan.options?.exactOrderPilot&&p.sourceCustomerId===null&&
   (actual.tags?.includes(detachedGuestTag)||actual.customer===null&&hasGuestPostalContact(p.input));
  const customer=guestContactUnverified?null:await (guestPilot?historicalGuestContact(p,query).then(proof=>proof?{id:null}:null):
-  historicalCustomerMatch(p,plan.origin,query,actual.customer?.id,contact)).catch(()=>null);
+  (customerWitnessTarget&&plan.options?.exactOrderPilot&&!contact?historicalPilotCustomerMatch:historicalCustomerMatch)(p,plan.origin,query,actual.customer?.id,contact)).catch(()=>null);
  const linked=Object.hasOwn(actual,'customer')&&(actual.customer?.id??null)===customer?.id;
  check('customer_link_match',linked,translate('z11'));
  if(p.sourceCustomerId){
@@ -1067,6 +1068,19 @@ async function historicalCustomerMatch(p,origin,query,knownGuest,contact,checks)
  if(p.sourceCustomerId&&!customer)throw Error(translate('z10'));
  return {id:customer?.id??null,tag,proof:customer?.proof};
 }
+async function savedHistoricalBuyer(p,origin,query,error){
+ if(p.sourceCustomerId){
+  const buyerTag=await customerSourceTag(origin,p.sourceCustomerId);
+  const saved=await verifiedHistoricalAddressBuyer(p,buyerTag,query).catch(()=>null);
+  if(saved)return {id:saved.profile.id,proof:'matched',state:savedBuyerState(saved,buyerTag)};
+ }
+ throw error;
+}
+async function historicalPilotCustomerMatch(p,origin,query,knownGuest,contact){
+ if(!p.sourceCustomerId)return historicalCustomerMatch(p,origin,query,knownGuest,contact);
+ const {id}=await historicalPilotCustomer(p,origin,query);
+ return {id,proof:'matched'};
+}
 const detachedGuestTag='storeclone-guest-detached';
 const hasGuestPostalContact=({email,phone,billingAddress,shippingAddress})=>!!((email||phone)&&(billingAddress||shippingAddress));
 async function historicalGuestContact(p,query){
@@ -1112,10 +1126,20 @@ async function historicalCustomer(p,origin,query,checks){
  }
  return {id,state};
 }
+function historicalPilotCustomer(p,origin,query){
+ return historicalCustomer(p,origin,query).catch(error=>savedHistoricalBuyer(p,origin,query,error));
+}
 function orderCustomerState(profile){
  if(profile?.addressesV2?.pageInfo?.hasNextPage!==false)return null;
  return JSON.stringify([profile.id,customerSourceTags(profile.tags).sort(),profile.firstName,profile.lastName,profile.defaultAddress?.id,profile.defaultEmailAddress,profile.defaultPhoneNumber,
   profile.addressesV2.nodes.map(a=>[a.id,addressKey(a)]).sort()]);
+}
+function savedBuyerState(buyer,tag){
+ return buyer&&{profile:orderCustomerState(buyer.profile),roles:buyer.roles,tag};
+}
+async function verifySavedBuyerState(p,query,expected){
+ const {tag}=expected;
+ if(!sameJson(savedBuyerState(await verifiedHistoricalAddressBuyer(p,tag,query),tag),expected))throw Error(CUSTOMER_REVIEW);
 }
 async function attachHistoricalCustomer(id,customer,{email,phone},query){
  const link=checked(await query('mutation LinkImportedOrderCustomer($id:ID!,$customer:ID!){orderCustomerSet(orderId:$id,customerId:$customer){order{id customer{id} email phone} userErrors{field}}}',{id,customer}),'orderCustomerSet','order');
@@ -1389,7 +1413,8 @@ async function action(plan,row,query,fetcher,preview){
   if(p.expectedRefund)throw review(translate('z5l'));
   if((p.expectedDiscount||p.couponCodes?.length)&&!p.input.discountCode)throw review(translate('z1e'));
   const guest=customerWitnessTarget&&plan.options?.exactOrderPilot&&p.sourceCustomerId===null?await historicalGuestContact(p,query):null;
-  const {id:customer,state:customerState}=customerWitnessTarget&&guest?{id:null}:await historicalCustomer(p,plan.origin,query);
+  const {id:customer,state:customerState}=customerWitnessTarget&&guest?{id:null}:
+   await (customerWitnessTarget&&plan.options?.exactOrderPilot?historicalPilotCustomer:historicalCustomer)(p,plan.origin,query);
   if(customerWitnessTarget&&plan.options?.exactOrderPilot){
    const proof=await fingerprint([customer,customerState??guest?.state??null]);
    if(preview){
@@ -1412,8 +1437,11 @@ async function action(plan,row,query,fetcher,preview){
    const result=checked(await query('mutation HistoryOrderCreate($order:OrderCreateOrderInput!,$options:OrderCreateOptionsInput){orderCreate(order:$order,options:$options){order{id sourceIdentifier customer{id}} userErrors{field}}}',{order:customerWitnessTarget?projectOrderDistricts(submitted):submitted,options:{inventoryBehaviour:'BYPASS',sendReceipt:false,sendFulfillmentReceipt:false}}),'orderCreate','order');
    if(customerState){
     if(result.customer!==null||result.sourceIdentifier!==tag)throw Error(translate('z11'));
+    if(customerWitnessTarget&&typeof customerState==='object')await verifySavedBuyerState(p,query,customerState);
     await attachHistoricalCustomer(result.id,customer,order,query);
-    if(orderCustomerState(await readCustomerProfile(customer,query))!==customerState)throw Error(CUSTOMER_REVIEW);
+    if(customerWitnessTarget&&typeof customerState==='object'){
+     await verifySavedBuyerState(p,query,customerState);
+    }else if(orderCustomerState(await readCustomerProfile(customer,query))!==customerState)throw Error(CUSTOMER_REVIEW);
    }
    if(customerWitnessTarget&&guest?.id){
     if(result.customer!==null||result.sourceIdentifier!==tag)throw Error(translate('z11'));
