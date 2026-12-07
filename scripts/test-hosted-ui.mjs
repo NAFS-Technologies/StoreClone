@@ -342,8 +342,11 @@ try{
      }
      if(url.startsWith('shopify:admin/')){
        const {query:document,variables}=JSON.parse(opts.body);let data;
+       // Order Audit augments the compiled money read with its three receipt fields.
+       const auditReceiptPrefix='order(id:$id){parentReceiptType:metafield(namespace:"$app",key:"woo_order_parent_only_items"){type} retiredReceiptType:metafield(namespace:"$app",key:"woo_order_retired_items"){type} wooAddressDistricts:metafield(namespace:"$app",key:"woo_order_address_districts"){type jsonValue} ';
+       const indexedDocument=orderAction?document.replace(auditReceiptPrefix,'order(id:$id){'):document;
        const name=(recoveryAction?recoveryOperationNames:discountAction?discountOperationNames:orderAction?orderOperationNames:catalogAction?catalogOperationNames:
-        targetedLinkAction?targetedLinkOperationNames:additionalAction?additionalOperationNames:districtAction?districtOperationNames:customerAction?customerOperationNames:operationNames)[document];
+        targetedLinkAction?targetedLinkOperationNames:additionalAction?additionalOperationNames:districtAction?districtOperationNames:customerAction?customerOperationNames:operationNames)[indexedDocument];
        const query=!name?document:document.startsWith('{')?'query '+name+document:
         document.replace(/^(query|mutation)(?: \w+)?/,'$1 '+name);
        if(historyFixture&&additionalAction&&!/^query\b/.test(query))throw Error('Migration history attempted a write');
