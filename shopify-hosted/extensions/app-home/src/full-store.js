@@ -41,11 +41,12 @@ export function fullStoreConfig(input){
  const selected=orderedModules.filter(k=>input.selected?.includes(k));
  if(!selected.length)throw Error(translate('z3u'));
  const fx=Number(input.fx||1);if(!Number.isFinite(fx)||fx<=0||fx>1e6)throw Error(translate('z7u'));
- if(input.stock&&!/^gid:\/\/shopify\/Location\/\d+$/.test(input.stock))throw Error(translate('z3w'));
+ const stock=input.stock||'';
+ if((stock||input.cutover===true&&selected.includes('products'))&&!/^gid:\/\/shopify\/Location\/\d+$/.test(stock))throw Error(translate('z3w'));
  if(selected.includes('posts')&&!/^[a-z0-9][a-z0-9-]{0,254}$/.test(input.blogHandle||''))throw Error(translate('z3x'));
  const window=cutoverWindow(input.modifiedAfter,input.modifiedBefore);
  const fields=catalogFields(input.fields);
- const config={selected,fx,window,...(input.cutover===true?{cutover:true}:{}),stock:input.stock||'',blogHandle:selected.includes('posts')?input.blogHandle:'',addVariants:input.addVariants===true,fillImages:input.fillImages===true&&fields.images};
+ const config={selected,fx,window,...(input.cutover===true?{cutover:true}:{}),stock,blogHandle:selected.includes('posts')?input.blogHandle:'',addVariants:input.addVariants===true,fillImages:input.fillImages===true&&fields.images};
  for(const key of ['mergeCollections','bulk','demo','terminalOrders'])config[key]=input[key]===true;
  for(const key of ['updateCoupons','preserveCustomerDistricts'])if(input[key]===true)config[key]=true;
  if(developmentRepairs)for(const key of ['recordManualPayments','recordLifecycle'])if(input[key]===true)config[key]=true;
@@ -127,7 +128,7 @@ function summaryRecord(summary,row,result){
  else if(result==='skipped')summary.skipped++;
  else {summary.review++;addException(summary,row)}
 }
-async function verifyCatalogMappings(plan,query,summary,progress,stop,mergeCollections){
+async function verifyCatalogMappings(plan,query,summary,progress,stop,config){
  const dest=await readDestination(query,{inventory:false});
  const products=summary.entity==='products';
  const rows=plan[summary.entity],mapping=products?dest.productMappings:dest.collectionMappings;
@@ -143,7 +144,7 @@ async function verifyCatalogMappings(plan,query,summary,progress,stop,mergeColle
   let reason=translate('z4e');
   if(current?.id)try{
    summary.mapped++;
-   const result=products?await auditProduct(row,current.id,query):await auditCollection(mergeCollections?{...row,mergeMembers:true}:row,current.id,(row.handles||[]).map(h=>byHandle.get(h)),query);
+   const result=products?await auditProduct(row,current.id,query):await auditCollection(config.mergeCollections?{...row,mergeMembers:true}:row,current.id,(row.handles||[]).map(h=>byHandle.get(h)),query,config.cutover);
    reason=result.issues?.join('; ')??translate('z4f');
   }catch{reason=translate('z4f')}
   if(reason)addException(summary,{handle:row.handle,reason});
@@ -198,7 +199,7 @@ async function runCatalogRows(plan,entity,config,summary,query,stop,progress,sav
   summary.auditMissing=rows.length;
   return true;
  }
- return verifyCatalogMappings(plan,query,summary,progress,stop,config.mergeCollections);
+ return verifyCatalogMappings(plan,query,summary,progress,stop,config);
 }
 // A durable page commit stores only outcomes and source positions. The
 // per-record cursor is atomically advanced with the historical write lock;
@@ -352,7 +353,7 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
      })){report.state='interrupted';break}
     }else{
      Object.assign(summary,{verified:0,exceptions:[],omittedExceptions:0,state:'review'});
-     if(!await verifyCatalogMappings(preview.catalog,query,summary,()=>{},stop,config.mergeCollections)){report.state='paused';break}
+     if(!await verifyCatalogMappings(preview.catalog,query,summary,()=>{},stop,config)){report.state='paused';break}
      if(summary.auditMissing){report.state='interrupted';break}
      summary.state='complete';
     }
@@ -390,7 +391,7 @@ export async function executeFullStore(preview,conn,{confirmed=false,query=admin
    // Keep processing holds when resuming a report that already recorded catalog audit exceptions.
    productAudit.exceptions=productAudit.exceptions.slice(0,productAudit.review);
    productAudit.omittedExceptions=productAudit.review-productAudit.exceptions.length;
-   if(!await verifyCatalogMappings(preview.catalog,query,productAudit,()=>progress(structuredClone(report)),stop,config.mergeCollections))report.state='paused';
+   if(!await verifyCatalogMappings(preview.catalog,query,productAudit,()=>progress(structuredClone(report)),stop,config))report.state='paused';
    else productAudit.state=productAudit.review||productAudit.auditMissing?'review':'complete';
   }
   if(report.state==='running'){

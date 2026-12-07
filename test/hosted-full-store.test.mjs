@@ -73,6 +73,13 @@ test('full-store workflow orders selected modules and validates configuration',(
  assert.throws(()=>fullStoreConfig({selected:['posts']}),/blog/);
  assert.throws(()=>fullStoreConfig({selected:[],fx:1}),/module/);
 });
+test('a cutover catalog preview requires a stock location',async()=>{
+ await assert.rejects(previewFullStore(conn,{selected:['products'],cutover:true},{
+  authorized:true,query:()=>assert.fail('No destination read before inventory is selected')
+ }),/Select a Shopify stock location/);
+ const stock='gid://shopify/Location/1';
+ assert.equal(fullStoreConfig({selected:['products'],cutover:true,stock}).stock,stock);
+});
 test('full-store collection sync adds a later-linked member even when its product fields need review',async t=>{
  for(const kind of ['category','brand'])await t.test(kind,async()=>{
   const m=target(),page=nodes=>({nodes,pageInfo:{hasNextPage:false}});
@@ -121,7 +128,7 @@ test('full-store collection sync adds a later-linked member even when its produc
    return rows?Response.json(rows,{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':rows.length?'1':'0'}}):source()(url,options);
   };
   const options={query,fetcher,authorized:true};
-  const preview=()=>previewFullStore(conn,{selected:['collections'],mergeCollections:true,fields:{metadata:false,images:false}},options);
+  const preview=(cutover=false)=>previewFullStore(conn,{selected:['collections'],mergeCollections:true,fields:{metadata:false,images:false},cutover},options);
   const run=plan=>executeFullStore(plan,conn,{...options,confirmed:true});
 
   const missing=await run(await preview());
@@ -146,6 +153,14 @@ test('full-store collection sync adds a later-linked member even when its produc
   assert.equal(replay.state,'complete');
   assert.equal(replay.modules[0].verified,1);
   assert.equal(replay.modules[0].auditMissing,0);
+  assert.deepEqual(members,[existing.id,extra.id,later.id]);
+  assert.deepEqual(catalogWrites,['MergeCollectionMembers']);
+
+  const cutover=await run(await preview(true));
+  assert.equal(cutover.state,'review');
+  assert.equal(cutover.modules[0].verified,0);
+  assert.equal(cutover.modules[0].auditMissing,1);
+  assert.match(cutover.modules[0].exceptions[0].reason,/collection membership differs/);
   assert.deepEqual(members,[existing.id,extra.id,later.id]);
   assert.deepEqual(catalogWrites,['MergeCollectionMembers']);
  });

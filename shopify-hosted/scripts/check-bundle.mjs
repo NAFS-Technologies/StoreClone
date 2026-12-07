@@ -142,7 +142,7 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
  const outfile=fileURLToPath(new URL(filename,dist));
  const appHome=handle==='app-home';
  const initializer=appHome?'init':'(...args)=>init(...args)';
- const identifiers=appHome?identifierAlphabet.slice(0,-2):identifierAlphabet;
+ const identifiers=appHome?'eairontscludpmhgbf':identifierAlphabet;
  const properties=appHome?propertyAlphabet.slice(0,-4):propertyAlphabet;
  const mangledProperties=appHome?[...privateProperties,'windowProof']:privateProperties;
  // Register the same Remote DOM target and preserve the Admin runtime syntax.

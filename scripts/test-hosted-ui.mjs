@@ -125,7 +125,7 @@ try{
    };
    // Custom-element hosts expose the same public value/checked props. No native UI
    // rendering is claimed here; page and table events are exercised on their hosts.
-   for(const name of ['s-page','s-section','s-stack','s-box','s-heading','s-text','s-paragraph','s-button','s-link','s-select','s-option','s-text-field','s-text-area','s-number-field','s-checkbox','s-banner','s-badge','s-table','s-table-header-row','s-table-header','s-table-body','s-table-row','s-table-cell','s-thumbnail','s-search-field','s-divider','s-app-nav','s-spinner','s-modal','s-admin-action']){
+   for(const name of ['s-page','s-section','s-stack','s-box','s-heading','s-text','s-paragraph','s-button','s-link','s-select','s-option','s-text-field','s-password-field','s-text-area','s-number-field','s-checkbox','s-banner','s-badge','s-table','s-table-header-row','s-table-header','s-table-body','s-table-row','s-table-cell','s-thumbnail','s-search-field','s-divider','s-app-nav','s-spinner','s-modal','s-admin-action']){
      if(customElements.get(name))continue;
      customElements.define(name,class extends HTMLElement{
        connectedCallback(){if(name==='s-modal')this.hidden=true}
@@ -645,7 +645,7 @@ try{
        else if(query.startsWith('mutation HistoryCustomerCreate')){const input=variables.input;writes.push({customer:true});customer={id:'gid://shopify/Customer/1',firstName:input.firstName,lastName:input.lastName,tags:input.tags,defaultEmailAddress:{emailAddress:input.email},addressesV2:{nodes:input.addresses,pageInfo:{hasNextPage:false}}};data={customerCreate:{customer:{id:customer.id},userErrors:[]}}}
        else if(query.startsWith('query StockLocations'))data={locations:{
         nodes:catalogAction||exactMappedPreview?[{id:warehouse,name:'Audit warehouse',isActive:true},{id:'gid://shopify/Location/45',name:'Other warehouse',isActive:true}]:
-         targetedLinkAction?[{id:warehouse,name:'Audit warehouse',isActive:true}]:[],
+         targetedLinkAction||isCutover()?[{id:warehouse,name:'Audit warehouse',isActive:true}]:[],
         pageInfo:{hasNextPage:false}
        }};
        else if(query.startsWith('query ProductHandles'))data={products:{nodes:isCollectionFixture()?collectionProducts:isOrderAuditFixture()?[orderCatalogProduct]:
@@ -1308,21 +1308,21 @@ try{
  await page.locator('s-app-nav s-link[href="/incremental"]').evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})));
  await heading('WooCommerce incremental migration');
  await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
- assert.equal(await page.locator('s-text-field[label="Consumer secret"]').count(),0);
+ assert.equal(await page.locator('s-password-field[label="Consumer secret"]').count(),0);
  await page.goto(base+'/full-migration');await heading('WooCommerce full-store migration');
  await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
- assert.equal(await page.locator('s-text-field[label="Passphrase (16–256 characters)"]').count(),0);
+ assert.equal(await page.locator('s-password-field[label="Passphrase (16–256 characters)"]').count(),0);
  // An existing vault with no trusted browser must unlock once, then survive reloads.
  await page.evaluate(()=>{for(const key of Object.keys(localStorage))if(key.startsWith('mock-storage:storeclone:woo-browser:'))localStorage.removeItem(key)});
  await page.reload();await heading('WooCommerce full-store migration');
- await page.locator('s-text-field[label="Passphrase (16–256 characters)"]').waitFor({state:'attached'});
+ await page.locator('s-password-field[label="Passphrase (16–256 characters)"]').waitFor({state:'attached'});
  await field('Passphrase (16–256 characters)','Incorrect attempt at unlock');await action('Unlock saved connection');
  await page.getByText('Check your passphrase or reconnect.',{exact:true}).waitFor({state:'attached'});
  await field('Passphrase (16–256 characters)',phrase);await action('Unlock saved connection');
  await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
  await page.reload();await heading('WooCommerce full-store migration');
  await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
- assert.equal(await page.locator('s-text-field[label="Passphrase (16–256 characters)"]').count(),0);
+ assert.equal(await page.locator('s-password-field[label="Passphrase (16–256 characters)"]').count(),0);
  assert.equal(await page.locator('s-page s-button').filter({hasText:'Continue to data selection'}).evaluate(el=>el.disabled),true);
  await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
  await action('Continue to data selection');
@@ -1346,7 +1346,7 @@ try{
  await page.locator('s-app-nav s-link[href="/migrations"]').click();await heading('Migrations');
  await action('New migration');await heading('New migration');await field('Source platform','woocommerce');
  await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
- assert.equal(await page.locator('s-text-field[label="Consumer secret"]').count(),0);
+ assert.equal(await page.locator('s-password-field[label="Consumer secret"]').count(),0);
  await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
  await action('Continue to data selection');await heading('Migration options');
  await action('Scan catalog');await heading('https://source.example.com');
@@ -1709,7 +1709,7 @@ try{
  await page.evaluate(()=>sessionStorage.removeItem('mock-exact-coupon-import'));
  await page.goto(base+'/customer-audit');
  await page.locator('s-admin-action[heading="StoreClone customer audit"]').waitFor({state:'attached'});
- await page.locator('s-text-field[label="Passphrase (16–256 characters)"]').waitFor({state:'attached'});
+ await page.locator('s-password-field[label="Passphrase (16–256 characters)"]').waitFor({state:'attached'});
  assert.equal(await page.getByText('Forget saved connection',{exact:true}).count(),0);
  await field('Passphrase (16–256 characters)',phrase);await action('Unlock saved connection');
  await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
@@ -1867,7 +1867,7 @@ try{
  await page.goto(base+'/targeted-product-links');
  const productLinks=page.locator('s-admin-action[heading="Link WooCommerce products by ID"]');
  await productLinks.waitFor({state:'attached'});
- await productLinks.locator('s-text-field[label="Passphrase (16–256 characters)"]').waitFor({state:'attached'});
+ await productLinks.locator('s-password-field[label="Passphrase (16–256 characters)"]').waitFor({state:'attached'});
  assert.equal(await productLinks.getByText('Forget saved connection',{exact:true}).count(),0);
  await field('Passphrase (16–256 characters)',phrase);await action('Unlock saved connection');
  await productLinks.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
@@ -2433,7 +2433,7 @@ try{
  await field('Source platform','shopify');
  const storefrontAction=page.locator('s-admin-action s-button').filter({hasText:'Audit Shopify storefront'});
  assert.equal(await storefrontAction.evaluate(el=>el.disabled),true);
- assert.equal(await page.locator('s-text-field[label="Passphrase (16–256 characters)"]').count(),0);
+ assert.equal(await page.locator('s-password-field[label="Passphrase (16–256 characters)"]').count(),0);
  await field('Source Shopify storefront URL','https://catalog.example.com');
  await field('Source price currency','usd');
  await action('Audit Shopify storefront');
@@ -2484,7 +2484,7 @@ try{
  await page.locator('s-admin-action[heading="StoreClone order audit"]').waitFor({state:'attached'});
  await field('Orders to audit','shopify-access');
  assert.equal(await page.getByText('Unlock saved connection',{exact:true}).count(),0);
- assert.equal(await page.locator('s-text-field[label="Consumer key"]').count(),0);
+ assert.equal(await page.locator('s-password-field[label="Consumer key"]').count(),0);
  await action('Verify historical order access');
  await page.getByText('Verified an order older than 60 days.',{exact:true}).waitFor({state:'attached'});
  await page.evaluate(()=>sessionStorage.setItem('mock-history-access','empty'));
@@ -3063,6 +3063,10 @@ try{
  await field('Modified before (UTC, optional)','2026-09-29T00:00:00Z');
  await field('I froze source and destination changes, paused automations and kept a backup.',true);
  await action('Scan selected data');
+ await page.getByText('Select a Shopify stock location.',{exact:true}).waitFor({state:'attached'});
+ await page.locator('s-select[label="Inventory destination"] s-option[value="gid://shopify/Location/44"]').waitFor({state:'attached'});
+ await field('Inventory destination','gid://shopify/Location/44');
+ await action('Scan selected data');
  const review=page.locator('s-section[heading="Review migration"]');
  await review.waitFor({state:'attached'});
  const totalFor=name=>review.locator('s-table-row').filter({hasText:name}).locator('s-table-cell').nth(1).textContent();
@@ -3074,7 +3078,7 @@ try{
  await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
  await action('Continue to data selection');
  await action('Disconnect source');
- await page.locator('s-text-field[label="Passphrase (16–256 characters)"]').waitFor({state:'attached'});
+ await page.locator('s-password-field[label="Passphrase (16–256 characters)"]').waitFor({state:'attached'});
  // The Settings entry leads to the existing Products action and its shared app journal.
  await page.evaluate(()=>sessionStorage.setItem('mock-catalog-recovery-workspace',JSON.stringify({
   version:1,presets:[],history:[],blocked:[['https://source.example.com','product','woo:36']],

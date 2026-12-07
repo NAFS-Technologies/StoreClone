@@ -118,7 +118,7 @@ export async function readCollection(id,query,limit,verify){
  }while(cursor);
  return {actual,members};
 }
-export async function auditCollection(row,id,memberIds,query){
+export async function auditCollection(row,id,memberIds,query,exactMembers=false){
  const expected=row.input||row.expectedInput;
  if(!expected)return {identityOnly:true};
  const issues=[];
@@ -135,6 +135,6 @@ export async function auditCollection(row,id,memberIds,query){
   }
  }
  const wanted=new Set(memberIds),extraMembers=[...members].filter(id=>!wanted.has(id)).length;
- if(memberIds.some(id=>!id||!members.has(id))||extraMembers&&!row.mergeMembers)issues.push(translate('q2a'));
+ if(memberIds.some(id=>!id||!members.has(id))||extraMembers&&(exactMembers||!row.mergeMembers))issues.push(translate('q2a'));
  return {issues,extraMembers};
 }
