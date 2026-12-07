@@ -142,6 +142,12 @@ test('an order matched in preview is rechecked on confirmation and is never recr
 test('incremental replay checks per-line allocations before considering an existing order verified',async()=>{
  const d=destination(),p=plan();
  assert.equal((await executeAdditional(p,{confirmed:true,query:d.query}))[0].status,'skipped');
+ const variant=d.amounts.customAttributes.find(({key})=>key==='WooCommerce variation ID');
+ variant.value='0';
+ assert.equal((await executeAdditional(p,{confirmed:true,query:d.query}))[0].status,'skipped');
+ variant.value='123';
+ assert.equal((await executeAdditional(p,{confirmed:true,query:d.query}))[0].status,'review');
+ variant.value='0';
  d.amounts.originalTotalSet=money('110.00');d.amounts.discountAllocations.push({allocatedAmountSet:money('10.00')});
  const [result]=await executeAdditional(p,{confirmed:true,query:d.query});
  assert.equal(result.status,'review');assert.match(result.reason,/order amounts/i);assert.equal(d.writes,0);
@@ -705,11 +711,12 @@ test('development order writes retain rate-limit spacing across batches',async t
  assert.equal(d.stored.orderAt,Date.now());
 });
 
-test('invalid or inverted historical dates cannot silently change payment history',()=>{
+test('missing completion dates and invalid historical dates cannot silently change order history',()=>{
  for(const patch of [
   {status:'processing',date_paid_gmt:'not-a-date'},
   {date_paid_gmt:'2020-02-31T12:00:00'},
   {date_paid_gmt:'2019-12-31T12:00:00'},
+  {date_completed_gmt:null},
   {date_completed_gmt:'not-a-date'},
   {date_completed_gmt:'2019-12-31T12:00:00'},
   {date_created_gmt:'2099-01-01T00:00:00',date_paid_gmt:null,date_completed_gmt:null,status:'pending'},

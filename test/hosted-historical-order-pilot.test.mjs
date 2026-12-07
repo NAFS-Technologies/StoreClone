@@ -336,6 +336,8 @@ test('exact orders hold contact data that cannot be preserved',async t=>{
   ['partial shipping address',{shipping:{last_name:'Fixture',country:'US',postcode:'78701'}}],
   ['shipping phone without a postal address',{shipping:{phone:'+12025550197'}}],
   ['numeric shipping postcode',{shipping:{...address,postcode:78701}}],
+  ['lossy Bangladesh billing postcode',{billing:{...address,country:'BD',postcode:'8123, 1205'}}],
+  ['lossy Bangladesh shipping postcode',{shipping:{...address,country:'BD',postcode:'8123, 1205'}}],
   ['numeric shipping recipient',{shipping:{...address,first_name:12}}],
   ['truncated billing email',{billing:{email:'a@'+'x'.repeat(249)+'.org.example'}}],
   ['truncated billing phone',{billing:{phone:truncatedPhone}}],

@@ -103,7 +103,11 @@ export function compactAppHomeKeys(code,map,locale){
  });
  // Keeping low-weight names literal reduces the Brotli payload.
  const aliases=new Map([...weights].filter(([,weight])=>weight>=(locale?48:50))
-  .sort((a,b)=>b[1]-a[1]).map(([key],index)=>[key,candidates[index]]));
+  // Give shorter aliases to the most frequent locale-backed names.
+  .sort(([a,weightA],[b,weightB])=>locale
+   ?weightB/(b.length-3)-weightA/(a.length-3)||(a<b?-1:a>b?1:0)
+   :weightB-weightA)
+  .map(([key],index)=>[key,candidates[index]]));
  if(!aliases.size)return {code,map};
  const offset=body.body.find(node=>!node.directive)?.start;
  if(offset===undefined)return {code,map};

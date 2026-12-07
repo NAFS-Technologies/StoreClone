@@ -13,6 +13,7 @@ function missingContact(raw,value,limit=255){
  return length>0&&(!value||length>limit);
 }
 const missingOrderAddress=(source,address)=>source&&(
+ address?.countryCode==='BD'&&address.zip&&!/^\d{4}$/.test(address.zip)||
  missingContact(source.company,address)||
  postalFields.some(key=>missingContact(source[key],address,key==='state'||key==='postcode'?30:undefined))||
  address&&(missingContact(source.first_name,address)||missingContact(source.last_name,address)));
@@ -30,8 +31,8 @@ const date=x=>{if(typeof x!=='string'||!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{
 export function normalizedPhone(value,country){
  let p=text(value).replace(/[\s().-]/g,'');
  if(country==='BD'){
-  if(/^01[3-9]\d{8}$/.test(p))p='+880'+p.slice(1);
-  else if(/^(?:00)?8801[3-9]\d{8}$/.test(p))p='+'+p.replace(/^00/,'');
+  const local=/^(?:(?:00)?88)?(01[3-9]\d{8})$/.exec(p);
+  if(local)p='+88'+local[1];
  }
  return /^\+[1-9]\d{6,14}$/.test(p)?p:undefined;
 }
@@ -107,9 +108,10 @@ export function normalizeOrder(o,tag,currency,{terminal=false,refundDetails=[],c
   const processedAt=date(o.date_created_gmt);
   if(!processedAt)throw Error(translate('z5c'));
   const paidAt=date(o.date_paid_gmt),paid=!!paidAt,completedAt=date(o.date_completed_gmt);
-  if(o.date_paid_gmt&&!paidAt||o.date_completed_gmt&&!completedAt||paidAt&&paidAt<processedAt||completedAt&&completedAt<processedAt||[processedAt,paidAt,completedAt].some(d=>d&&Date.parse(d)>Date.now()))throw Error(translate('z5d'));
-  if(o.status==='completed'&&!paid&&cents(o.total)>0)throw Error(translate('z5e'));
-  const sourceTotal=cents(o.total),sourceTax=cents(o.total_tax),sourceDiscount=cents(o.discount_total),sourceShipping=cents(o.shipping_total);
+  if(o.date_paid_gmt&&!paidAt||(o.date_completed_gmt||o.status==='completed')&&!completedAt||paidAt&&paidAt<processedAt||completedAt&&completedAt<processedAt||[processedAt,paidAt,completedAt].some(d=>d&&Date.parse(d)>Date.now()))throw Error(translate('z5d'));
+  const sourceTotal=cents(o.total);
+  if(o.status==='completed'&&!paid&&sourceTotal>0)throw Error(translate('z5e'));
+  const sourceTax=cents(o.total_tax),sourceDiscount=cents(o.discount_total),sourceShipping=cents(o.shipping_total);
   let lineTotal=0,shippingTotal=0,discountTotal=0,taxTotal=0;
   const tax=(value,net,title)=>{const n=cents(value);taxTotal+=n;if(!n)return [];if(!net)throw Error(translate('z5f'));return [{title,rate:(n/net).toFixed(8),priceSet:bag(n,currency)}]};
   const sourceLines=rows(o.line_items).map(l=>{
@@ -146,7 +148,7 @@ export function normalizeOrder(o,tag,currency,{terminal=false,refundDetails=[],c
   let financialStatus=paid?'PAID':'PENDING',refundTotal=0;
   const refundTransactions=[];
   if(refunds.length||o.status==='refunded'){
-   if(!terminal||!paid||!refunds.length||refundDetails.length!==refunds.length||refunds.some(r=>!integer(r.id))||new Set(refunds.map(r=>r.id)).size!==refunds.length||cancellation||!['completed','processing','refunded','on-hold'].includes(o.status))throw Error(translate('z5k'));
+   if(!terminal||!paid||!refunds.length||refundDetails.length!==refunds.length||refunds.some(r=>!integer(r.id))||new Set(refunds.map(r=>r.id)).size!==refunds.length||o.status==='pending')throw Error(translate('z5k'));
    for(const r of refunds){const d=refundDetails.find(x=>x.id===r.id),when=date(d?.date_created_gmt);if(!d||!when||when<paidAt||Date.parse(when)>Date.now()||typeof r.total!=='string'||!r.total.startsWith('-'))throw Error(translate('z5l'));const n=cents(r.total.slice(1));if(n<=0||cents(d.amount)!==n)throw Error(translate('z5n'));refundTotal+=n;refundTransactions.push({kind:'REFUND',status:'SUCCESS',gateway:'Imported WooCommerce history',processedAt:when,amountSet:bag(n,currency)});}
    if(refundTotal>sourceTotal||o.status==='refunded'&&refundTotal!==sourceTotal)throw Error(translate('z5n'));
    financialStatus=refundTotal===sourceTotal?'REFUNDED':'PARTIALLY_REFUNDED';

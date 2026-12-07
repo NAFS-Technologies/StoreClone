@@ -12,9 +12,10 @@ export const historicalLineProperties=({sourceProductId,sourceVariationId,origin
  {name:sourceFields[1],value:String(sourceVariationId||'')},
  {name:sourceFields[2],value:originalSubtotal}
 ];
-const sourceLine=(fields,name)=>Array.isArray(fields)?sourceFields.map(key=>{
+const sourceLine=(fields,name)=>Array.isArray(fields)?sourceFields.map((key,index)=>{
  const matches=fields.filter(field=>field[name]===key);
- return matches.length>1?null:matches[0]?.value||'';
+ const value=matches[0]?.value||'';
+ return matches.length>1?null:index===1&&value==='0'?'':value;
 }):null;
 
 export function orderMetadataChecks(input,actual){

@@ -126,6 +126,7 @@ export function FullMigration({identity,locations=[],disabled=false,targeted:tar
  }
  function connect(value){conn.current=value;set('source',value.url);setStep('configure');setError('')}
  async function work(mode,fn){if(locked||running.current)return;running.current=true;stop.current=false;setBusy(mode);setError('');globalThis.shopify?.loading?.(true);try{await fn()}catch(e){if(alive.current)setError(e.message||translate('z22'))}finally{running.current=false;globalThis.shopify?.loading?.(false);if(alive.current)setBusy('')}}
+ const isStopped=()=>stop.current;
  const updateStatus=s=>{if(alive.current)setStatus(s)};
  const checkpointWindow=()=>savedChangeWindow(ledger,conn.current?.url,form.selected,Date.now(),{...form,cutover});
  async function scan(){
@@ -151,7 +152,7 @@ export function FullMigration({identity,locations=[],disabled=false,targeted:tar
   ...(brandCollection?{collectionTermType:'brand',categorySlug:form.brandSlug}:{}),
   ...(createCategory?{createMissingUnpublished:true,categoryId:Number(categoryIdText)}:{}),
  }:undefined;
- const p=targeted?await scanAdditional(conn.current,{entity,page:exactInput?1:Number(form.page),blogHandle:form.blogHandle,demo:nativeAction&&(exactInput||linkedCollection)?false:form.demo,authorized:true,crossCheck:true,stop:()=>stop.current,options}):await previewFullStore(conn.current,{...form,cutover},{authorized:true,stop:()=>stop.current,progress:updateStatus});
+ const p=targeted?await scanAdditional(conn.current,{entity,page:exactInput?1:Number(form.page),blogHandle:form.blogHandle,demo:nativeAction&&(exactInput||linkedCollection)?false:form.demo,authorized:true,crossCheck:true,stop:isStopped,options}):await previewFullStore(conn.current,{...form,cutover},{authorized:true,stop:isStopped,progress:updateStatus});
  if(!alive.current)return;
  if((targeted?p.shop.myshopifyDomain:p.target.domain)!==identity.myshopifyDomain)throw Error(translate('z6h'));
  setPreview(p);setExcluded(new Set());set('confirmed',false);setStep('review');setStatus('');
@@ -171,11 +172,11 @@ export function FullMigration({identity,locations=[],disabled=false,targeted:tar
     if(nativeAction&&catalogUnfinished((await readState(adminQuery)).value.active))throw Error(translate('z92'));
     if(nativeAction)await nativeControls?.checkWrite();
     if(!stop.current)await executeAdditional(nativeAction&&nativeControls?{...p,beforeAdditionalMutation:nativeControls.checkWrite}:p,
-     {confirmed:true,sourceConnection:conn.current,stop:()=>stop.current,progress:r=>{if(alive.current)setResults([...r])}});
+     {confirmed:true,sourceConnection:conn.current,stop:isStopped,progress:r=>{if(alive.current)setResults([...r])}});
    }
    return;
   }
-  const r=await executeFullStore(preview,conn.current,{confirmed:true,resume:form.resume,stop:()=>stop.current,progress:p=>{if(alive.current){setReport(p);setStatus('')}},onSourceProgress:updateStatus,onExport:p=>{if(!alive.current||stop.current)return false;setPart(p);return new Promise(r=>{resolve.current=r})}});
+  const r=await executeFullStore(preview,conn.current,{confirmed:true,resume:form.resume,stop:isStopped,progress:p=>{if(alive.current){setReport(p);setStatus('')}},onSourceProgress:updateStatus,onExport:p=>{if(!alive.current||stop.current)return false;setPart(p);return new Promise(r=>{resolve.current=r})}});
   if(alive.current)setReport(r)
  }finally{conn.current=null;if(!targeted)endExport(false);await onSettled?.();if(alive.current){setPreview(null);void refresh()}}})}
  const section=(heading,children)=><s-section heading={heading}><s-stack gap="base">{children}</s-stack></s-section>;
