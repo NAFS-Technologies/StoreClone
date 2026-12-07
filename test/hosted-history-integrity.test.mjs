@@ -247,24 +247,64 @@ test('saved order metadata must match before completing a write or skipping an i
 
 test('historical order addresses preserve a single name and detect dropped or changed fields',async()=>{
  const billing={first_name:'Sample Buyer',address_1:'Billing Road',city:'Dhaka',country:'BD',state:'BD-13',phone:'01712345678'};
- const shipping={...billing,address_1:'Shipping Road',address_2:'Unit 2',phone:'+12025550199'};
- const p=plan();p.records[0].payload=normalizeOrder({...sourceOrder,billing,shipping},orderTag,'BDT');
- const toShopifyAddress=({countryCode,provinceCode,...fields})=>({...fields,countryCodeV2:countryCode,provinceCode:null,province:provinceCode});
+ const shipping={...billing,address_1:'Shipping Road',address_2:'Unit 2',state:'BD-12',phone:'+12025550199'};
+ const metadata={key:'_wc_shipment_tracking_items',value:[{tracking_provider:'Carrier',tracking_number:'TRACK-1',date_shipped:'2020-01-02'}]};
+ const p=plan();p.records[0].payload=normalizeOrder({...sourceOrder,billing,shipping,meta_data:[metadata]},orderTag,'BDT');
+ const toShopifyAddress=({countryCode,provinceCode,...fields})=>({...fields,countryCodeV2:countryCode,provinceCode:null,province:null});
  const {input}=p.records[0].payload;
- assert.deepEqual(input.shippingAddress,{lastName:'Sample Buyer',address1:'Shipping Road',address2:'Unit 2',city:'Dhaka',countryCode:'BD',provinceCode:'BD-13',phone:'+12025550199'});
+ assert.deepEqual(input.shippingAddress,{lastName:'Sample Buyer',address1:'Shipping Road',address2:'Unit 2',city:'Dhaka',countryCode:'BD',provinceCode:'BD-12',phone:'+12025550199'});
  assert.equal(input.phone,'+8801712345678');
  assert.throws(()=>normalizeOrder({...sourceOrder,billing:{...billing,first_name:''}},orderTag,'BDT'),/details differ/);
- for(const dropsAddress of [false,true]){
-  const d=destination({exists:false,patch:{phone:input.phone,billingAddress:toShopifyAddress(input.billingAddress),shippingAddress:dropsAddress?null:toShopifyAddress(input.shippingAddress)}});
-  assert.equal((await executeAdditional(p,{confirmed:true,query:d.query}))[0].status,dropsAddress?'review':'created');
-  assert.equal(d.writes,1);assert.equal(Boolean(d.stored.pending),dropsAddress);
-  if(!dropsAddress){
-   assert.equal((await executeAdditional(p,{confirmed:true,query:d.query}))[0].status,'skipped');
+ const jsonValue={version:1,addresses:{billing:'BD-13',shipping:'BD-12'}};
+ for(const fault of ['', 'address removed', 'metafield removed', 'metafield changed', 'metafield type changed']){
+  const d=destination({exists:false,patch:{phone:input.phone,billingAddress:toShopifyAddress(input.billingAddress),
+   shippingAddress:fault==='address removed'?null:toShopifyAddress(input.shippingAddress),
+   shipmentHistory:{jsonValue:JSON.parse(input.metafields[0].value)},
+   wooAddressDistricts:fault==='metafield removed'?null:{type:fault==='metafield type changed'?'single_line_text_field':'json',
+    jsonValue:fault==='metafield changed'?{...jsonValue,addresses:{...jsonValue.addresses,shipping:'BD-01'}}:jsonValue}}});
+  let submission;
+  const query=(q,v)=>{
+   if(q.startsWith('mutation HistoryOrderCreate'))submission=v.order;
+   if(q.startsWith('query ImportedOrderDistricts')){
+    assert.match(q,/wooAddressDistricts:metafield\(namespace:"\$app",key:"woo_order_address_districts"\)\{type jsonValue\}/);
+    return {order:{id:v.id,updatedAt:d.actual.updatedAt,wooAddressDistricts:d.actual.wooAddressDistricts}};
+   }
+   return d.query(q,v);
+  };
+  const run=()=>executeAdditional(p,{confirmed:true,query});
+  assert.equal((await run())[0].status,fault?'review':'created');
+  assert.deepEqual(submission.metafields,[...input.metafields,{namespace:'$app',key:'woo_order_address_districts',type:'json',value:JSON.stringify(jsonValue)}]);
+  const withoutDistrict=({provinceCode,...fields})=>fields;
+  assert.deepEqual(submission.billingAddress,withoutDistrict(input.billingAddress));
+  assert.deepEqual(submission.shippingAddress,withoutDistrict(input.shippingAddress));
+  assert.equal(d.writes,1);assert.equal(Boolean(d.stored.pending),!!fault);
+  if(!fault){
+   assert.equal((await run())[0].status,'skipped');
+   const saved=d.actual.wooAddressDistricts;
+   d.actual.wooAddressDistricts=null;
+   assert.equal((await run())[0].status,'review');
+   d.actual.wooAddressDistricts=saved;
    d.actual.shippingAddress.address2='Wrong unit';
-   assert.equal((await executeAdditional(p,{confirmed:true,query:d.query}))[0].status,'review');
+   assert.equal((await run())[0].status,'review');
    assert.equal(d.writes,1);assert.equal(d.stored.pending,null);
   }
  }
+});
+
+test('a foreign province resembling a WooCommerce district is never stripped or ignored',async()=>{
+ const shipping={last_name:'Buyer',address_1:'Shipping Road',city:'Town',country:'US',state:'BD-13'},p=plan();
+ const {input}=p.records[0].payload=normalizeOrder({...sourceOrder,shipping},orderTag,'BDT');
+ const d=destination({exists:false,patch:{shippingAddress:{...input.shippingAddress,provinceCode:null}}});
+ let submission;
+ const query=(q,v)=>{
+  if(q.startsWith('mutation HistoryOrderCreate'))submission=v.order;
+  return d.query(q,v);
+ };
+ assert.equal((await executeAdditional(p,{confirmed:true,query}))[0].status,'review');
+ assert.equal(submission.shippingAddress.provinceCode,'BD-13');
+ assert.equal(submission.metafields,undefined);
+ assert.equal(d.writes,1);
+ assert.ok(d.stored.pending);
 });
 
 test('a phone-only guest can verify Shopify’s generated customer but cannot claim a pre-existing phone match',async()=>{
@@ -476,6 +516,7 @@ test('the order audit requires exact provenance, variant links and customer iden
     return {orders:{nodes:[{id:actual.id,tags:[],sourceIdentifier:sourceTag}],pageInfo:{hasNextPage:false}}};
    }
    if(q.startsWith('query ImportedOrderMoney'))return {order:{...actual,...patch}};
+   if(q.startsWith('query ImportedOrderDistricts'))return {order:{id:actual.id,updatedAt:actual.updatedAt,wooAddressDistricts:null}};
    if(q.startsWith('query OrderLineAudit')){
     const line=structuredClone({...detail,...patch.lineItems?.nodes[0]}),shipping=[];
     if(mode==='wrong allocation'){line.originalTotalSet=money('110.00');line.discountAllocations.push({allocatedAmountSet:money('10.00')});}

@@ -19,7 +19,7 @@ import {previewMappedProduct,mappedProductAction,productLinkAction,productLinkEr
 import {adminQuery,readDestination,readOrderCatalog,readMappedCollectionMembers,collectionMembershipAction,checkMappingTargets,CREATE_COLLECTION,collectionSources,wooDuplicateMatch} from './admin.js';
 import {descriptionHtml,normalizedCatalogTitle,publicHttps} from './catalog.js';
 import {normalizeCustomer,normalizeCustomerForImport,unmappedCustomerAuditFields,normalizeOrder,orderContactLoss,normalizeCoupon,normalizedPhone,cents,reviewExport,refundExport,exportCsv,customerSourceTags,orderAddressName,unsupportedCustomerAddress} from './history-normalize.js';
-import {customerDistrictProjection,districtInput,customerDistrictAudit,emptyDistrictChecks,reviewDistrictChecks} from './customer-districts.js';
+import {customerDistrictProjection,districtInput,customerDistrictAudit,emptyDistrictChecks,reviewDistrictChecks,validBangladeshDistrict} from './customer-districts.js';
 import {confirmRenamedProduct,findRenamedProduct} from './renamed-product-link.js';
 import {createShopifyOrderMarkerGuard} from './shopify-order-markers.js';
 import {createCustomerWitness,observeCustomerOwner} from './customer-resume-witness.js';
@@ -37,6 +37,17 @@ const quote=s=>'"'+String(s).replace(/\\/g,'\\\\').replace(/"/g,'\\"')+'"';
 const CUSTOMER_REVIEW=translate('z0');
 const ORDER_VARIANT_REVIEW=translate('zc');
 const productLinkOnly=typeof STORECLONE_TARGETED_PRODUCT_LINKS!=='undefined'&&STORECLONE_TARGETED_PRODUCT_LINKS;
+const orderDistrict=a=>a?.countryCode==='BD'&&validBangladeshDistrict(a.provinceCode?.toUpperCase())?a.provinceCode:undefined;
+const nativeOrderAddress=({provinceCode,...address})=>address;
+function projectOrderDistricts(order){
+ const {billingAddress,shippingAddress}=order;
+ const billing=orderDistrict(billingAddress),shipping=orderDistrict(shippingAddress);
+ if(!billing&&!shipping)return order;
+ // Shopify discards these subdivisions on order addresses. Keep the source roles on the order.
+ const district={namespace:'$app',key:'woo_order_address_districts',type:'json',value:JSON.stringify({version:1,addresses:{billing,shipping}})};
+ return {...order,billingAddress:billing?nativeOrderAddress(billingAddress):billingAddress,
+  shippingAddress:shipping?nativeOrderAddress(shippingAddress):shippingAddress,metafields:[...(order.metafields||[]),district]};
+}
 const orderAddressStatus=(expected,actual)=>expected?actual?(addressKey(expected)===addressKey(actual)?'matched':'review'):'missing':'';
 const orderDetailChecks=(input,actual)=>({
  billing_address_match:actual?orderAddressStatus(input?.billingAddress,actual.billingAddress):'',
@@ -848,9 +859,25 @@ const historicalRefundDetails=(r,read,terminal)=>terminal&&list(r.refunds).lengt
 async function normalizeHistorical(r,tag,currency,read,terminal){
  return normalizeOrder(r,tag,currency,{terminal,refundDetails:await historicalRefundDetails(r,read,terminal),completeContact:true});
 }
+async function restoreOrderDistricts(order,query){
+ if(order.billingAddress?.countryCodeV2!=='BD'&&order.shippingAddress?.countryCodeV2!=='BD')return order;
+ const {order:district}=await query('query ImportedOrderDistricts($id:ID!){order(id:$id){id updatedAt wooAddressDistricts:metafield(namespace:"$app",key:"woo_order_address_districts"){type jsonValue}}}',{id:order.id});
+ if(district?.id!==order.id||district.updatedAt!==order.updatedAt)throw Error(translate('zs'));
+ const field=district.wooAddressDistricts;
+ if(field?.type!=='json'||field.jsonValue?.version!==1)return order;
+ const restored={...order};
+ for(const role of ['billing','shipping']){
+  const key=role+'Address',address=order[key],code=field.jsonValue.addresses?.[role];
+  if(address?.countryCodeV2==='BD'&&!address.provinceCode&&!address.province&&typeof code==='string'&&validBangladeshDistrict(code.toUpperCase())){
+   restored[key]={...address,provinceCode:code};
+  }
+ }
+ return restored;
+}
 async function orderMoneyCheck(query,id){
  const {order}=await query('query ImportedOrderMoney($id:ID!){order(id:$id){id updatedAt tags sourceIdentifier processedAt currencyCode presentmentCurrencyCode cancelledAt closed closedAt merchantEditable displayFinancialStatus displayFulfillmentStatus totalPriceSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} currentTotalPriceSet{shopMoney{amount currencyCode}} currentTotalTaxSet{shopMoney{amount currencyCode}} totalReceivedSet{shopMoney{amount currencyCode}} totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}} transactionsCount{count precision} transactions(first:250){id kind status gateway manualPaymentGateway processedAt parentTransaction{id} amountSet{shopMoney{amount currencyCode}}} refunds{processedAt totalRefundedSet{shopMoney{amount currencyCode}} transactions(first:2){nodes{id} pageInfo{hasNextPage}}} email phone note customAttributes{key value} shipmentHistory:metafield(namespace:"storeclone_history",key:"shipments"){jsonValue} customer{id} billingAddress{firstName lastName company address1 address2 city countryCodeV2 provinceCode province zip phone} shippingAddress{firstName lastName company address1 address2 city countryCodeV2 provinceCode province zip phone} lineItems(first:250){nodes{variant{id}} pageInfo{hasNextPage}}}}',{id});
  if(!order||order.id!==id)throw Error(translate('zs'));
+ if(customerWitnessTarget)return restoreOrderDistricts(order,query);
  return order;
 }
 async function cancelImportedUnpaid(query,id){
@@ -1350,7 +1377,7 @@ async function action(plan,row,query,fetcher,preview){
   // Attaching an address-bearing order during creation can change the customer's default address.
   const submitted=customerState?{...order,email:undefined,phone:undefined}:order;
   return async()=>{
-   const result=checked(await query('mutation HistoryOrderCreate($order:OrderCreateOrderInput!,$options:OrderCreateOptionsInput){orderCreate(order:$order,options:$options){order{id sourceIdentifier customer{id}} userErrors{field}}}',{order:submitted,options:{inventoryBehaviour:'BYPASS',sendReceipt:false,sendFulfillmentReceipt:false}}),'orderCreate','order');
+   const result=checked(await query('mutation HistoryOrderCreate($order:OrderCreateOrderInput!,$options:OrderCreateOptionsInput){orderCreate(order:$order,options:$options){order{id sourceIdentifier customer{id}} userErrors{field}}}',{order:customerWitnessTarget?projectOrderDistricts(submitted):submitted,options:{inventoryBehaviour:'BYPASS',sendReceipt:false,sendFulfillmentReceipt:false}}),'orderCreate','order');
    if(customerState){
     if(result.customer!==null||result.sourceIdentifier!==tag)throw Error(translate('z11'));
     await attachHistoricalCustomer(result.id,customer,order,query);
