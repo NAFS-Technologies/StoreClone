@@ -72,10 +72,36 @@ export async function wooPages(read,path,{cap=MAX,params={},onPage=()=>{},stop=(
   }
   throw Error(translate('z7k'));
 }
-function normalized(p,vars,fx,location){
+export const singletonVariationTarget=typeof STORECLONE_APP_HOME==='undefined'||!STORECLONE_APP_HOME;
+const matchesAxis=(axis,selection)=>axis.id?selection.id===axis.id:selection.name===axis.name;
+function variationOption(axis,variant,infer){
+ const matches=arr(variant.attributes).filter(selection=>matchesAxis(axis,selection));
+ if(matches.length>1)return '';
+ const raw=matches[0]?.option,explicit=str(raw).trim();
+ if(!infer)return explicit;
+ const allowed=arr(axis.options).map(option=>str(option).trim());
+ if(explicit)return !allowed.length||allowed.includes(explicit)?explicit:'';
+ return (!matches.length||typeof raw==='string')&&allowed.length===1?allowed[0]:'';
+}
+
+// A wildcard is exact only when the complete source contains one child and one possible value.
+export function wooSingletonOptions(parent,variants,axes){
+ const [child]=variants;
+ const allowFallback=variants.length===1&&isId(child.id)&&Array.isArray(parent.variations)&&parent.variations.length===1&&
+  parent.variations[0]===child.id&&(child.parent_id==null||child.parent_id===parent.id)&&
+  Array.isArray(parent.attributes)&&Array.isArray(child.attributes)&&
+  new Set(axes.map(axis=>axis.id||axis.name)).size===axes.length&&
+  child.attributes.every(selection=>axes.some(axis=>matchesAxis(axis,selection)));
+ if(!allowFallback)return;
+ if(!axes.length)return [{name:'Title',value:'Default Title'}];
+ if(axes.some(axis=>!variationOption(axis,child,false)))return axes.map(axis=>({...axis,value:variationOption(axis,child,true)}));
+}
+function normalized(p,vars,fx,location,inferSingleton=true){
   if(!p.name||!['simple','variable'].includes(p.type)||p.downloadable===true)throw Error(translate('z7l'));
   const isVariable=p.type==='variable';
-  const attrs=isVariable?arr(p.attributes).filter(a=>a.variation===true):[{name:'Title'}];
+  const hasAxes=isVariable?arr(p.attributes).filter(a=>a.variation===true):[{name:'Title'}];
+  const singleton=singletonVariationTarget&&inferSingleton&&isVariable?wooSingletonOptions(p,vars,hasAxes):undefined;
+  const attrs=singletonVariationTarget&&singleton||hasAxes;
   if(!attrs.length||attrs.length>3||attrs.some(a=>!str(a.name).trim())||new Set(attrs.map(a=>a.name)).size!==attrs.length)throw Error(translate('z7m'));
   const variants=isVariable?vars:[p];
   if(!variants.length||variants.length>250||isVariable&&Array.isArray(p.variations)&&(p.variations.length!==variants.length||p.variations.some(id=>!variants.some(v=>v.id===id))))throw Error(translate('z7n'));
@@ -85,6 +111,10 @@ function normalized(p,vars,fx,location){
     if(v.downloadable===true||isVariable&&v.status&&v.status!=='publish')throw Error(translate('z7o'));
     const options=attrs.map(a=>{
       if(!isVariable)return 'Default Title';
+      if(singletonVariationTarget&&singleton){
+        if(!a.value)throw Error(translate('z7p'));
+        return a.value;
+      }
       const match=arr(v.attributes).filter(b=>a.id?b.id===a.id:b.name===a.name);
       if(match.length!==1||!str(match[0].option).trim())throw Error(translate('z7p'));
       return str(match[0].option).trim();
@@ -132,8 +162,8 @@ function productMetadata(p,variants,input,fx,units){
  }
 }
 
-export function wooAuditProjection(parent,variations,origin,fx,units){
- const {product}=normalized(parent,variations,fx);
+export function wooAuditProjection(parent,variations,origin,fx,units,inferSingleton=true){
+ const {product}=normalized(parent,variations,fx,undefined,inferSingleton);
  const {status, ...expected}=toProduct(product,origin);
  productMetadata(parent,parent.type==='variable'?variations:[parent],expected,fx,units);
  return expected;

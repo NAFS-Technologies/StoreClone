@@ -91,13 +91,13 @@ function project(parent,children,origin,fx,units){
   if(row.stock.policy)value.inventoryPolicy=row.stock.policy;
  }
  try{
-  expected=wooAuditProjection(parent,projected.map(row=>row.raw),origin,fx,units);
+  expected=wooAuditProjection(parent,projected.map(row=>row.raw),origin,fx,units,children.length===projected.length);
   projected.forEach((row,index)=>setVariant(row,expected.variants[index]));
  }catch(error){
   unsupported=error.message;
   for(const row of projected){
    if(parent.type!=='variable'){row.unsupported=unsupported;continue;}
-   try{setVariant(row,wooAuditProjection({...parent,variations:[row.id]},[row.raw],origin,fx,units).variants[0]);}
+   try{setVariant(row,wooAuditProjection({...parent,variations:[row.id]},[row.raw],origin,fx,units,false).variants[0]);}
    catch(childError){row.unsupported=childError.message;}
   }
  }

@@ -13,6 +13,40 @@ test('hosted WooCommerce direct REST preview maps product, category, stock and s
  assert.deepEqual(plan.collections.map(c=>c.handle),['skin','brand-brand']);
  assert.equal(JSON.stringify(plan).includes(conn.secret),false);
 });
+test('WooCommerce catalog projects a verified sole child with no selectors or one unambiguous wildcard',async()=>{
+ const axes=[{id:3,name:'Finish',variation:true,options:['Matte']},{id:4,name:'Size',variation:true,options:['88ml']}];
+ const parents=[{...item,type:'variable',attributes:[],variations:[10]},
+  {...item,id:2,slug:'bundle',name:'Bundle',type:'variable',attributes:axes,variations:[20]}];
+ const children=[{...item,id:10,parent_id:1,sku:'CHILD-10',global_unique_id:'0987',attributes:[],stock_quantity:8},
+  {...item,id:20,parent_id:2,sku:'CHILD-20',global_unique_id:'0123',attributes:[{id:3,option:'Matte'},{id:4,option:''}],stock_quantity:9}];
+ const fetch=async(url,options)=>{
+  const path=new URL(url).pathname;
+  const rows=path.endsWith('/products')?parents:path.endsWith('/variations')?[children[path.endsWith('/1/variations')?0:1]]:null;
+  return rows?Response.json(rows,{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':'1'}}):fetcher(url,options);
+ };
+ const preview=()=>prepareWooImport(conn,{location:dest().locations[0].id},dest,fetch);
+ const {products}=await preview();
+ assert.ok(products.every(row=>row.input),products.map(row=>row.issue).join(', '));
+ assert.deepEqual(products.map(row=>[row.sourceId,row.input.variants[0].optionValues]),[
+  ['woo:1',[{optionName:'Title',name:'Default Title'}]],
+  ['woo:2',[{optionName:'Finish',name:'Matte'},{optionName:'Size',name:'88ml'}]],
+ ]);
+ assert.deepEqual(products.map(({input:{variants:[v]}})=>[v.inventoryItem.sku,v.barcode,v.price,v.compareAtPrice,v.inventoryQuantities[0].quantity]),[
+  ['CHILD-10','0987','80.00','100.00',8],['CHILD-20','0123','80.00','100.00',9],
+ ]);
+ const original=structuredClone(children[1]);
+ for(const [childEdit,axisEdit,parentEdit] of [
+  [{},{options:['88ml','100ml']},{}],
+  [{attributes:[{id:3,option:'Matte'},{id:3,option:'Matte'}]}, {}, {}],
+  [{attributes:[{id:3,option:'Matte'},{id:5,option:'Unknown'}]}, {}, {}],
+  [{parent_id:1},{},{}],
+  [{},{name:'Finish'},{}],
+  [{},{},{variations:undefined}],
+ ]){
+  children[1]={...original,...childEdit};parents[1]={...parents[1],attributes:[axes[0],{...axes[1],...axisEdit}],variations:[20],...parentEdit};
+  assert.ok((await preview()).products[1].issue);
+ }
+});
 test('WooCommerce import decodes the brand vendor once without changing identity or other fields',async()=>{
  const brands=['Bath &amp; Body','Bath & Body','Bath &amp;amp; Body'];
  const rows=brands.map((name,index)=>({...item,id:index+1,slug:'cleanser-'+index,name:'Cleanser &amp; Toner '+index,sku:'CL-'+index,brands:[{id:5,name,slug:'brand'}]}));

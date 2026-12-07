@@ -57,6 +57,26 @@ test('reads every source page and sees changes to effective child fields with id
  assert.equal(current.stock.quantity,9);
 });
 
+test('catalog audit infers a sole-child wildcard only from the whole verified variation census',async()=>{
+ const axes=[{id:2,name:'Shade',variation:true,options:['Matte']}];
+ const child=variation(200,{attributes:[]});
+ const expected=[{optionName:'Shade',name:'Matte'}];
+ const read=async children=>{
+  const {fetcher}=fixture({products:[variable(children,{attributes:axes})],'products/1/variations':children});
+  return (await readWooCatalogAudit(conn,{fetcher})).products[0];
+ };
+ const singleton=await read([child]);
+ assert.deepEqual(singleton.variants[0].expected?.optionValues,expected);
+ assert.equal(singleton.variants[0].id,200);
+ assert.equal(singleton.variants[0].stock.quantity,7);
+ for(const status of ['publish','draft']){
+  const siblings=await read([child,variation(201,{status})]);
+  assert.equal(siblings.expected,null);
+  assert.equal(siblings.variants[0].expected,null);
+  assert.ok(siblings.variants[0].unsupported);
+ }
+});
+
 test('reads only the requested parents and projects their complete child and stock evidence',async()=>{
  const children=[variation(1000,{stock_quantity:-1,stock_status:'outofstock'}),variation(1001,{stock_quantity:12,backorders:'yes'})];
  const {fetcher,calls}=fixture({products:[variable(children),product(7)],'products/1/variations':children},undefined,{productInclude:'1,7'});
