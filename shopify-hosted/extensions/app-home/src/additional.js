@@ -6,6 +6,7 @@ import {fingerprint,customerSourceTag,deltaEntities} from './run-ledger.js';
 import {developmentRepairs,lifecycleAction} from './order-lifecycle.js';
 import {orderSourceMatch,reconcileHistoricalOrder} from './order-reconcile.js';
 import {historicalLineProperties,orderAmountsMatch,orderMetadataChecks,orderMoneyMatches,orderRefundsMatch,orderTransactionsMatch} from './order-amounts.js';
+import {archivedOrderLineIdentity,readArchivedOrderReceipts} from './order-archive-receipts.js';
 import {createReadyMedia,imageFilename,mediaFiles,readyMedia,stageMedia,wordPressMediaFiles} from './media.js';
 import {contentFieldsMatch,contentMatch,readContentIndex,wordpressTitle} from './content-reconcile.js';
 import {couponAction,couponOwnerTags,sameScopedItems,valueEqual} from './coupon-sync.js';
@@ -742,7 +743,7 @@ async function historicalOrderAudit(r,tag,shop,read,query,plan){
  const contact=normalized&&orderContactLoss(r,normalized.input);
  // An incomplete contact projection cannot supply legacy identity hints.
  const match=await reconcileHistoricalOrder(query,normalized&&!contact?orderMatchInput(normalized,r.id,plan.origin):{tag},plan.markerOwner).catch(()=>({status:'review'}));
- const candidate=match.status==='matched'?await orderMoneyCheck(query,match.id):null;
+ const candidate=match.status==='matched'?await orderMoneyCheck(query,match.id,orderAuditTarget&&!!plan.archivedProofs):null;
  const a=contact&&candidate&&!orderSourceMatch(candidate,tag)?null:candidate;
  const details=orderDetailChecks(normalized?.input,a);
  if(contact){
@@ -751,7 +752,8 @@ async function historicalOrderAudit(r,tag,shop,read,query,plan){
   if(contact.billingAddress)details.billing_address_match='review';
   if(contact.shippingAddress)details.shipping_address_match='review';
  }
- if(!reason)reason=!a?translate(match.status==='review'?'zx':'tv'):await auditOrderDifference(plan,normalized,a,tag,query,checks,details,contact);
+ if(!reason)reason=!a?translate(match.status==='review'?'zx':'tv'):await auditOrderDifference(plan,normalized,a,tag,query,checks,details,contact,
+  orderAuditTarget?{raw:r,read}:undefined);
  return {actual:a,reason,identity:match.status,normalized,contact,
   fields:{...details,...checks,match:!reason?'matched':match.status==='review'?'ambiguous':'review'}};
 }
@@ -778,7 +780,7 @@ export function createHistoricalOrderReviewer(query){
  return async({rows,origin,shop,read,stop})=>{
   if(!catalog)catalog=await readOrderCatalog(query);
   const mapping=await orderProductMappings(origin,rows,catalog,read,stop);
-  const plan={origin,mapping};
+  const plan={origin,mapping,...(orderAuditTarget?{archivedProofs:new Map()}:{})};
   const verdicts=[];
   for(const row of rows){
    if(stop())throw Error(translate('y1t'));
@@ -792,6 +794,16 @@ export function createHistoricalOrderReviewer(query){
     if(stop())throw Error(translate('y1t'));
     verdicts.push({id:row.id,match:'review',reason:'destination_unavailable'});
    }
+  }
+  if(orderAuditTarget&&plan.archivedProofs.size){
+   catalog=await readOrderCatalog(query).catch(()=>undefined);
+   return verdicts.map(row=>{
+    const proof=plan.archivedProofs.get(row.id);
+    if(!proof||row.match!=='matched')return row;
+    const current=catalog?.productMappings;
+    const same=current&&[...proof].every(([key,expected])=>expected?current.get(key)?.id===expected:!current.has(key));
+    return same?row:{id:row.id,destinationId:row.destinationId,match:'review',reason:'destination_catalog_changed'};
+   });
   }
   return verdicts;
  };
@@ -867,7 +879,9 @@ async function restoreOrderDistricts(order,query){
  if(order.billingAddress?.countryCodeV2!=='BD'&&order.shippingAddress?.countryCodeV2!=='BD')return order;
  const {order:district}=await query('query ImportedOrderDistricts($id:ID!){order(id:$id){id updatedAt wooAddressDistricts:metafield(namespace:"$app",key:"woo_order_address_districts"){type jsonValue}}}',{id:order.id});
  if(district?.id!==order.id||district.updatedAt!==order.updatedAt)throw Error(translate('zs'));
- const field=district.wooAddressDistricts;
+ return orderWithDistricts(order,district.wooAddressDistricts);
+}
+function orderWithDistricts(order,field){
  if(field?.type!=='json'||field.jsonValue?.version!==1)return order;
  const restored={...order};
  for(const role of ['billing','shipping']){
@@ -878,9 +892,14 @@ async function restoreOrderDistricts(order,query){
  }
  return restored;
 }
-async function orderMoneyCheck(query,id){
- const {order}=await query('query ImportedOrderMoney($id:ID!){order(id:$id){id updatedAt tags sourceIdentifier processedAt currencyCode presentmentCurrencyCode cancelledAt closed closedAt merchantEditable displayFinancialStatus displayFulfillmentStatus totalPriceSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} currentTotalPriceSet{shopMoney{amount currencyCode}} currentTotalTaxSet{shopMoney{amount currencyCode}} totalReceivedSet{shopMoney{amount currencyCode}} totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}} transactionsCount{count precision} transactions(first:250){id kind status gateway manualPaymentGateway processedAt parentTransaction{id} amountSet{shopMoney{amount currencyCode}}} refunds{processedAt totalRefundedSet{shopMoney{amount currencyCode}} transactions(first:2){nodes{id} pageInfo{hasNextPage}}} email phone note customAttributes{key value} shipmentHistory:metafield(namespace:"storeclone_history",key:"shipments"){jsonValue} customer{id} billingAddress{firstName lastName company address1 address2 city countryCodeV2 provinceCode province zip phone} shippingAddress{firstName lastName company address1 address2 city countryCodeV2 provinceCode province zip phone} lineItems(first:250){nodes{variant{id}} pageInfo{hasNextPage}}}}',{id});
+const ORDER_MONEY='query ImportedOrderMoney($id:ID!){order(id:$id){id updatedAt tags sourceIdentifier processedAt currencyCode presentmentCurrencyCode cancelledAt closed closedAt merchantEditable displayFinancialStatus displayFulfillmentStatus totalPriceSet{shopMoney{amount currencyCode}} totalTaxSet{shopMoney{amount currencyCode}} currentTotalPriceSet{shopMoney{amount currencyCode}} currentTotalTaxSet{shopMoney{amount currencyCode}} totalReceivedSet{shopMoney{amount currencyCode}} totalRefundedSet{shopMoney{amount currencyCode}} netPaymentSet{shopMoney{amount currencyCode}} transactionsCount{count precision} transactions(first:250){id kind status gateway manualPaymentGateway processedAt parentTransaction{id} amountSet{shopMoney{amount currencyCode}}} refunds{processedAt totalRefundedSet{shopMoney{amount currencyCode}} transactions(first:2){nodes{id} pageInfo{hasNextPage}}} email phone note customAttributes{key value} shipmentHistory:metafield(namespace:"storeclone_history",key:"shipments"){jsonValue} customer{id} billingAddress{firstName lastName company address1 address2 city countryCodeV2 provinceCode province zip phone} shippingAddress{firstName lastName company address1 address2 city countryCodeV2 provinceCode province zip phone} lineItems(first:250){nodes{variant{id}} pageInfo{hasNextPage}}}}';
+const AUDIT_ORDER_FIELDS='parentReceiptType:metafield(namespace:"$app",key:"woo_order_parent_only_items"){type} retiredReceiptType:metafield(namespace:"$app",key:"woo_order_retired_items"){type} wooAddressDistricts:metafield(namespace:"$app",key:"woo_order_address_districts"){type jsonValue} ';
+async function orderMoneyCheck(query,id,auditReceipts){
+ const audit=orderAuditTarget&&auditReceipts;
+ const document=audit?ORDER_MONEY.replace('order(id:$id){','order(id:$id){'+AUDIT_ORDER_FIELDS):ORDER_MONEY;
+ const {order}=await query(document,{id});
  if(!order||order.id!==id)throw Error(translate('zs'));
+ if(audit)return orderWithDistricts(order,order.wooAddressDistricts);
  if(customerWitnessTarget)return restoreOrderDistricts(order,query);
  return order;
 }
@@ -903,7 +922,7 @@ function orderMatchInput(p,sourceId,origin){
  const {input}=p;
  return {tag:input.sourceIdentifier||input.tags[0],sourceId,origin,orderNumber:input.customAttributes?.find(a=>a.key==='WooCommerce order number')?.value,processedAt:input.processedAt,expectedTotal:p.expectedTotal,currency:input.currency,email:p.mail,phone:input.phone||input.shippingAddress?.phone};
 }
-async function auditOrderDifference(plan,p,actual,tag,query,checks,details,contact){
+async function auditOrderDifference(plan,p,actual,tag,query,checks,details,contact,source){
  if(!orderSourceMatch(actual,tag))return translate('zx');
  let difference='';
  // Exports record independent checks. Imports stop at the first difference.
@@ -916,18 +935,43 @@ async function auditOrderDifference(plan,p,actual,tag,query,checks,details,conta
  if(check('payment_ledger_match',orderTransactionsMatch(p.input,actual,true),translate('z1h')))return difference;
  if((p.expectedRefund||actual.refunds?.length)&&check('refund_record_match',orderRefundsMatch(p.input,actual),translate('z5l')))return difference;
  if(p.input.closedAt&&check('closed_at_match',Date.parse(p.input.closedAt)===Date.parse(actual.closedAt)))return difference;
- const lines=await historicalLines(plan,p.lineItems,query,checks).catch(e=>e?.reviewReason||ORDER_VARIANT_REVIEW);
+ let lines=await historicalLines(plan,p.lineItems,query,checks).catch(e=>e?.reviewReason||ORDER_VARIANT_REVIEW),archived;
+ if(orderAuditTarget&&checks&&source&&plan.archivedProofs&&(actual.parentReceiptType||actual.retiredReceiptType)){
+  if(Array.isArray(lines))lines=ORDER_VARIANT_REVIEW;
+  archived=await readArchivedOrderReceipts({...source,actual,tag,origin:plan.origin,mapping:plan.mapping,query},p.lineItems).catch(()=>null);
+  if(archived){
+   const ordinary=p.lineItems.filter((_,index)=>!archived.resolved.has(index));
+   const resolved=await historicalLines(plan,ordinary,query,checks).catch(()=>null);
+   let next=0;
+   const combined=resolved&&p.lineItems.map((_,index)=>archived.resolved.get(index)??resolved[next++]);
+   if(combined&&[...archived.linked].every(([index,id])=>combined[index]?.variantId===id)){
+    lines=combined;
+    checks.catalog_source_link_match||='matched';
+    delete checks.catalog_mapping_issue;
+    delete checks.catalog_source_product_id;
+    delete checks.catalog_source_variation_id;
+   }else archived=null;
+  }
+ }
  const mapped=Array.isArray(lines);
  if(check('catalog_mapping_match',mapped,lines))return difference;
  if(checks?.catalog_source_link_match==='missing')difference||=ORDER_VARIANT_REVIEW;
  if(check('',auditFieldsMatch(details??orderDetailChecks(p.input,actual))))return difference;
  const comparable=mapped?lines:p.lineItems.map(line=>({...line,properties:historicalLineProperties(line)}));
- const amountsMatch=await orderAmountsMatch(actual,p.input,comparable,query,p.couponCodes,checks,p.lineNetTotals).catch(()=>false);
+ let amountsMatch=await orderAmountsMatch(actual,p.input,comparable,query,p.couponCodes,checks,p.lineNetTotals,
+  orderAuditTarget&&archived?(line,native)=>archivedOrderLineIdentity(line,native?line.customAttributes:line.properties,native?'key':'name',archived.archive,native):undefined).catch(()=>false);
+ if(orderAuditTarget&&archived){
+  if(amountsMatch)amountsMatch=await archived.verify().catch(()=>false);
+  if(amountsMatch)plan.archivedProofs.set(source.raw.id,archived.catalog);
+  else checks.catalog_source_link_match='review';
+ }
  if(mapped&&check('line_items_match',amountsMatch))return difference;
  const guestContactUnverified=!p.sourceCustomerId&&contact&&(contact.buyerEmail||contact.buyerPhone||contact.shippingPhone);
  const guestPilot=customerWitnessTarget&&plan.options?.exactOrderPilot&&p.sourceCustomerId===null&&
   (actual.tags?.includes(detachedGuestTag)||actual.customer===null&&hasGuestPostalContact(p.input));
- const customer=guestContactUnverified?null:await (guestPilot?historicalGuestContact(p,query).then(proof=>proof?{id:null}:null):
+ // A verified archived guest order has no buyer link even when a separate profile uses its checkout contacts.
+ const archivedGuest=orderAuditTarget&&archived&&amountsMatch&&source.raw.customer_id===0&&!contact&&actual.customer===null;
+ const customer=archivedGuest?{id:null}:guestContactUnverified?null:await (guestPilot?historicalGuestContact(p,query).then(proof=>proof?{id:null}:null):
   (customerWitnessTarget&&plan.options?.exactOrderPilot&&!contact?historicalPilotCustomerMatch:historicalCustomerMatch)(p,plan.origin,query,actual.customer?.id,contact)).catch(()=>null);
  const linked=Object.hasOwn(actual,'customer')&&(actual.customer?.id??null)===customer?.id;
  check('customer_link_match',linked,translate('z11'));

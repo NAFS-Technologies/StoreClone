@@ -50,7 +50,7 @@ const LINE_MONEY_REPRESENTATIONS = new Set(['native_exact','net_price_flattened'
 const VERDICTS = new Set(['matched', 'review', 'missing', 'ambiguous']);
 const CONTACT_VERDICTS = new Set(['matched','eligible','review','source_absent','tax_review','native_write_unavailable']);
 const CONTACT_REASONS = new Set(['customer_link_unverified','financial_state_unverified']);
-const REASONS = new Set(['invalid_source', 'destination_unavailable', 'unverified_reference', 'source_order_unavailable', 'destination_reference_mismatch', 'source_changed', 'source_unrechecked', 'unverifiable_revision', 'source_dependency_changed', 'source_dependency_unverified']);
+const REASONS = new Set(['invalid_source', 'destination_unavailable', 'unverified_reference', 'source_order_unavailable', 'destination_reference_mismatch', 'source_changed', 'source_unrechecked', 'unverifiable_revision', 'source_dependency_changed', 'source_dependency_unverified', 'destination_catalog_changed']);
 const LINE_STATUSES = new Set([...REASONS,'matched','ambiguous_line','source_line_unverified','destination_line_unverified','source_lines_unverified','destination_lines_unverified','no_lines']);
 const VARIANT_STATUSES = new Set(['matched','missing','conflict','unverified','not_applicable']);
 export const ORDER_STATUSES = new Set(['completed', 'processing', 'on-hold', 'pending', 'cancelled', 'failed', 'refunded']);
@@ -122,7 +122,9 @@ function dependencyOrders(rows, [path, params]) {
     path === 'products' && /^[1-9]\d*(?:,[1-9]\d*)*$/.test(params?.include) ? params.include.split(',').map(Number) : null;
   if (!products) return rows.map(row => row.id);
   const ids = new Set(products);
-  return rows.filter(row => Array.isArray(row.line_items) && row.line_items.some(line => ids.has(line?.product_id))).map(row => row.id);
+  const archiveParent = !variation && params?._fields === 'id,type,virtual';
+  return rows.filter(row => Array.isArray(row.line_items) && row.line_items.some(line => ids.has(line?.product_id) ||
+    archiveParent && line?.product_id === 0 && line.variation_id === 0)).map(row => row.id);
 }
 
 async function auditContext(conn, {query, fetcher, reviewPage, expectedDomain, stop}) {

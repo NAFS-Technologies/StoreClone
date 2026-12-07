@@ -3,6 +3,15 @@ import {cents,normalizedPhone} from './history-normalize.js';
 export const orderMoneyMatches=(value,amount,currency)=>value?.shopMoney?.currencyCode===currency&&cents(value.shopMoney.amount)===amount;
 
 const DETAILS='query OrderLineAudit($id:ID!,$after:String,$first:Boolean!){order(id:$id){id updatedAt discountCodes lineItems(first:40,after:$after){nodes{quantity currentQuantity title sku requiresShipping variant{id} customAttributes{key value} originalTotalSet{shopMoney{amount currencyCode}} discountAllocations{allocatedAmountSet{shopMoney{amount currencyCode}}} taxLines{priceSet{shopMoney{amount currencyCode}}}} pageInfo{hasNextPage endCursor}} shippingLines(first:40) @include(if:$first){nodes{title isRemoved originalPriceSet{shopMoney{amount currencyCode}} discountAllocations{allocatedAmountSet{shopMoney{amount currencyCode}}} taxLines{priceSet{shopMoney{amount currencyCode}}}} pageInfo{hasNextPage}}}}';
+const ARCHIVED_DETAILS=`query OrderLineAudit($id:ID!,$after:String,$first:Boolean!){order(id:$id){id updatedAt discountCodes
+ lineItems(first:40,after:$after){nodes{quantity currentQuantity title sku requiresShipping variant{id}
+ product{id metafield(namespace:"$app",key:"storeclone_source_identity"){value}}
+ customAttributes{key value} originalTotalSet{shopMoney{amount currencyCode}}
+ discountAllocations{allocatedAmountSet{shopMoney{amount currencyCode}}} taxLines{priceSet{shopMoney{amount currencyCode}}}}
+ pageInfo{hasNextPage endCursor}}
+ shippingLines(first:40) @include(if:$first){nodes{title isRemoved originalPriceSet{shopMoney{amount currencyCode}}
+ discountAllocations{allocatedAmountSet{shopMoney{amount currencyCode}}} taxLines{priceSet{shopMoney{amount currencyCode}}}}
+ pageInfo{hasNextPage}}}}`;
 
 const rowsKey=rows=>rows.map(row=>JSON.stringify(row)).sort().join('\n');
 const identity=(line,variant)=>[variant||'',variant?'':line.title,line.sku||'',line.quantity,variant?line.requiresShipping:null];
@@ -80,16 +89,17 @@ export function orderRefundsMatch(input,actual){
  }catch{return false}
 }
 
-export async function orderAmountsMatch(actual,input,lines,query,couponCodes=[],checks,lineNetTotals){
+export async function orderAmountsMatch(actual,input,lines,query,couponCodes=[],checks,lineNetTotals,archiveIdentity){
  if(lineNetTotals&&(!Array.isArray(lineNetTotals)||lineNetTotals.length!==lines.length))return false;
+ const archived=(typeof STORECLONE_ORDER_AUDIT==='undefined'||STORECLONE_ORDER_AUDIT)&&archiveIdentity;
  const amount=bag=>{
   if(bag?.shopMoney?.currencyCode!==input.currency)throw Error();
   return cents(bag.shopMoney.amount);
  };
  const sum=(rows,key)=>rows.reduce((n,row)=>n+amount(row[key]),0);
  const lineKey=line=>JSON.stringify([line.sku||'',line.sku?'':line.title,line.quantity]);
- const compareLine=(line,variant,source,amounts)=>({
-  identity:identity(line,variant),key:lineKey(line),source,amounts
+ const compareLine=(line,variant,source,amounts,native)=>({
+  identity:archived?[...identity(line,variant),archived(line,native)]:identity(line,variant),key:lineKey(line),source,amounts
  });
  const expectedLines=lines.map((line,index)=>{
   const subtotal=cents(line.properties.find(p=>p.name==='Original subtotal')?.value);
@@ -103,7 +113,7 @@ export async function orderAmountsMatch(actual,input,lines,query,couponCodes=[],
  const actualLines=[],seen=new Set();
  let after=null,codesMatch,shippingMatches,quantitiesMatch=true;
  do{
-  const {order}=await query(DETAILS,{id:actual.id,after,first:!after});
+  const {order}=await query(archived?ARCHIVED_DETAILS:DETAILS,{id:actual.id,after,first:!after});
   if(order?.id!==actual.id||!actual.updatedAt||order.updatedAt!==actual.updatedAt)return false;
   if(!after){
    const shipping=order.shippingLines;
@@ -116,7 +126,7 @@ export async function orderAmountsMatch(actual,input,lines,query,couponCodes=[],
   if(!checks&&!quantitiesMatch)return false;
   actualLines.push(...nodes.map(line=>compareLine(line,line.variant?.id,sourceLine(line.customAttributes,'key'),[
    amount(line.originalTotalSet),sum(line.discountAllocations,'allocatedAmountSet'),sum(line.taxLines,'priceSet')
-  ])));
+  ],true)));
   after=pageInfo.hasNextPage?pageInfo.endCursor:null;
   if(actualLines.length>Math.max(expectedLines.length,checks?250:0)||pageInfo.hasNextPage&&(!nodes.length||!after||seen.has(after)))return false;
   if(after)seen.add(after);

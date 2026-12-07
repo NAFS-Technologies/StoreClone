@@ -75,6 +75,135 @@ function readCsv(files) {
   });
 }
 
+test('the order audit verifies existing parent-only and retired receipt lines', async () => {
+  const list = nodes => ({nodes,pageInfo:{hasNextPage:false}});
+  const money = amount => ({shopMoney:{amount,currencyCode:'BDT'}});
+  const orderId = 'gid://shopify/Order/401', productId = 'gid://shopify/Product/58';
+  const updatedAt = '2026-12-01T09:50:00Z';
+  const parent = {id:601,name:'Rose parent',sku:'ROSE',product_id:58,variation_id:0,
+    quantity:1,total:'4.50',subtotal:'5.00',subtotal_tax:'0.00',total_tax:'0.00'};
+  const retired = {...parent,id:602,name:'Retired shade',sku:'',product_id:88,variation_id:89,total:'9.00',subtotal:'10.00'};
+  const woo = {...order(4),customer_id:0,billing:{},status:'completed',total:'13.50',total_tax:'0.00',
+    date_paid_gmt:'2020-01-01T01:01:00',date_completed_gmt:'2020-01-01T01:02:00',
+    discount_total:'1.50',shipping_total:'0.00',coupon_lines:[{code:'archived-qa',discount:'1.50'}],line_items:[parent,retired]};
+  const tag = 'scwoo-'+(await fingerprint([conn.url,'orders',woo.id])).slice(0,48);
+  const input = normalizeOrder(woo,tag,'BDT').input;
+  const marker = {value:JSON.stringify([conn.url,'woo:58'])};
+  const product = {id:productId,handle:'rose',metafield:marker};
+  const actual = {id:orderId,updatedAt,tags:[tag],sourceIdentifier:tag,processedAt:input.processedAt,
+    closedAt:input.closedAt,customer:null,currencyCode:'BDT',presentmentCurrencyCode:'BDT',
+    displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED',cancelledAt:null,
+    email:null,phone:null,billingAddress:null,shippingAddress:null,customAttributes:input.customAttributes,
+    totalPriceSet:money('13.50'),currentTotalPriceSet:money('13.50'),totalTaxSet:money('0.00'),currentTotalTaxSet:money('0.00'),
+    totalReceivedSet:money('13.50'),totalRefundedSet:money('0.00'),netPaymentSet:money('13.50'),
+    transactions:input.transactions,transactionsCount:{count:1,precision:'EXACT'},refunds:[],lineItems:list([{variant:null},{variant:null}])};
+  const receipt = {id:orderId,updatedAt,tags:[tag],sourceIdentifier:tag,
+    parentReceipt:{type:'json',jsonValue:{version:1,parent_only_items:[{woo_line:parent,native_product_id:productId,native_variant_id:null,
+      source_parent_identity:marker.value,source_current_parent_virtual:false}]}},
+    retiredReceipt:{type:'json',jsonValue:{retired_items:[{woo_line:retired,source_catalog_evidence:'parent_wp_post_absent',woo_requires_shipping_recorded:false}]}}};
+  const rows = [parent,retired].map((line,index)=>({title:line.name,sku:line.sku,quantity:1,currentQuantity:1,
+    product:index?null:{id:productId,metafield:marker},variant:null,requiresShipping:index===0,
+    customAttributes:[...historicalLineProperties({sourceProductId:line.product_id,sourceVariationId:line.variation_id,originalSubtotal:line.subtotal})
+      .map(({name:key,value})=>({key,value:key==='WooCommerce variation ID'&&!index?'0':value})),
+      {key:'WooCommerce source order item ID',value:String(line.id)}],
+    originalTotalSet:money(line.subtotal),discountAllocations:[{allocatedAmountSet:money(index?'1.00':'0.50')}],taxLines:[]}));
+  const currentRetiredProduct={id:'gid://shopify/Product/88',handle:'returned',metafield:{value:JSON.stringify([conn.url,'woo:88'])}};
+  let mode = 'verified', catalogReads = 0, retiredReads = 0, receiptReads = 0;
+  const wooSource = source([woo],orders=>mode.startsWith('retired REST alias')?orders.map(row=>({...row,line_items:[parent,
+    {...retired,product_id:0,variation_id:0,sku:null,subtotal:'10',subtotal_tax:'0',total:'9',total_tax:'0'}]})):orders);
+  const fetcher = (url,options) => {
+    const {pathname,searchParams} = new URL(url);
+    if(mode==='receipt conflicts with current variant'&&pathname.endsWith('/products/88/variations'))return Response.json([
+      {id:89,sku:'MAPPED',virtual:false,attributes:[{name:'Shade',option:'Rose'}]}],{headers:{'X-WP-Total':'1','X-WP-TotalPages':'1'}});
+    if(!pathname.endsWith('/products'))return wooSource.fetcher(url,options);
+    const ids = searchParams.get('include').split(',').map(Number);
+    const reappeared = mode==='retired returned'||mode==='retired REST alias drift'&&ids.includes(88)&&++retiredReads>1;
+    const nowMapped=mode==='receipt conflicts with current variant';
+    const catalog = [{id:58,name:'Rose',slug:'rose',sku:'ROSE',type:nowMapped?'simple':'variable',virtual:false},
+      ...(nowMapped?[{id:88,name:'Returned',slug:'returned',sku:'',type:'variable',virtual:false}]:[]),
+      ...(reappeared?[{id:88,name:'Returned',slug:'returned',sku:'',type:'simple',virtual:false}]:[])];
+    const body = catalog.filter(product=>ids.includes(product.id));
+    return Response.json(body,{headers:{'X-WP-Total':String(body.length),'X-WP-TotalPages':body.length?'1':'0'}});
+  };
+  const query = (document,variables) => {
+    assert.match(document,/^query /);
+    switch (document.match(/^query (\w+)/)[1]) {
+      case 'HistoryPermissions': return {shop,currentAppInstallation:{accessScopes:permissions}};
+      case 'ProductHandles': return {products:list([product,...(mode==='receipt conflicts with current variant'?[currentRetiredProduct]:[]),...(mode==='catalog drift'&&catalogReads++>0?
+        [{...product,id:'gid://shopify/Product/585',handle:'rose-copy'}]:[])])};
+      case 'OrderDuplicateIdentity': return {orders:list([{id:orderId,tags:[tag],sourceIdentifier:tag}])};
+      case 'ImportedOrderMoney': return {order:{...actual,parentReceiptType:{type:'json'},retiredReceiptType:{type:'json'},
+        ...(['archived district','detached guest'].includes(mode)?{email:woo.billing.email||null,
+          billingAddress:{countryCodeV2:'BD',address1:'Audit address',lastName:'Buyer',city:'Dhaka'},
+          wooAddressDistricts:{type:'json',jsonValue:{version:1,addresses:{billing:'BD-13'}}}}:{})}};
+      case 'HistoryVariants': return {product:{...(variables.id===productId?product:currentRetiredProduct),hasOnlyDefaultVariant:true,
+        variants:list([{id:'gid://shopify/ProductVariant/'+(variables.id===productId?'58':'89'),sku:variables.id===productId?'ROSE':'MAPPED',
+          selectedOptions:[{name:'Shade',value:'Rose'}],inventoryItem:{requiresShipping:true}}])}};
+      case 'ArchiveOrderReceipts': {
+        if(mode==='receipt conflicts with current variant')receiptReads++;
+        assert.equal(variables.id,orderId);
+        const result=structuredClone(receipt);
+        if(mode==='missing receipt')result.retiredReceipt=null;
+        if(mode==='changed receipt revision')result.updatedAt='2026-12-01T09:52:00Z';
+        if(mode==='receipt drift'&&++receiptReads>1)result.retiredReceipt.jsonValue.retired_items[0].woo_line.sku='replaced';
+        if(mode==='duplicate receipt ID')result.retiredReceipt.jsonValue.retired_items.push(result.retiredReceipt.jsonValue.retired_items[0]);
+        return {order:result};
+      }
+      case 'HistoryCustomer': return {customers:list(mode==='detached guest'?[{
+        id:'gid://shopify/Customer/90',tags:[],defaultEmailAddress:{emailAddress:woo.billing.email}}]:[])};
+      case 'OrderLineAudit': {
+        const details = structuredClone(rows);
+        if(mode==='swapped product')details[0].product.id='gid://shopify/Product/585';
+        if(mode==='retired variant')details[1].variant={id:'gid://shopify/ProductVariant/89'};
+        if(mode==='retired shipping')details[1].requiresShipping=true;
+        if(mode==='erased parent variation')details[0].customAttributes.splice(1,1);
+        if(mode==='wrong item ID')details[1].customAttributes.at(-1).value='601';
+        if(mode==='swapped amount')details.reverse().forEach((line,index)=>{line.discountAllocations=[{allocatedAmountSet:money(index?'1.00':'0.50')}];});
+        return {order:{id:orderId,updatedAt,discountCodes:['archived-qa'],shippingLines:list([]),lineItems:list(details)}};
+      }
+      default: assert.fail('Unexpected operation '+document);
+    }
+  };
+  const audit = async () => readCsv((await prepareOrderAuditCsv(conn,{loadIdentity:null,fetcher,query})).files)[0];
+  const exact = await audit();
+  assert.equal(exact.match,'matched');
+  assert.equal(exact.catalog_source_link_match,'matched');
+  assert.equal(exact.line_items_match,'matched');
+  mode='retired REST alias';
+  assert.equal((await audit()).match,'matched');
+  mode='retired REST alias drift';
+  assert.equal((await audit()).review_reason,'source_dependency_changed');
+  for(mode of ['missing receipt','changed receipt revision','receipt drift','duplicate receipt ID','swapped product','retired variant','retired shipping',
+    'erased parent variation','wrong item ID','swapped amount','retired returned','catalog drift']){
+    assert.equal((await audit()).match,'review',mode);
+  }
+  mode='receipt conflicts with current variant';
+  receiptReads=0;
+  retired.sku='MAPPED';
+  rows[0].variant={id:'gid://shopify/ProductVariant/58'};
+  rows[1].variant={id:'gid://shopify/ProductVariant/89'};
+  rows[1].sku='MAPPED';
+  rows[1].requiresShipping=true;
+  assert.equal((await audit()).match,'review');
+  assert.equal(receiptReads,1);
+  mode='archived district';
+  woo.billing={country:'BD',address_1:'Audit address',last_name:'Buyer',city:'Dhaka',state:'BD-13'};
+  retired.sku='';
+  rows[0].variant=null;
+  rows[1].variant=null;
+  rows[1].sku='';
+  rows[1].requiresShipping=false;
+  const district=await audit();
+  assert.equal(district.billing_address_match,'matched');
+  assert.equal(district.match,'matched');
+  mode='detached guest';
+  woo.billing.email='historical-buyer@example.com';
+  const guest=await audit();
+  assert.equal(guest.buyer_email_match,'matched');
+  assert.equal(guest.customer_link_match,'matched');
+  assert.equal(guest.match,'matched');
+});
+
 test('exact source order audit projects only the selected Woo IDs and verifies native Shopify evidence', async () => {
   const woo = source([
     {...order(4),customer_id:9238701},order(8),{...order(12),customer_id:0},order(16),
