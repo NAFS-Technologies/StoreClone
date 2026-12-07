@@ -173,10 +173,11 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
   sourceMap:{content:optimized.map,filename}
  });
  const output={code:optimizedBundle.code,map:JSON.parse(optimizedBundle.map)};
- const locale=JSON.stringify(extensionLocale(messages,output.code,config));
+ const localeMessages=extensionLocale(messages,output.code,config);
+ const {code,map}=appHome||handle==='additional-data-action'?compactAppHomeKeys(output.code,output.map,localeMessages):output;
+ const locale=JSON.stringify(localeMessages);
  const localeBytes=Buffer.byteLength(JSON.stringify(locale));
  assert.ok(localeBytes<=30*1024,title+' English locale exceeds Shopify’s 30 KB budget ('+localeBytes+' bytes)');
- const {code,map}=appHome||handle==='additional-data-action'?compactAppHomeKeys(output.code,output.map):output;
  const mutations=new Set();
  for(const token of tokenizer(code,{ecmaVersion:'latest'})){
   if(token.type.label!=='string'&&token.type.label!=='template')continue;

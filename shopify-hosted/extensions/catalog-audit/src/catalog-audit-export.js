@@ -179,7 +179,7 @@ export async function prepareWordPressAudit(conn, {scope, query = adminQuery, fe
   const {shop} = await query(TARGET);
   const options = {query, fetcher, stop, onProgress};
   if (scope === 'media') {
-    const {counts, media, censusComplete, census, mediaSelection} = await readWordPressMediaAudit(conn.url, shop.myshopifyDomain, {...options, attachmentIds});
+    const {counts, media, censusComplete, census, mediaSelection} = await readWordPressMediaAudit(conn.url, shop.myshopifyDomain, {...options, attachmentIds, apiUrl:conn.apiUrl});
     const warnings = ['Public WordPress results may omit private attachments. Missing file counts use names. An equivalent file can exist under another name.'];
     if (!censusComplete) warnings.unshift(`Partial media audit. ${counts.publicAttachments} of ${census.initialCount} starting attachments were read. ${census.reason}`);
     return {

@@ -2,6 +2,7 @@ import {translate} from './i18n.js';
 import {appSnapshot,readAppField,writeAppField} from './app-storage.js';
 import {connection} from './woo.js';
 import {utf8 as encode} from './values.js';
+import {normalizeWooRoute} from './woo-origin.js';
 
 const base64 = bytes => btoa(String.fromCharCode(...bytes));
 const fromBase64 = value => Uint8Array.from(atob(value), char => char.charCodeAt(0));
@@ -93,9 +94,13 @@ export async function forgetWooBrowser(browser) {
 }
 
 export async function readWooConnection(query) {
-  const app=await readAppField(query,'woo_connection_v1','zA6');
+  const [app,settings]=await Promise.all(['woo_connection_v1','woo_api_route_v1'].map(key=>readAppField(query,key,'zA6')));
   const met = app.metafield;
-  return appSnapshot(app.id,met?.compareDigest??null,met?JSON.parse(met.value)?.encrypted??null:null);
+  const data=met&&JSON.parse(met.value);
+  const snapshot=appSnapshot(app.id,met?.compareDigest??null,data?.encrypted??null);
+  const route=settings.metafield&&normalizeWooRoute(JSON.parse(settings.metafield.value)?.route);
+  if(settings.id!==app.id||settings.metafield&&!route)throw Error(translate('zA6'));
+  return route?{...snapshot,route}:snapshot;
 }
 
 export async function writeWooConnection(query, snapshot, encrypted) {

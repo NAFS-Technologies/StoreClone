@@ -1,6 +1,6 @@
 import {exportCsv} from '../../app-home/src/history-normalize.js';
 import {positiveId, sameJson} from '../../app-home/src/values.js';
-import {connection, wooRead} from '../../app-home/src/woo.js';
+import {wooApiConnection, wooApiOrigin, wooRead} from '../../app-home/src/woo.js';
 
 const ORDER_FIELDS = 'id,date_modified_gmt';
 const STATUS_FIELDS = 'environment.version,environment.wp_version,settings.HPOS_enabled,settings.order_datastore';
@@ -122,7 +122,7 @@ export async function prepareFilteredOrderWindowAuditCsv(conn, {
   if (!Number.isFinite(after) || !Number.isFinite(before) || after >= before || before > Date.now() || before - after > WEEK) {
     throw Error('Enter a closed UTC window of up to seven days.');
   }
-  const source = connection(conn.url,conn.key,conn.secret);
+  const source = wooApiConnection(conn);
   const checkStop = () => { if (stop()) throw Error('WooCommerce filtered order diagnostic stopped.'); };
   let reads = 0;
   const request = async (url,options) => {
@@ -150,7 +150,7 @@ export async function prepareFilteredOrderWindowAuditCsv(conn, {
         settings.HPOS_enabled !== true || settings.order_datastore !== HPOS_ORDER_STORE) {
       throw metadataError(sourceVersion,wordpressVersion,settings);
     }
-    const index = new URL(source.url + '/wp-json/');
+    const index = new URL(wooApiOrigin(source) + '/wp-json/');
     index.searchParams.set('_fields','gmt_offset,timezone_string');
     let timezone;
     try {

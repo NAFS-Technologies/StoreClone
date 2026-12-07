@@ -1,8 +1,9 @@
 import {adminQuery} from '../../app-home/src/admin.js';
-import {publicHttps} from '../../app-home/src/catalog.js';
+import {publicHttps, wooUploadSource} from '../../app-home/src/catalog.js';
 import {mediaInput} from '../../app-home/src/fidelity.js';
 import {readImageProof, readOriginalImageProof} from '../../app-home/src/image-proof.js';
 import {positiveId} from '../../app-home/src/values.js';
+import {wooApiOrigin} from '../../app-home/src/woo-origin.js';
 import {readWordPressFileIndex, urlFileName} from './wordpress-files-index.js';
 
 const PAGE_SIZE = 100;
@@ -236,7 +237,7 @@ function fileVerdicts(row, input, connection) {
 
 export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
   query = adminQuery, fetcher = fetch, stop = () => false, onProgress = () => {}, loadFileIndex = readWordPressFileIndex,
-  attachmentIds
+  attachmentIds, apiUrl
 } = {}) {
   if (attachmentIds !== undefined && (!Array.isArray(attachmentIds) || !attachmentIds.length ||
       attachmentIds.length > MAX_ATTACHMENT_IDS || !attachmentIds.every(positiveId) ||
@@ -248,6 +249,7 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
     throw Error('Select a public HTTPS WordPress site for the media audit.');
   }
   const source = url.origin + url.pathname.replace(/\/+$/, '');
+  const wooSource = {url:source, apiUrl}, api = wooApiOrigin(wooSource);
   const domain = typeof expectedDomain === 'string' ? expectedDomain.trim().toLowerCase() : '';
   if (!/^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(domain)) {
     throw Error('Select a Shopify shop before auditing WordPress media.');
@@ -300,7 +302,8 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
           if (!sameImage(original,latest) || latest.imageOriginalSource?.fileSize !== originalSource.fileSize ||
               !httpsUrl(latest.imageOriginalSource?.url)) return changedImage();
         } : null;
-        Object.assign(audit, await auditImageBytes(input.originalSource, originalSource, fetcher, verifyNative, stopped));
+        const sourceUrl = wooUploadSource(new URL(input.originalSource), wooSource);
+        Object.assign(audit, await auditImageBytes(sourceUrl, originalSource, fetcher, verifyNative, stopped));
       }
       stopped();
     }
@@ -319,7 +322,7 @@ export async function readWordPressMediaAudit(sourceUrl, expectedDomain, {
   }
   let lastId = 0, previousCount = 0, nextRead = 0, nextFileRead = 0, fileBatch = FILE_BATCH;
   async function readPage(page) {
-    const endpoint = new URL(source + '/wp-json/wp/v2/media');
+    const endpoint = new URL(api + '/wp-json/wp/v2/media');
     endpoint.search = new URLSearchParams({
       context:'view', page:String(page), per_page:String(PAGE_SIZE), orderby:'id', order:'asc',
       _fields:'id,media_type,mime_type,source_url,alt_text'

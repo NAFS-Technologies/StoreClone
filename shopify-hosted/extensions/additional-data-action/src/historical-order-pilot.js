@@ -6,7 +6,7 @@ import {readRunLedger} from '../../app-home/src/run-ledger.js';
 import {createShopifyOrderMarkerGuard} from '../../app-home/src/shopify-order-markers.js';
 import {readState, unfinished} from '../../app-home/src/state.js';
 import {positiveId, sameJson} from '../../app-home/src/values.js';
-import {connection} from '../../app-home/src/woo.js';
+import {wooApiConnection, wooApiOrigin} from '../../app-home/src/woo.js';
 
 const MAX_IDS=5;
 const variantGid=/^gid:\/\/shopify\/ProductVariant\/[1-9]\d*$/;
@@ -19,7 +19,7 @@ const caveat='Shopify may create a customer profile when importing a guest order
 const readEvidence=promise=>promise.catch(()=>{throw changed();});
 
 function checkedConnection(conn) {
-  try { return connection(conn?.url,conn?.key,conn?.secret); }
+  try { return wooApiConnection(conn); }
   catch { throw Error(translate('ad16')); }
 }
 
@@ -54,7 +54,7 @@ function validRevision(value) {
 }
 
 function scopedFetcher(conn, ids, fetcher, stop) {
-  const endpoint=new URL(conn.url+'/wp-json/wc/v3/orders');
+  const endpoint=new URL(wooApiOrigin(conn)+'/wp-json/wc/v3/orders');
   const authorization='Basic '+btoa(conn.key+':'+conn.secret);
   return async(url,init)=>{
     checkStop(stop);
@@ -155,7 +155,7 @@ export async function previewHistoricalOrders(conn, orderIds, {query=adminQuery,
     };
   });
   const preview={shop:shopOf(plan.shop),origin:source.url,rows,counts,...(guestContact?{guestContactCaveat:caveat}:{})};
-  approvals.set(preview,{plan,ids,ready,ownerId});
+  approvals.set(preview,{plan,ids,ready,ownerId,apiOrigin:wooApiOrigin(source)});
   return preview;
 }
 
@@ -175,7 +175,7 @@ export async function applyHistoricalOrders(preview, conn, {
   const saved=approvals.get(preview);
   if(confirmed!==true||!saved)throw Error(translate('ad18'));
   const source=checkedConnection(conn);
-  if(saved.plan.origin!==source.url)throw Error(translate('ad18'));
+  if(saved.plan.origin!==source.url||saved.apiOrigin!==wooApiOrigin(source))throw Error(translate('ad18'));
   const ids=exactIds(orderIds), selection=new Set(ids);
   if(ids.some(id=>!saved.ready.has(id)))throw Error(translate('ad19'));
   approvals.delete(preview);

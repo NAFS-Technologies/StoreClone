@@ -1,7 +1,7 @@
 import {pageCheck,sourcePage} from '../../app-home/src/additional.js';
 import {emailKey,phoneKey} from '../../app-home/src/customer-bulk.js';
 import {fingerprint} from '../../app-home/src/values.js';
-import {connection} from '../../app-home/src/woo.js';
+import {wooApiConnection, wooApiOrigin} from '../../app-home/src/woo.js';
 
 const PAGE=100, LIMIT=100_000, CONCURRENCY=4;
 export const CUSTOMER_COHORT_VERSION=2;
@@ -69,7 +69,7 @@ function uncached(fetcher,stop,mark) {
 }
 
 function createScopedFetcher(conn,pin,upper,pages,fetcher,stop) {
-  const endpoint=new URL(conn.url+'/wp-json/wc/v3/customers');
+  const endpoint=new URL(wooApiOrigin(conn)+'/wp-json/wc/v3/customers');
   const authorization='Basic '+btoa(conn.key+':'+conn.secret);
   const scopedPages=Math.ceil(pin.total/PAGE);
   return async(url,options)=>{
@@ -108,7 +108,7 @@ function validatePin(pin) {
 }
 
 async function readCohort(conn,saved,{fetcher=fetch,stop=()=>false,progress=()=>{},onRetry}={}) {
-  const source=connection(conn?.url,conn?.key,conn?.secret), raw=uncached(fetcher,stop);
+  const source=wooApiConnection(conn), raw=uncached(fetcher,stop);
   const canRetry=typeof onRetry==='function';
   const active=()=>{ if (stop()) throw stopped(); };
   async function projectedPage(page,order='asc',size=PAGE) {

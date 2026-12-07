@@ -1,6 +1,6 @@
 import {cents,ORDER_TOTAL_DISCREPANCIES,orderDiscountCodeFormat,proportionalOrderDiscount,wholeOrderUnitPrice} from '../../app-home/src/history-normalize.js';
 import {boundedText,fingerprint,positiveId,sameJson,utf8} from '../../app-home/src/values.js';
-import {connection,wooRead} from '../../app-home/src/woo.js';
+import {wooApiConnection,wooRead} from '../../app-home/src/woo.js';
 import {ORDER_STATUSES,readReferenceBatch} from './order-audit.js';
 
 const MAX_IDS=10;
@@ -152,7 +152,7 @@ export async function prepareExactOrderMoneyEvidenceCsv(conn,{
    ![...sourceIds].every(positiveId)||new Set(sourceIds).size!==sourceIds.length)
   throw Error('Enter 1 to 10 distinct numeric WooCommerce order IDs.');
  checkStop(stop);
- const ids=[...sourceIds].sort((a,b)=>a-b),source=connection(conn?.url,conn?.key,conn?.secret);
+ const ids=[...sourceIds].sort((a,b)=>a-b),source=wooApiConnection(conn);
  const read=wooRead(source,(url,options)=>stop()?{ok:false,status:400}:fetcher(url,{...options,cache:'no-store'}));
  async function readExact(phase){
   checkStop(stop);

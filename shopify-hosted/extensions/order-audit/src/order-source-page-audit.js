@@ -1,6 +1,6 @@
 import {exportCsv} from '../../app-home/src/history-normalize.js';
 import {fingerprint, positiveId} from '../../app-home/src/values.js';
-import {connection, wooRead} from '../../app-home/src/woo.js';
+import {wooApiConnection, wooRead} from '../../app-home/src/woo.js';
 import {parseWooOrderRevision} from './order-window-census.js';
 
 const PAGE = 100;
@@ -51,7 +51,7 @@ async function inspectPage(source, rank, size, fetcher) {
 
 export async function prepareWooOrderSourcePageAudit(conn,{page,fetcher=fetch,stop=()=>false,progress=()=>{}}={}) {
   if (!positiveId(page) || page > 10_000) throw Error('Enter a WooCommerce source page from 1 to 10,000.');
-  const source = connection(conn.url,conn.key,conn.secret);
+  const source = wooApiConnection(conn);
   const logicalPages = page === 1 ? [1] : [page-1,page];
   const requests = logicalPages.flatMap(rank=>[[rank,PAGE],[rank*2-1,PAGE/2],[rank*2,PAGE/2]]);
   const rows = [];

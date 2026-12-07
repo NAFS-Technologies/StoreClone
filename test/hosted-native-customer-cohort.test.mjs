@@ -17,7 +17,7 @@ function woo(initial,{conn=source,alter=()=>{}}={}) {
   const reads=[];
   const fetcher=async(target,options)=>{
     const url=new URL(target), params=Object.fromEntries(url.searchParams);
-    assert.equal(url.href.split('?')[0],conn.url+'/wp-json/wc/v3/customers');
+    assert.equal(url.href.split('?')[0],(conn.apiUrl??conn.url)+'/wp-json/wc/v3/customers');
     assert.equal(options.method,'GET');
     assert.equal(options.credentials,'omit');
     assert.equal(options.redirect,'error');
@@ -48,6 +48,15 @@ function woo(initial,{conn=source,alter=()=>{}}={}) {
   };
   return {fetcher,reads,update(values){rows=values;},get peak(){return peak;}};
 }
+
+test('pins and resumes the same canonical customer cohort through the approved API host',async()=>{
+  const rows=customers(2);
+  const original=await pinCustomerCohort(source,{fetcher:woo(rows).fetcher});
+  const routed={...source,apiUrl:'https://legacy.cohort.example.com/shop'};
+  const resumed=await recheckCustomerCohort(routed,original.pin,{fetcher:woo(rows,{conn:routed}).fetcher});
+  assert.deepEqual(resumed.pin,original.pin);
+  assert.deepEqual((await sourcePage(routed,'customers',1,resumed.fetcher)).body,rows);
+});
 
 test('accepts appended registrations while retaining the exact initial cohort across both customer stages and resume',async()=>{
   const initial=customers(101), appended=customers(112);

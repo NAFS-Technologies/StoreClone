@@ -7,7 +7,7 @@ import {translate} from '../../app-home/src/i18n.js';
 import {compactReport, previousRunSummaries, readRunLedger} from '../../app-home/src/run-ledger.js';
 import {readState, unfinished} from '../../app-home/src/state.js';
 import {fingerprint, sameJson, utf8} from '../../app-home/src/values.js';
-import {connection} from '../../app-home/src/woo.js';
+import {wooApiConnection, wooApiOrigin} from '../../app-home/src/woo.js';
 import {CUSTOMER_COHORT_VERSION,pinCustomerCohort,recheckCustomerCohort} from './customer-cohort.js';
 
 const MODE = 'native-customer-v1', RUN = 'full_run_v2', HISTORY = 'history_pending_v1';
@@ -129,7 +129,7 @@ function assertPlan(plan,target) {
 export async function previewCustomerMigration(conn, {
   paired=false,preserveCustomerDistricts=false,resume=false,query=adminQuery,fetcher=fetch,stop=()=>false,cohortProgress=()=>{},onCohortRetry,
 }={}) {
-  conn=connection(conn?.url,conn?.key,conn?.secret);
+  conn=wooApiConnection(conn);
   const snapshot=await readRunLedger(query), saved=savedConfig(snapshot.value);
   if (resume && (!saved || snapshot.value.report.origin!==conn.url)) throw held();
   if (resume && snapshot.value.customerCohort?.version!==CUSTOMER_COHORT_VERSION) throw missingPin();
@@ -148,7 +148,7 @@ export async function previewCustomerMigration(conn, {
   }
   const preview={origin:conn.url,target,...summarizePreview(plans),contactOverlapCount:cohort.conflicts.size,resume:resume===true,...config};
   previews.set(preview,{...structuredClone(preview),ownerId:snapshot.ownerId,runId:resume?snapshot.value.id:null,
-    first:first.sourceFingerprint,customerCohort:cohort.pin});
+    apiOrigin:wooApiOrigin(conn),first:first.sourceFingerprint,customerCohort:cohort.pin});
   return preview;
 }
 
@@ -317,7 +317,8 @@ export async function executeCustomerMigration(preview,conn,{
 }={}) {
   const approved=previews.get(preview);
   if (confirmed!==true || !approved || conn?.url!==approved.origin) throw Error(translate('ad9'));
-  conn=connection(conn?.url,conn?.key,conn?.secret);
+  conn=wooApiConnection(conn);
+  if (approved.apiOrigin!==wooApiOrigin(conn)) throw Error(translate('ad9'));
   previews.delete(preview);
   const cohort=await recheckCustomerCohort(conn,approved.customerCohort,{fetcher,stop,progress:cohortProgress,onRetry:onCohortRetry});
   const transport={...cohort,query,stop};

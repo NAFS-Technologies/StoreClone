@@ -1,8 +1,11 @@
 import {translate} from './i18n.js';
 import {wooDuplicateMatch,wooSourceConflicts} from './admin.js';
 import {sourceSeo,shippingMetadata,metadata,plainDescription} from './fidelity.js';
-import {applyCatalogFields,publicHttps,toProduct,selectProducts,descriptionHtml,catalogMapping,existingCatalogRow} from './catalog.js';
+import {applyCatalogFields,publicHttps,toProduct,selectProducts,descriptionHtml,catalogMapping,existingCatalogRow,wooUploadSource} from './catalog.js';
 import {decodeTitleEntities,list as arr,positiveId as isId,sleep,sourceIdentity} from './values.js';
+import {wooApiOrigin} from './woo-origin.js';
+
+export {wooApiOrigin} from './woo-origin.js';
 
 const PAGE=100,MAX=50000;
 const str=x=>typeof x==='string'?x:'';
@@ -21,13 +24,17 @@ export function connection(source,key,secret){
   if(!/^ck_[a-f0-9]{40}$/i.test(key)||!/^cs_[a-f0-9]{40}$/i.test(secret))throw Error(translate('z77'));
   return {url:u.origin+u.pathname.replace(/\/+$/,''),key,secret};
 }
+export function wooApiConnection(conn){
+ const source=connection(conn?.url,conn?.key,conn?.secret);
+ return conn.apiUrl===undefined?source:{...source,apiUrl:wooApiOrigin({...source,apiUrl:conn.apiUrl})};
+}
 // Send credentials only in HTTPS authorization headers to the selected source.
 export function wooRead(conn,fetcher=fetch){
-  const basic='Basic '+btoa(conn.key+':'+conn.secret);
+  const origin=wooApiOrigin(conn),basic='Basic '+btoa(conn.key+':'+conn.secret);
   return async(path,params={})=>{
     if(!/^(?:products(?:\/(?:categories|brands|reviews|\d+\/variations))?|settings\/(?:general\/woocommerce_(?:currency|calc_taxes)|products\/woocommerce_(?:weight|dimension)_unit|tax\/woocommerce_prices_include_tax)|orders(?:\/\d+\/refunds)?|customers|coupons|taxes(?:\/classes)?|shipping\/zones(?:\/\d+\/(?:locations|methods))?)$/.test(path)&&
        !((typeof STORECLONE_ORDER_AUDIT==='undefined'||STORECLONE_ORDER_AUDIT)&&path==='system_status'))throw Error(translate('z78'));
-    const url=new URL(conn.url+'/wp-json/wc/v3/'+path);
+    const url=new URL(origin+'/wp-json/wc/v3/'+path);
     for(const [k,v] of Object.entries(params))url.searchParams.set(k,String(v));
     for(let attempt=0;attempt<4;attempt++){
       if(attempt)await sleep(300*2**(attempt-1));
@@ -206,7 +213,7 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
       else{
         const vars=p.type==='variable'?await wooPages(read,'products/'+p.id+'/variations',{cap:250,stop}):[];
         const {product,stock}=normalized(p,vars,fx,location);
-        const input=toProduct(product,conn.url);
+        const input=toProduct(product,conn.url,undefined,conn);
         if(fields.metadata!==false)productMetadata(p,p.type==='variable'?vars:[p],input,fx,units);
         applyCatalogFields(input,fields);
         if(location)for(let i=0;i<input.variants.length;i++){const v=input.variants[i],s=stock[i];if(s.quantity!==null){v.inventoryItem.tracked=true;v.inventoryQuantities=[{locationId:location,name:'available',quantity:s.quantity}];v.inventoryPolicy=s.policy}}
@@ -238,7 +245,7 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
       const mapped=catalogMapping(target.collectionMappings,conn.url,row.sourceId);if(mapped===null){collections.push({...row,issue:translate('y2w')});continue}
       const existingId=mapped?.id||target.collections.get(handle);if(existingId&&(!auditExisting||!mapped)){collections.push(existingCatalogRow(row,existingId,mapped));continue}
       if(handles.length>2500){collections.push({...row,issue:translate('y2x')});continue}
-      let image;try{if(c.image?.src&&fields.images!==false)image={src:publicHttps(c.image.src,conn.url).href,altText:str(c.image.alt)}}catch{}
+      let image;try{if(c.image?.src&&fields.images!==false)image={src:wooUploadSource(publicHttps(c.image.src,conn.url),conn),altText:str(c.image.alt)}}catch{}
       const input={handle,title:c.name,descriptionHtml:descriptionHtml(c.description),...(fields.metadata!==false&&sourceSeo(c)?{seo:sourceSeo(c)}:{}),...(image?{image}:{})};
       if(existingId)collections.push({...row,existingId,destinationHandle:mapped.handle,handles,expectedInput:input});
       else collections.push({...row,handles,input});
@@ -248,5 +255,5 @@ export async function prepareWooImport(conn,{percentage=100,fx=1,location='',dem
   warnings.push(translate('z84'));
   if(!location)warnings.push(translate('z85'));
   if(sourceCurrency!==target.currency)warnings.push('Source '+sourceCurrency+translate('t12')+target.currency+translate('z86'));
-  return {platform:'woocommerce',origin:conn.url,target,products:flagWooDuplicates(products,'product',target.wooDuplicates),collections:flagWooDuplicates(collections,'collection',target.wooDuplicates),warnings,sourceCurrency,fx,demo,sourceProductCount:raw.length};
+  return {platform:'woocommerce',origin:conn.url,...conn.apiUrl&&{apiUrl:conn.apiUrl},target,products:flagWooDuplicates(products,'product',target.wooDuplicates),collections:flagWooDuplicates(collections,'collection',target.wooDuplicates),warnings,sourceCurrency,fx,demo,sourceProductCount:raw.length};
 }

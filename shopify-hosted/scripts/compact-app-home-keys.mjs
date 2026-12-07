@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {parse,tokenizer} from 'acorn';
 import {decode,encode} from '@jridgewell/sourcemap-codec';
 
@@ -64,7 +65,26 @@ function compactMap(map,edits){
  return {...map,mappings:encode(mapping)};
 }
 
-export function compactAppHomeKeys(code,map){
+function localeDictionary(locale,dictionary){
+ const prefix='scd'+createHash('sha256').update(dictionary).digest('hex').slice(0,16);
+ // Shopify validates each shipped translation against a 500-character limit.
+ const chunks=dictionary.match(/.{1,500}/g);
+ for(const [index,value] of chunks.entries()){
+  const key=prefix+index;
+  assert.ok(!Object.hasOwn(locale,key),'The generated extension dictionary key is already in use');
+  locale[key]=value;
+ }
+
+ // Guard startup against a missing locale asset or a mismatched extension version.
+ let hash=2166136261;
+ for(let i=0;i<dictionary.length;i++)hash=Math.imul(hash^dictionary.charCodeAt(i),16777619);
+ const load='Array.from({length:'+chunks.length+'},(_,i)=>globalThis.shopify.i18n.translate('+JSON.stringify(prefix)+'+i)).join("")';
+ return '(s=>{let h=2166136261;for(let i=0;i<s.length;i++)h=Math.imul(h^s.charCodeAt(i),16777619);'+
+  'if(h!=='+hash+'||s.length!=='+dictionary.length+')throw Error("Invalid extension assets");'+
+  'return s})('+load+')';
+}
+
+export function compactAppHomeKeys(code,map,locale){
  // Keep the original bundle if the compiler changes its output shape.
  if(/[\r\n\u2028\u2029]/.test(code))return {code,map};
  const ast=parse(code,parseOptions),call=ast.body[0]?.expression;
@@ -73,13 +93,16 @@ export function compactAppHomeKeys(code,map){
  const tokens=[...tokenizer(code,parseOptions)],names=new Set(tokens.filter(t=>t.type.label==='name').map(t=>t.value));
  if(names.has('eval')||tokens.some(t=>t.type.label==='with'))return {code,map};
  const candidates=[...alphabet,...[...alphabet].flatMap(a=>[...alphabet].map(b=>a+b))].filter(name=>!names.has(name));
- const weights=new Map([...keys,...sharedNames].map(key=>[key,0]));
+ const weights=new Map(locale?[]:[...keys,...sharedNames].map(key=>[key,0]));
  walk(ast,(node,parent)=>{
   const key=internableKey(node,parent);
-  if(weights.has(key))weights.set(key,weights.get(key)+key.length-3);
+  // Only use ASCII dictionary entries with no separators or locale interpolation.
+  if(locale?key?.length>3&&key!=='__proto__'&&/^[$\w-]+$/.test(key):weights.has(key)){
+   weights.set(key,(weights.get(key)??0)+key.length-3);
+  }
  });
  // Keeping low-weight names literal reduces the Brotli payload.
- const aliases=new Map([...weights].filter(([,weight])=>weight>=50)
+ const aliases=new Map([...weights].filter(([,weight])=>weight>=(locale?48:50))
   .sort((a,b)=>b[1]-a[1]).map(([key],index)=>[key,candidates[index]]));
  if(!aliases.size)return {code,map};
  const offset=body.body.find(node=>!node.directive)?.start;
@@ -114,7 +137,9 @@ export function compactAppHomeKeys(code,map){
   }
  });
  const aliasNames=[...aliases.values()],aliasKeys=[...aliases.keys()];
- const declaration='const ['+aliasNames.join(',')+']='+JSON.stringify(aliasKeys.join('|'))+'.split("|");';
+ const dictionary=aliasKeys.join('|');
+ const lookup=locale?localeDictionary(locale,dictionary):JSON.stringify(dictionary);
+ const declaration='const ['+aliasNames.join(',')+']='+lookup+'.split("|");';
  const constants=[...constantAliases].filter(([value])=>usedConstants.has(value));
  const constantsDeclaration=constants.length?'const '+constants.map(([value,name])=>name+'='+value).join(',')+';':'';
  const edits=[{start:offset,end:offset,text:declaration+constantsDeclaration},...updates.sort((a,b)=>a.start-b.start)];
@@ -138,7 +163,8 @@ export function compactAppHomeKeys(code,map){
  assert.deepEqual(id.elements.map(node=>node.name),aliasNames);
  assert.equal(init.callee.property.name,'split');
  assert.deepEqual(init.arguments.map(node=>node.value),['|']);
- assert.deepEqual(init.callee.object.value.split('|'),aliasKeys);
+ assert.equal(packed.slice(init.callee.object.start,init.callee.object.end),lookup);
+ assert.deepEqual(dictionary.split('|'),aliasKeys);
  const originalConstants=new Map();
  if(constants.length){
   const [declaration]=bindings.splice(first,1);

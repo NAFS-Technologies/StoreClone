@@ -4,7 +4,7 @@ import {verifyWooSkuOwners} from '../../app-home/src/renamed-product-link.js';
 import {canonicalJson} from '../../app-home/src/catalog-audit.js';
 import {metadata,plainDescription,shippingMetadata} from '../../app-home/src/fidelity.js';
 import {batches,fingerprint,positiveId,sameJson} from '../../app-home/src/values.js';
-import {connection,googleAttributes,productAttributeValues,wooProductKey,wooRead} from '../../app-home/src/woo.js';
+import {wooApiConnection,wooApiOrigin,googleAttributes,productAttributeValues,wooProductKey,wooRead} from '../../app-home/src/woo.js';
 import {shopifyVariantOptionKey,sourceVariantOptionKey} from '../../catalog-audit/src/compare-catalog-audit.js';
 import {parseProductLinkIds} from './targeted-product-links.js';
 
@@ -358,7 +358,7 @@ async function inspect(conn,sourceIds,fieldKey,{query,fetcher,stop}){
 }
 
 function canonicalConnection(conn){
- return connection(conn?.url,conn?.key,conn?.secret);
+ return wooApiConnection(conn);
 }
 
 function sameTarget(target,origin,row){
@@ -437,13 +437,13 @@ export async function previewProductMetadata(conn,{fieldKey='short_description',
  const ids=isVariantField(fieldKey)?exactVariantIds(sourceIds):exactIds(sourceIds);
  const {scope,rows}=await inspect(source,ids,fieldKey,{query,fetcher,stop});
  const preview={shop:{...scope.shop},rows:rows.map(({revision,parentRevision,value,targetStatus,sku,optionKey,inventory,...row})=>row.status==='ready'?{...row,value}:row)};
- approvals.set(preview,{origin:source.url,scope,fieldKey,ready:new Map(rows.filter(row=>row.status==='ready').map(row=>[row.sourceId,row]))});
+ approvals.set(preview,{origin:source.url,apiOrigin:wooApiOrigin(source),scope,fieldKey,ready:new Map(rows.filter(row=>row.status==='ready').map(row=>[row.sourceId,row]))});
  return preview;
 }
 
 export async function applyProductMetadata(preview,conn,{fieldKey,sourceIds,confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false}={}){
  const approval=approvals.get(preview),source=canonicalConnection(conn),variantMode=isVariantField(approval?.fieldKey);
- if(confirmed!==true||!approval||fieldKey!==undefined&&approval.fieldKey!==fieldKey||approval.origin!==source.url){
+ if(confirmed!==true||!approval||fieldKey!==undefined&&approval.fieldKey!==fieldKey||approval.origin!==source.url||approval.apiOrigin!==wooApiOrigin(source)){
   throw Error('Confirm the selected products from the current preview.');
  }
  const ids=variantMode?exactVariantIds(sourceIds):exactIds(sourceIds);

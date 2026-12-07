@@ -5,8 +5,10 @@ import {mediaInput} from '../../app-home/src/fidelity.js';
 import {readOriginalImageProof} from '../../app-home/src/image-proof.js';
 import {createReadyMedia,imageFilename,mediaFiles,readyMedia,stageMedia} from '../../app-home/src/media.js';
 import {readRunLedger} from '../../app-home/src/run-ledger.js';
+import {readWooConnection} from '../../app-home/src/saved-woo.js';
 import {readState,unfinished} from '../../app-home/src/state.js';
 import {fingerprint,positiveId,sameJson,sha256,sleep} from '../../app-home/src/values.js';
+import {routeWooConnection,wooApiOrigin} from '../../app-home/src/woo-origin.js';
 import {readCustomerMigration} from '../../additional-data-action/src/customer-migration.js';
 import {nativeMediaKind,nativeOriginal,readSizeFiles,searchWordPressImageSizes} from './wordpress-image-size-search.js';
 
@@ -62,9 +64,9 @@ function validModified(value){
 }
 const aliasName=path=>typeof path==='string'?path.split('/').at(-1):'';
 
-async function readAttachment(origin,witness,fetcher){
+async function readAttachment(origin,api,witness,fetcher){
  try{
-  const endpoint=new URL(origin+'/wp-json/wp/v2/media/'+witness.id);
+  const endpoint=new URL(api+'/wp-json/wp/v2/media/'+witness.id);
   endpoint.searchParams.set('context','view');
   endpoint.searchParams.set('_fields','id,status,media_type,mime_type,source_url,alt_text,modified_gmt,media_details');
   const response=await fetcher(endpoint.href,{method:'GET',mode:'cors',credentials:'omit',redirect:'error',cache:'no-store',
@@ -132,22 +134,24 @@ async function lookupFiles(attachment,query){
   return current;
  }));
 }
-async function originalDigest(file,witness,fetcher){
+async function originalDigest(file,witness,{fetcher,api}){
  const source=nativeOriginal(file);
- if(new URL(source.url).origin===new URL(witness.url).origin)throw Error();
+ const origin=new URL(source.url).origin;
+ if(origin===new URL(witness.url).origin||origin===new URL(api).origin)throw Error();
  const proof=await readOriginalImageProof(source,fetcher);
  if(proof?.blob.size!==witness.bytes)throw Error();
  return proof.hash;
 }
 
-async function verifyStableOriginal(file,witness,{query,fetcher}){
+async function verifyStableOriginal(file,witness,access){
+ const {query}=access;
  const expected=revision(file),node=await nativeFile(query,file.id);
  if(!sameJson(expected,revision(node)))throw Error();
- const hash=await originalDigest(node,witness,fetcher);
+ const hash=await originalDigest(node,witness,access);
  const finalNode=await nativeFile(query,file.id);
  if(!sameJson(expected,revision(finalNode)))throw Error();
  const url=nativeOriginal(finalNode).url;
- if(url!==nativeOriginal(node).url&&await originalDigest(finalNode,witness,fetcher)!==hash)throw Error();
+ if(url!==nativeOriginal(node).url&&await originalDigest(finalNode,witness,access)!==hash)throw Error();
  return {hash,url};
 }
 
@@ -172,13 +176,13 @@ async function inspectSizeFiles(witness,access,expectedId){
  if(!sameJson(files.map(revision),visible.map(revision)))throw Error();
  for(const [index,file] of visible.entries()){
   const {url,hash}=proofs[index];
-  if(nativeOriginal(file).url!==url&&await originalDigest(file,witness,access.fetcher)!==hash)throw Error();
+  if(nativeOriginal(file).url!==url&&await originalDigest(file,witness,access)!==hash)throw Error();
  }
  return visible.filter((_,index)=>proofs[index].hash===witness.sha256);
 }
 
 async function inspectDestination(attachment,witness,access,expectedId){
- const {query,fetcher}=access;
+ const {query}=access;
  const named=async()=>{
   const files=await lookupFiles(attachment,query), [file]=files;
   if(files.length>1)throw Error();
@@ -198,7 +202,7 @@ async function inspectDestination(attachment,witness,access,expectedId){
    const proof=await verifyStableOriginal(file,witness,access);
    const visible=await lookupFiles(attachment,query);
    if(proof.hash!==witness.sha256||visible.length!==1||!sameJson(revision(file),revision(visible[0]))||
-      nativeOriginal(visible[0]).url!==proof.url&&await originalDigest(visible[0],witness,fetcher)!==proof.hash)throw Error();
+      nativeOriginal(visible[0]).url!==proof.url&&await originalDigest(visible[0],witness,access)!==proof.hash)throw Error();
    return {status:'already_present',shopifyId:file.id,reason:'The named original matches. The upload-size index could not be verified.'};
   }
   if(expectedId&&!file){
@@ -211,7 +215,7 @@ async function inspectDestination(attachment,witness,access,expectedId){
   const visible=await lookupFiles(attachment,query);
   if(!sameJson(files.map(revision),visible.map(revision))||
      file&&nativeOriginal(visible[0]).url!==nativeOriginal(matches[0]).url&&
-     await originalDigest(visible[0],witness,fetcher)!==witness.sha256)throw Error();
+     await originalDigest(visible[0],witness,access)!==witness.sha256)throw Error();
   return file?{status:'already_present',shopifyId:file.id}:{status:'ready'};
  }catch(error){
   if(error.code==='STORECLONE_SIZE_DIAGNOSTICS_UNAVAILABLE'||error.code==='STORECLONE_SIZE_SEARCH_UNVERIFIED')throw error;
@@ -219,8 +223,8 @@ async function inspectDestination(attachment,witness,access,expectedId){
  }
 }
 
-async function stageLocalFile(attachment,witness,blob,query,fetcher){
- const {input,mimeType}=attachment,sourceOrigin=new URL(input.originalSource).origin;
+async function stageLocalFile(attachment,witness,blob,query,fetcher,api){
+ const {input,mimeType}=attachment,sourceOrigin=new URL(input.originalSource).origin,apiOrigin=new URL(api).origin;
  try{
   let local=blob;
   if(input.contentType==='VIDEO'){
@@ -233,7 +237,7 @@ async function stageLocalFile(attachment,witness,blob,query,fetcher){
    if((options.method??'GET')==='GET'&&url===input.originalSource){
     return new Response(local,{headers:{'Content-Type':mimeType,'Content-Length':String(local.size)}});
    }
-   if(options.method==='POST'&&new URL(url).origin!==sourceOrigin)return fetcher(url,options);
+   if(options.method==='POST'&&![sourceOrigin,apiOrigin].includes(new URL(url).origin))return fetcher(url,options);
    throw Error();
   });
   if(new URL(staged).origin===sourceOrigin)throw Error();
@@ -242,11 +246,15 @@ async function stageLocalFile(attachment,witness,blob,query,fetcher){
 }
 
 const shopIdentity=shop=>[shop?.myshopifyDomain,shop?.currencyCode];
+const attachmentApi=(origin,route)=>wooApiOrigin(routeWooConnection({url:origin},route));
 
 async function ensureWritable(query,saved){
- const [shop,run,catalog,customers]=await Promise.all([verifyAccess(query,'media'),readRunLedger(query),readState(query),readCustomerMigration(query)])
+ const [shop,run,catalog,customers,connection]=await Promise.all([
+  verifyAccess(query,'media'),readRunLedger(query),readState(query),readCustomerMigration(query),readWooConnection(query),
+ ])
   .catch(()=>{throw Error(PREVIEW);});
- if(!sameJson(shopIdentity(shop),shopIdentity(saved.shop))||run.ownerId!==saved.ownerId||catalog.ownerId!==saved.ownerId)throw Error(PREVIEW);
+ if(!sameJson(shopIdentity(shop),shopIdentity(saved.shop))||run.ownerId!==saved.ownerId||catalog.ownerId!==saved.ownerId||
+    connection.ownerId!==saved.ownerId||attachmentApi(saved.origin,connection.route)!==saved.api)throw Error(PREVIEW);
  if(customers||['running','paused','interrupted'].includes(run.value?.report.state)||unfinished(catalog.value.active))throw Error(IMPORTING);
 }
 
@@ -255,14 +263,17 @@ export async function previewWordPressImageWitness(sourceUrl,csv,{
 }={}){
  const origin=checkedOrigin(sourceUrl),witnesses=parseWordPressImageWitnessCsv(csv);
  if(witnesses.some(({url})=>new URL(url).origin!==new URL(origin).origin))throw Error(SOURCE);
- const [shop,lock,localImages]=await Promise.all([verifyAccess(query,'media'),readHistoryLock(query),matchingLocalFiles(files,witnesses,stop)]);
- if(!shop?.myshopifyDomain||!shop.currencyCode)throw Error(PREVIEW);
- const access={query,fetcher,search,shop,stop,preview:true,calibration:{}};
+ const [shop,lock,localImages,connection]=await Promise.all([
+  verifyAccess(query,'media'),readHistoryLock(query),matchingLocalFiles(files,witnesses,stop),readWooConnection(query),
+ ]);
+ if(!shop?.myshopifyDomain||!shop.currencyCode||connection.ownerId!==lock.ownerId)throw Error(PREVIEW);
+ const api=attachmentApi(origin,connection.route);
+ const access={query,fetcher,search,shop,stop,api,preview:true,calibration:{}};
  const rows=[],ready=new Map(),counts={ready:0,alreadyPresent:0,held:0};
  for(const witness of witnesses){
   if(stop())throw Error(PREVIEW);
   try{
-   const attachment=await readAttachment(origin,witness,fetcher);
+   const attachment=await readAttachment(origin,api,witness,fetcher);
    const result=await inspectDestination(attachment,witness,access);
    if(result.status==='ready'){
     const blob=localImages.get(witness.sha256);
@@ -278,7 +289,7 @@ export async function previewWordPressImageWitness(sourceUrl,csv,{
  }
  if(stop())throw Error(PREVIEW);
  const preview={origin,shop:{...shop},rows,counts,aliasCoverage};
- approvals.set(preview,{shop,origin,ready,ownerId:lock.ownerId});
+ approvals.set(preview,{shop,origin,api,ready,ownerId:lock.ownerId});
  return preview;
 }
 
@@ -295,7 +306,7 @@ export async function applyWordPressImageWitness(preview,{
  let lock=await readHistoryLock(query);
  if(lock.ownerId!==saved.ownerId)throw Error(PREVIEW);
  if(lock.pending)throw Error('Reconcile the previous pending write before importing images.');
- const results=[],access={query,fetcher,search,shop:saved.shop,stop,calibration:{}};
+ const results=[],access={query,fetcher,search,shop:saved.shop,stop,api:saved.api,calibration:{}};
  for(const id of selected){
   if(stop())break;
   const {witness,attachment,blob}=saved.ready.get(id);
@@ -308,9 +319,9 @@ export async function applyWordPressImageWitness(preview,{
   }
   try{
    const recheck=async()=>{
-    const latest=await readAttachment(saved.origin,witness,fetcher);
-    if(latest.proof!==attachment.proof)throw Error(SOURCE);
     await ensureWritable(query,saved);
+    const latest=await readAttachment(saved.origin,saved.api,witness,fetcher);
+    if(latest.proof!==attachment.proof)throw Error(SOURCE);
     const current=await inspectDestination(attachment,witness,access);
     if(stop())throw Error(PREVIEW);
     return current;
@@ -319,7 +330,7 @@ export async function applyWordPressImageWitness(preview,{
    if(current.status==='already_present')result={id,...current};
    else{
     if(lock.recent.includes(attachment.token))throw Error(DESTINATION);
-    const staged=await stageLocalFile(attachment,witness,blob,query,fetcher);
+    const staged=await stageLocalFile(attachment,witness,blob,query,fetcher,saved.api);
     current=await recheck();
     if(current.status==='already_present')result={id,...current};
     else{

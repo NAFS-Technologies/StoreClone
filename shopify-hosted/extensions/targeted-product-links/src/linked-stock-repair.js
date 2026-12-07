@@ -2,7 +2,7 @@ import {adminQuery, readOrderCatalog} from '../../app-home/src/admin.js';
 import {readHistoryLock, writeHistoryLock} from '../../app-home/src/additional.js';
 import {verifyWooSkuOwners} from '../../app-home/src/renamed-product-link.js';
 import {fingerprint, positiveId, sameJson} from '../../app-home/src/values.js';
-import {connection, wooPages, wooProductKey, wooRead} from '../../app-home/src/woo.js';
+import {wooApiConnection, wooApiOrigin, wooPages, wooProductKey, wooRead} from '../../app-home/src/woo.js';
 import {catalogSourceMarker, shopifyVariantOptionKey, sourceVariantOptionKey} from '../../catalog-audit/src/compare-catalog-audit.js';
 import {readStockTrackingEvidence} from '../../catalog-audit/src/stock-tracking-evidence.js';
 import {readWooCatalogAudit} from '../../catalog-audit/src/woo-catalog-audit.js';
@@ -193,14 +193,14 @@ function verifiedPending(lock,current){
 function wireOptions(query,fetcher,stop){return {query,fetcher:(url,options)=>fetcher(url,{...options,cache:'no-store'}),stop};}
 
 export async function previewLinkedStockRepair(conn,request,{query=adminQuery,fetcher=fetch,stop=()=>false}={}){
-  const input=parse(request), source=connection(conn?.url,conn?.key,conn?.secret);
+  const input=parse(request), source=wooApiConnection(conn);
   let current;
   try {
     current=await observe(source,input,wireOptions(query,fetcher,stop));
     const lock=await readHistoryLock(query), recovering=verifiedPending(lock,current);
     const state=current.phase==='complete'&&!recovering?'already_corrected':'ready';
     const preview=describe(input,current,state);
-    if(state==='ready')approval.set(preview,{origin:source.url,input,current,pending:lock.pending});
+    if(state==='ready')approval.set(preview,{origin:source.url,apiOrigin:wooApiOrigin(source),input,current,pending:lock.pending});
     return preview;
   } catch(error) {
     return {...describe(input,current,'held'),reason:reason(error)};
@@ -224,9 +224,9 @@ async function dispatch(query,current,key){
 
 export async function applyLinkedStockRepair(preview,conn,{confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false}={}){
   const saved=approval.get(preview);
-  if(confirmed!==true||!saved||saved.origin!==conn?.url)throw Error('Confirm the current linked stock repair preview first.');
+  if(confirmed!==true||!saved||saved.origin!==conn?.url||saved.apiOrigin!==wooApiOrigin(conn))throw Error('Confirm the current linked stock repair preview first.');
   approval.delete(preview);
-  const source=connection(conn.url,conn.key,conn.secret), options=wireOptions(query,fetcher,stop);
+  const source=wooApiConnection(conn), options=wireOptions(query,fetcher,stop);
   try {
     let current=await observe(source,saved.input,options), lock=await readHistoryLock(query);
     if(!sameJson(current,saved.current)||!sameJson(lock.pending,saved.pending))throw Error(changed);

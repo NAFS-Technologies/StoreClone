@@ -325,8 +325,16 @@ try{
     imageMimeType:'image/webp',imageOriginalSource:{url:inlineOriginal,fileSize:8}};
    const readyVideo={id:'gid://shopify/Video/22',__typename:'Video',filename:videoFilename,alt:'Guide clip',fileStatus:'READY',status:'READY',updatedAt:catalogStamp,
     originalSource:{mimeType:'video/mp4'},sources:[{mimeType:'video/mp4',url:'https://cdn.shopify.com/videos/c/vp/fixture.mp4'}]};
+   const wooAliasReads=[];
+   window.__wooAliasReads=wooAliasReads;
    window.fetch=async(input,opts)=>{
      const url=String(input);
+     if(localStorage.getItem('mock-woo-api-route')&&url.includes('/wp-json/wc/v3/')){
+       const endpoint=new URL(url);
+       if(endpoint.origin!=='https://legacy.source.example.com'||opts?.redirect!=='error'||
+          !new Headers(opts?.headers).get('Authorization')?.startsWith('Basic '))throw Error('Woo API traffic did not stay on the approved route');
+       wooAliasReads.push(endpoint.pathname);
+     }
      if(orderAction&&url.startsWith('https://'))orderExternalReads.push(url);
      if(url===inlineOriginal||url===inlineSource.source_url){
        if(opts?.credentials!=='omit'||opts.redirect!=='error'||opts.mode!=='cors')throw Error('Unexpected image verification request');
@@ -517,6 +525,7 @@ try{
         data={productUpdate:{product:{id:row.id,status:'ARCHIVED'},userErrors:[]}};
        }
        else if((query.startsWith('query ReadAppField')&&variables.key==='woo_connection_v1'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:JSON.parse(localStorage.getItem('mock-woo-connection'))}};
+       else if(query.startsWith('query ReadAppField')&&variables.key==='woo_api_route_v1')data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:JSON.parse(localStorage.getItem('mock-woo-api-route'))}};
        else if((query.startsWith('mutation WriteAppField')&&variables.fields[0].key==='woo_connection_v1')){const {value,compareDigest}=variables.fields[0];if(compareDigest!==(JSON.parse(localStorage.getItem('mock-woo-connection'))?.compareDigest??null))throw Error('Woo digest mismatch');const metafield={value,compareDigest:value};localStorage.setItem('mock-woo-connection',JSON.stringify(metafield));data={metafieldsSet:{metafields:[metafield],userErrors:[]}}}
        else if((query.startsWith('mutation WriteAppField')&&variables.fields[0].key==='workspace_v1')){const f=variables.fields[0];if(f.compareDigest!==digest)throw Error('Checkpoint digest mismatch');saved=JSON.parse(f.value);window.__saved=saved;digest='r'+(++rev);data={metafieldsSet:{metafields:[{compareDigest:digest}],userErrors:[]}}}
        else if(query.startsWith('query HistoryPermissions'))data={shop,currentAppInstallation:{id:customerMigrationOwner,accessScopes:orderAction?
@@ -1335,6 +1344,7 @@ try{
  await page.getByText('https://source.example.com',{exact:true}).waitFor({state:'attached'});
  assert.equal(await page.locator('s-password-field[label="Passphrase (16–256 characters)"]').count(),0);
  assert.equal(await page.locator('s-page s-button').filter({hasText:'Continue to data selection'}).evaluate(el=>el.disabled),true);
+ await page.evaluate(()=>localStorage.setItem('mock-woo-api-route',JSON.stringify({compareDigest:'route-revision',value:JSON.stringify({route:{canonicalUrl:'https://source.example.com',apiUrl:'https://legacy.source.example.com'}})})));
  await field('I own or am authorized to migrate this source store and its personal data where applicable',true);
  await action('Continue to data selection');
  await page.locator('s-section[heading="Data to migrate"]').waitFor({state:'attached'});
@@ -1348,6 +1358,9 @@ try{
  await page.waitForFunction(()=>document.body.textContent.includes('1 processed · 1 submitted'));
  await page.waitForFunction(()=>document.body.textContent.includes('Start a fresh preview'));
  assert.equal(await page.evaluate(()=>window.__writes.filter(w=>w.customer).length),1);
+ assert.deepEqual(new Set(await page.evaluate(()=>window.__wooAliasReads)),new Set(['/wp-json/wc/v3/settings/general/woocommerce_currency','/wp-json/wc/v3/customers']));
+ assert.equal(await page.evaluate(()=>localStorage.getItem('mock-woo-connection')),savedKey);
+ await page.evaluate(()=>localStorage.removeItem('mock-woo-api-route'));
  await action('Prepare consolidated CSV');
  const download=page.locator('s-button[download="storeclone-report.csv"]');
  const reportCsv=decodeURIComponent((await download.getAttribute('href')).split(',').slice(1).join(','));

@@ -2,7 +2,7 @@ import {adminQuery, linkSourceIdentity, readOrderCatalog} from '../../app-home/s
 import {previewMappedProduct, verifyUniqueVariantSkus, verifyVariantIdentifierOwners} from '../../app-home/src/mapped-updates.js';
 import {verifyWooSkuOwners} from '../../app-home/src/renamed-product-link.js';
 import {batches, fingerprint, positiveId, sameJson} from '../../app-home/src/values.js';
-import {wooProductKey, wooRead} from '../../app-home/src/woo.js';
+import {wooApiOrigin, wooProductKey, wooRead} from '../../app-home/src/woo.js';
 import {catalogSourceMarker, shopifyVariantOptionKey, sourceVariantOptionKey} from '../../catalog-audit/src/compare-catalog-audit.js';
 import {readStockTrackingEvidence} from '../../catalog-audit/src/stock-tracking-evidence.js';
 import {readWooCatalogAudit} from '../../catalog-audit/src/woo-catalog-audit.js';
@@ -166,7 +166,7 @@ export async function previewDuplicateStockCorrection(conn, request, {query=admi
 
 function approveTrackingPreview(conn,input,before){
   const preview = describe(input,before,before.duplicate.inventoryItem.tracked ? 'already_corrected' : 'ready');
-  previews.set(preview,{origin:conn.url,input,before});
+  previews.set(preview,{origin:conn.url,apiOrigin:wooApiOrigin(conn),input,before});
   return preview;
 }
 
@@ -221,7 +221,7 @@ function describe(input, before, state) {
 
 export async function applyDuplicateStockCorrection(preview, conn, {confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false}={}) {
   const plan = previews.get(preview);
-  if (confirmed!==true || !plan || plan.origin!==conn?.url) throw Error('Confirm the current stock correction preview first.');
+  if (confirmed!==true || !plan || plan.origin!==conn?.url || plan.apiOrigin!==wooApiOrigin(conn)) throw Error('Confirm the current stock correction preview first.');
   const {input,before} = plan;
   const id = before.duplicate.inventoryItem.id;
   const key = before.scope.shop.id+':'+id;
@@ -466,7 +466,7 @@ async function inspectRetainedProductGroup(conn, input, {
 export async function previewRetainedProductGroup(conn, requests, options={}) {
   const input = groupInput(requests);
   const {preview,evidence} = await inspectRetainedProductGroup(conn,input,options);
-  if (evidence) groupLinkPreviews.set(preview,{origin:conn.url,input,before:evidence});
+  if (evidence) groupLinkPreviews.set(preview,{origin:conn.url,apiOrigin:wooApiOrigin(conn),input,before:evidence});
   return preview;
 }
 
@@ -482,7 +482,7 @@ function sameLinkedGroup(before, after, sourceKey) {
 
 export async function applyRetainedProductGroup(preview, conn, {confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false}={}) {
   const plan = groupLinkPreviews.get(preview);
-  if (confirmed!==true || !plan || plan.origin!==conn?.url) throw Error('Confirm the current retained product group first.');
+  if (confirmed!==true || !plan || plan.origin!==conn?.url || plan.apiOrigin!==wooApiOrigin(conn)) throw Error('Confirm the current retained product group first.');
   const {input,before} = plan;
   const [owner] = before.pairs;
   const productId = owner.retained.product.id;
@@ -514,7 +514,7 @@ export async function previewRetainedProductLink(conn, request, {query=adminQuer
   const input = parseDuplicateStockRequest(request?.wooProductId,request?.retainedVariantId,request?.duplicateVariantId);
   const before = await observeRetainedLink(conn,input,{query,fetcher,stop});
   const preview = describe(input,before.stock,before.linked ? 'already_linked' : 'ready');
-  linkPreviews.set(preview,{origin:conn.url,input,before});
+  linkPreviews.set(preview,{origin:conn.url,apiOrigin:wooApiOrigin(conn),input,before});
   return preview;
 }
 
@@ -529,7 +529,7 @@ function sameLinkedResult(before, after, sourceKey) {
 
 export async function applyRetainedProductLink(preview, conn, {confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false}={}) {
   const plan = linkPreviews.get(preview);
-  if (confirmed!==true || !plan || plan.origin!==conn?.url) throw Error('Confirm the current retained product link first.');
+  if (confirmed!==true || !plan || plan.origin!==conn?.url || plan.apiOrigin!==wooApiOrigin(conn)) throw Error('Confirm the current retained product link first.');
   const {input,before} = plan;
   const productId = before.stock.retained.product.id;
   const sourceKey = wooProductKey(conn.url,input.wooProductId);

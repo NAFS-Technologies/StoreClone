@@ -1,6 +1,6 @@
 import {adminQuery} from '../../app-home/src/admin.js';
 import {batches, sameJson} from '../../app-home/src/values.js';
-import {connection} from '../../app-home/src/woo.js';
+import {wooApiConnection, wooApiOrigin} from '../../app-home/src/woo.js';
 import {applyDuplicateStockCorrection, parseDuplicateStockRequest, previewDuplicateStockCorrection, previewDuplicateStockGroup, previewRetainedProductGroup} from './duplicate-stock-correction.js';
 
 const MAX_PAIRS = 25;
@@ -105,7 +105,7 @@ function stockTransport(query = adminQuery, fetcher = fetch, stop, input, saved)
 
 export async function previewDuplicateStockBatch(conn, requests, {query, fetcher, stop = () => false, progress = () => {}} = {}) {
   const input = normalizeBatch(requests);
-  const source = connection(conn?.url,conn?.key,conn?.secret), options = stockTransport(query,fetcher,stop,input);
+  const source = wooApiConnection(conn), options = stockTransport(query,fetcher,stop,input);
   const checkStop = () => { if (stop()) throw Error(STOPPED); };
   const results = new Map(), groups = new Map();
   for (const row of input){
@@ -157,7 +157,7 @@ export async function previewDuplicateStockBatch(conn, requests, {query, fetcher
     if (state==='ready') ready.set(request.duplicateVariantId,{row:{...request,sku},plan:observation.value});
   }
   const report = {shop, rows, counts};
-  if (ready.size && options.scope) previews.set(report,{origin:source.url,scope:options.scope,ready,variants:new Map(options.variants)});
+  if (ready.size && options.scope) previews.set(report,{origin:source.url,apiOrigin:wooApiOrigin(source),scope:options.scope,ready,variants:new Map(options.variants)});
   return report;
 }
 
@@ -165,14 +165,14 @@ export async function applyDuplicateStockBatch(preview, conn, {
   duplicateVariantIds, confirmed = false, query, fetcher, stop = () => false, progress = () => {},
 } = {}) {
   const plan = previews.get(preview);
-  if (confirmed!==true || !plan || plan.origin!==conn?.url) throw Error('Confirm the current stock correction batch preview first.');
+  if (confirmed!==true || !plan || plan.origin!==conn?.url || plan.apiOrigin!==wooApiOrigin(conn)) throw Error('Confirm the current stock correction batch preview first.');
   if (!Array.isArray(duplicateVariantIds) || !duplicateVariantIds.length || duplicateVariantIds.length>plan.ready.size ||
       new Set(duplicateVariantIds).size!==duplicateVariantIds.length || [...duplicateVariantIds].some(id=>!plan.ready.has(id))) {
     throw Error('Choose different ready Shopify variant IDs from the current preview.');
   }
   const selection = new Set(duplicateVariantIds);
   const pairs = [...plan.ready.values()].filter(({row})=>selection.has(row.duplicateVariantId));
-  const source = connection(conn.url,conn.key,conn.secret), options = stockTransport(query,fetcher,stop,pairs.map(({row})=>row),plan);
+  const source = wooApiConnection(conn), options = stockTransport(query,fetcher,stop,pairs.map(({row})=>row),plan);
   previews.delete(preview);
   const results = [];
   const counts = {corrected:0, alreadyCorrected:0, held:0, notAttempted:0};

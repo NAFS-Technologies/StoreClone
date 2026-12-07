@@ -22,12 +22,12 @@ const windowRows = [row(4,lower),...Array.from({length:100},(_,i)=>row(101+i,i==
 const cohort = [older,newer,...windowRows];
 const anchorIds = [windowRows[0].id,older.id,newer.id,windowRows.at(-1).id];
 
-function fixture(rows, {readStatus = () => status(), readWp = () => wp, alter} = {}) {
+function fixture(rows, {readStatus = () => status(), readWp = () => wp, alter, origin = new URL(conn.url).origin} = {}) {
   const metadata = [], pages = [];
   let timezone;
   const fetcher = async (target, options) => {
     const url = new URL(target);
-    assert.equal(url.origin,'https://filter.example.com');
+    assert.equal(url.origin,origin);
     assert.equal(options.method ?? 'GET','GET');
     assert.equal(options.credentials,'omit');
     assert.equal(options.redirect,'error');
@@ -89,6 +89,15 @@ function resultIds(report) {
     });
   });
 }
+
+test('fetches the routed Woo proof and public WordPress metadata from the same API host',async()=>{
+  const origin='https://legacy.filter.example.com';
+  const run=fixture(cohort,{origin});
+  const result=await prepareFilteredOrderWindowAuditCsv({...conn,apiUrl:origin+'/shop'},{...range,fetcher:run.fetcher});
+  assert.equal(result.state,'corroborated');
+  assert.deepEqual(resultIds(result),windowRows.map(({id})=>id));
+  assert.deepEqual(run.metadata,['woocommerce','wordpress','woocommerce','wordpress']);
+});
 
 test('the filtered diagnostic proves all partition counts, UTC seconds and exact candidate IDs', async () => {
   const run = fixture(cohort);

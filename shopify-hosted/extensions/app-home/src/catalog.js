@@ -1,5 +1,6 @@
 import {translate} from './i18n.js';
 import {sleep,sourceIdentity} from './values.js';
+import {wooApiOrigin} from './woo-origin.js';
 const PAGE_SIZE = 250;
 const MAX_PAGES = 200;
 const handlePattern = /^[a-z0-9][a-z0-9_-]{0,254}$/i;
@@ -45,6 +46,16 @@ export function publicHttps(value, base) {
     throw new Error(translate('y1p'));
   }
   return url;
+}
+
+export function wooUploadSource(url, conn) {
+  if (!conn?.apiUrl || url.search || url.hash) return url.href;
+  const source = new URL(conn.url);
+  const uploads = source.pathname.replace(/\/$/, '') + '/wp-content/uploads/';
+  if (url.origin !== source.origin || !url.pathname.startsWith(uploads) ||
+      !/\.(?:jpe?g|png|webp|gif|mp4|mov|webm)$/i.test(url.pathname) ||
+      /\/\/|;|%(?:[01][\da-f]|25|2[ef]|5c|7f)/i.test(url.pathname)) return url.href;
+  return new URL(wooApiOrigin(conn)).origin + url.pathname;
 }
 
 export function storefrontRequests(fetchPage) {
@@ -133,13 +144,13 @@ export function selectProducts(products, percentage) {
   return selected;
 }
 
-function imageUrl(image, origin) {
+function imageUrl(image, origin, conn) {
   const src = image?.src || image?.url;
   if (!src || typeof src !== 'string') return null;
   try {
     const url = publicHttps(src, origin);
     url.hash = '';
-    return url.href;
+    return wooUploadSource(url, conn);
   } catch {
     return null;
   }
@@ -159,7 +170,7 @@ export function descriptionHtml(html, extraTag) {
     });
 }
 
-export function toProduct(product, origin, handle = product.handle) {
+export function toProduct(product, origin, handle = product.handle, conn) {
   const variants = product.variants ?? [];
   const options = (product.options ?? []).map((option, index) => {
     const position = index + 1;
@@ -172,7 +183,7 @@ export function toProduct(product, origin, handle = product.handle) {
   const images = new Map();
   const files = new Map();
   for (const image of product.images ?? []) {
-    const url = imageUrl(image, origin);
+    const url = imageUrl(image, origin, conn?.url===origin ? conn : undefined);
     if (!url) continue;
     if (!files.has(url)) files.set(url, {originalSource: url, alt: image.alt ?? '', contentType: 'IMAGE'});
     if (image.id != null) images.set(String(image.id), files.get(url));

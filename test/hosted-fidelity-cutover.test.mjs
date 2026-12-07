@@ -230,6 +230,27 @@ test('fill gallery only on explicitly mapped drafts with empty media',async()=>{
  const repeat=await previewMappedProduct(source,origin,{id:productId},null,m.query,{fields});assert.equal(repeat.images.length,0);
 });
 
+test('mapped draft galleries send approved upload URLs to Shopify with canonical product ownership',async()=>{
+ const m=mockProduct();m.dest.status='DRAFT';m.dest.media={nodes:[]};
+ const upload='/wp-content/uploads/2026/12/photo.png',apiUrl='https://legacy.source.example.com';
+ const source={...product,images:[{src:origin+upload,alt:'Product'},{src:'https://other.example.com'+upload}]};
+ const query=async(document,variables)=>{
+  if(document.startsWith('mutation FillMappedGallery')){
+   assert.deepEqual(variables.media,[{originalSource:apiUrl+upload,mediaContentType:'IMAGE',alt:'Product'}]);
+   m.dest.media.nodes.push({id:'gid://shopify/MediaImage/1'});
+   return {productUpdate:{product:{id:productId},userErrors:[]}};
+  }
+  return m.query(document,variables);
+ };
+ const plan=await previewMappedProduct(source,origin,{id:productId},null,query,{
+  fields:{fillImages:true},sourceConnection:{url:origin,apiUrl},
+ });
+ assert.equal(plan.origin,origin);
+ assert.equal(plan.images[0].originalSource,apiUrl+upload);
+ await (await mappedProductAction(plan,query))();
+ assert.equal(m.dest.media.nodes.length,1);
+});
+
 test('targeted mapped edits can preserve Shopify field groups',async()=>{
  const m=mockProduct(),p=await previewMappedProduct(product,origin,{id:productId},null,m.query,{location});
  assert.ok(mappedGroups(p).includes('title'));assert.ok(mappedGroups(p).includes('stock'));

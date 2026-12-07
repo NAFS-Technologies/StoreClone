@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'preact/hooks';
 import {translate} from './i18n.js';
 import {connection,wooRead} from './woo.js';
+import {routeWooConnection} from './woo-origin.js';
 import {adminQuery} from './admin.js';
 import {forgetWooBrowser,openWooConnection,readWooConnection,rememberWooBrowser,restoreWooBrowser,sealWooConnection,wooBrowserContext,writeWooConnection} from './saved-woo.js';
 
@@ -65,23 +66,22 @@ export function WooConnect({disabled,source,setSource,resume,session,setSession,
     if (!authorized) return;
     return work(async()=>{
       const input = source.trim();
-      const conn = reuse ? unlocked : connection(/^https:\/\//i.test(input)?input:'https://'+input,key.trim(),secret.trim());
-      if (!conn || resume && conn.url!==source.replace(/\/+$/,'')) throw Error(translate('zA9'));
-      if (reuse) {
-        const latest = await readWooConnection(adminQuery);
-        const currentBrowser = await wooBrowserContext(latest.ownerId);
-        if (!sameSavedConnection(snapshot,latest) || browser?.slot!==currentBrowser?.slot) {
-          if(active.current){setSnapshot(latest);setBrowser(currentBrowser);setSession(null);}
-          throw Error(translate('zAc'));
-        }
+      const base = reuse ? unlocked : connection(/^https:\/\//i.test(input)?input:'https://'+input,key.trim(),secret.trim());
+      if (!base || resume && base.url!==source.replace(/\/+$/,'')) throw Error(translate('zA9'));
+      const latest = await readWooConnection(adminQuery);
+      const currentBrowser = await wooBrowserContext(latest.ownerId);
+      if (!sameSavedConnection(snapshot,latest) || browser?.slot!==currentBrowser?.slot) {
+        if(active.current){setSnapshot(latest);setBrowser(currentBrowser);setSession(null);}
+        throw Error(translate('zAc'));
       }
+      const conn = routeWooConnection(base,latest.route);
       if (!auditOnly && !reuse && remember && snapshot && !snapshot.value) {
         if (passphrase!==confirm) throw Error(translate('zAa'));
-        const encrypted = await sealWooConnection(snapshot.ownerId,conn,passphrase);
+        const encrypted = await sealWooConnection(snapshot.ownerId,base,passphrase);
         const {body} = await wooRead(conn)('settings/general/woocommerce_currency');
         if (!/^[A-Z]{3}$/.test(body.value)) throw Error(translate('z42'));
         const saved = await persist(encrypted);
-        await keepConnection(saved,conn);
+        await keepConnection(saved,base);
       }
       if (active.current) onConnect(conn);
     });

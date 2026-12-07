@@ -27,7 +27,7 @@ function nativeFile(id, name, type = 'MediaImage', fields = {}) {
   return {id:`gid://shopify/${type}/${id}`, __typename:type, updatedAt:'2026-12-01T00:00:00Z', fileStatus:'READY', alt:'Alt text', ...typeFields, ...fields};
 }
 
-function fixture(attachments, files, {pageOverride, shopOverride, lookupOverride, imageOverride} = {}) {
+function fixture(attachments, files, {pageOverride, shopOverride, lookupOverride, imageOverride, site = source} = {}) {
   const pageCalls = [];
   const includes = [];
   const lookupCalls = [];
@@ -35,7 +35,7 @@ function fixture(attachments, files, {pageOverride, shopOverride, lookupOverride
   const filesById = new Map([...files.values()].flat().map(file=>[file.id,file]));
   const fetcher = async (target, options) => {
     const url = new URL(target);
-    assert.equal(url.origin + url.pathname, source + '/wp-json/wp/v2/media');
+    assert.equal(url.origin + url.pathname, site + '/wp-json/wp/v2/media');
     assert.equal(options.credentials, 'omit');
     assert.equal(options.redirect, 'error');
     assert.equal(options.headers, undefined);
@@ -79,6 +79,27 @@ function fixture(attachments, files, {pageOverride, shopOverride, lookupOverride
   };
   return {fetcher, query, pageCalls, includes, lookupCalls, imageCalls, loadFileIndex:async()=>null};
 }
+
+test('audits WordPress REST and original bytes on the API host while retaining canonical media evidence',async()=>{
+  const apiUrl='https://legacy.wordpress.example.com/site';
+  const row=attachment(1,{source_url:source+'/wp-content/uploads/photo-1.JPG'});
+  const nativeUrl='https://cdn.shopify.com/signed/photo-1.JPG?signature=sample';
+  const name=filename(1),files=new Map([[name,[nativeFile(1,name)]]]);
+  const run=fixture([row],files,{site:apiUrl,imageOverride:file=>({...file,imageOriginalSource:{url:nativeUrl,fileSize:3}})});
+  const byteReads=[];
+  const fetcher=(url,options)=>{
+    if(options.mode!=='cors') return run.fetcher(url,options);
+    byteReads.push(url);
+    assert.equal(new Headers(options.headers).has('authorization'),false);
+    return Promise.resolve(new Response('new'));
+  };
+  const report=await readWordPressMediaAudit(source,domain,{...run,fetcher,apiUrl,attachmentIds:[1]});
+  assert.equal(report.media[0].source_url,row.source_url);
+  assert.equal(report.media[0].expected_filename,name);
+  assert.equal(report.media[0].byte_identity_match,'matched');
+  assert.ok(byteReads.includes(apiUrl+'/wp-content/uploads/photo-1.JPG'));
+  assert.ok(!byteReads.includes(row.source_url));
+});
 
 test('selected attachment IDs are bounded, unique, and validated before the audit starts', async () => {
   assert.equal(parseMediaAuditIds(), undefined);

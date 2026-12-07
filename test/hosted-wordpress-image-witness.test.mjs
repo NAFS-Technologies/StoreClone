@@ -54,7 +54,7 @@ function fixture(){
   const parsed=new URL(url);
   const row=sources.find(row=>parsed.pathname==='/wp-json/wp/v2/media/'+row.id);
   if(row){
-   assert.equal(parsed.origin,origin);assert.equal(parsed.searchParams.get('context'),'view');
+   assert.equal(parsed.origin,model.apiOrigin??origin);assert.equal(parsed.searchParams.get('context'),'view');
    assert.ok(parsed.searchParams.get('_fields').includes('modified_gmt'));
    assert.equal(new Headers(init.headers).has('authorization'),false);
    events.push('wordpress metadata');
@@ -149,6 +149,22 @@ function fixture(){
   changeBytes:()=>{native=other;},setOriginal:value=>{native=value;},blockOriginal:()=>{originalBlocked=true;},paginate:()=>{lookupFault=true;},
  });
 }
+
+test('uses the saved API host for attachment metadata without changing the witness or approving a stale route',async()=>{
+ const m=fixture(),apiUrl='https://legacy.images.example.com';
+ m.apiOrigin=apiUrl;
+ m.fields.set('woo_api_route_v1',{value:JSON.stringify({route:{canonicalUrl:origin,apiUrl}}),compareDigest:'routed'});
+ const plan=await m.preview();
+ assert.equal(plan.origin,origin);
+ assert.equal(plan.rows[0].url,m.source.source_url);
+ assert.equal(plan.counts.ready,1);
+ m.fields.delete('woo_api_route_v1');
+ await assert.rejects(m.apply(plan),/current WordPress media preview/);
+ assert.ok(!m.calls.includes('WriteAppField'));
+ m.fields.set('woo_api_route_v1',{value:JSON.stringify({route:{canonicalUrl:origin,apiUrl}}),compareDigest:'routed-again'});
+ assert.equal((await m.apply(await m.preview())).counts.created,1);
+ assert.ok(!m.events.includes('raw source'));
+});
 
 test('parses only bounded positive exact CSV tuples and rejects duplicate identity, path or digest',()=>{
  const a=entry(),b=entry(72);

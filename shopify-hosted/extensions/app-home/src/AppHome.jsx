@@ -12,6 +12,8 @@ import {Migrations,SourceCatalogs,Settings,SourceForm,OptionsForm,MigrationDetai
 import {FullMigration} from './FullMigration.jsx';
 import {defaultFields} from './full-store.js';
 import {WooConnect} from './WooConnect.jsx';
+import {readWooConnection} from './saved-woo.js';
+import {routeWooConnection} from './woo-origin.js';
 
 const defaultPrefs={demo:false,percentage:'100',fields:defaultFields};
 const defaultForm={...defaultPrefs,platform:'shopify',source:'',fx:'1',stock:'',markup:'0',vendor:'',type:'',suggestions:false,collectionOnly:false};
@@ -146,6 +148,7 @@ function StoreClone(){
     setPlan(immutable);checkpointed.current=results;
     setProgress([results.length,immutable.products.length+immutable.collections.length]);go(migrationPath(id,'activity'),true);
     try{
+      if(immutable.platform==='woocommerce'&&routeWooConnection({url:immutable.origin},(await readWooConnection(adminQuery)).route).apiUrl!==immutable.apiUrl)throw Error(translate('z4k'));
       const session=await beginSession(adminQuery,immutable,settings(),{resume,id});
       showSaved(session.state);checkpointed.current=session.prior;setResults(session.prior);
       await storeRecord(migrationSummary(immutable,id,'running',session.prior));

@@ -113,7 +113,7 @@ export async function previewFullStore(conn,input,{query=adminQuery,fetcher=fetc
  if(config.window.modified_after)warnings.push(translate('z4c'));
  if(config.terminalOrders)warnings.push(translate('z4d'));
  if(selected.has('customers')&&config.preserveCustomerDistricts)warnings.push(translate('bd2'));
- return {origin:conn.url,target,sourceCurrency,config,counts,catalog,warnings};
+ return {origin:conn.url,...conn.apiUrl&&{apiUrl:conn.apiUrl},target,sourceCurrency,config,counts,catalog,warnings};
 }
 function newModule(entity,total){
  return {entity,total,processed:0,created:0,skipped:0,review:0,exported:0,verified:0,mapped:0,auditMissing:0,state:'pending',exceptions:[],omittedExceptions:0};
@@ -300,7 +300,7 @@ async function runDurablePages(first,conn,summary,config,{query,fetcher,stop,pro
  return true;
 }
 export async function executeFullStore(preview,conn,{confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false,progress=()=>{},onSourceProgress,onExport=async()=>false,checkpoint=async()=>{},resume=false}={}){
- if(!confirmed||preview.origin!==conn.url||preview.counts.some(r=>r.blocked))throw Error(translate('z4l'));
+ if(!confirmed||preview.origin!==conn.url||preview.apiUrl!==conn.apiUrl||preview.counts.some(r=>r.blocked))throw Error(translate('z4l'));
  const {config}=preview;
  const {shop}=await query('query FullStoreIdentity{shop{myshopifyDomain currencyCode}}');
  if(shop.myshopifyDomain!==preview.target.domain||shop.currencyCode!==preview.target.currency)throw Error(translate('z6h'));

@@ -1,6 +1,6 @@
 import {translate} from './i18n.js';
 import {list,boundedText as text,fingerprint,sourceIdentity} from './values.js';
-import {descriptionHtml,publicHttps} from './catalog.js';
+import {descriptionHtml,publicHttps,wooUploadSource} from './catalog.js';
 import {cents,refundExport,shipmentHistory} from './history-normalize.js';
 export const plainDescription=(value,limit)=>descriptionHtml(String(value??'')).replace(/<[^>]*>/g,' ').trim().slice(0,limit);
 const decimal=x=>typeof x==='string'&&/^\d+(?:\.\d{1,4})?$/.test(x)&&Number.isFinite(Number(x))&&Number(x)<=1e9;
@@ -100,17 +100,17 @@ const mediaExtensions={
  'image/jpeg':['jpeg','jpg'],'image/png':['png'],'image/webp':['webp'],'image/gif':['gif'],
  'video/mp4':['mp4'],'video/quicktime':['mov'],'video/webm':['webm']
 };
-export function publicMedia(r,origin){
+export function publicMedia(r,origin,conn){
  const video=r.media_type==='file'&&String(r.mime_type).startsWith('video/');
  const extensions=Object.hasOwn(mediaExtensions,r.mime_type)&&mediaExtensions[r.mime_type];
  if(!extensions||!video&&!(r.media_type==='image'&&r.mime_type.startsWith('image/')))throw Error(translate('y32'));
  const url=publicHttps(r.source_url);
  const extension=url.pathname.match(/\.([a-z0-9]+)$/i)?.[1].toLowerCase();
  if(url.origin!==new URL(origin).origin||url.search||url.hash||!extensions.includes(extension))throw Error(translate('y33'));
- return {originalSource:url.href,alt:text(r.alt_text,255),contentType:video?'VIDEO':'IMAGE',...(video?{mimeType:r.mime_type}:{})};
+ return {originalSource:wooUploadSource(url,conn?.url===origin?conn:undefined),alt:text(r.alt_text,255),contentType:video?'VIDEO':'IMAGE',...(video?{mimeType:r.mime_type}:{})};
 }
 
-export async function mediaInput(row,origin,token){
+export async function mediaInput(row,origin,token,conn){
  const hash=token??await fingerprint([origin,'media',row.id]);
- return {...publicMedia(row,origin),filename:'storeclone-'+hash.slice(0,32)+'.'+new URL(row.source_url).pathname.split('.').at(-1).toLowerCase(),duplicateResolutionMode:'RAISE_ERROR'};
+ return {...publicMedia(row,origin,conn),filename:'storeclone-'+hash.slice(0,32)+'.'+new URL(row.source_url).pathname.split('.').at(-1).toLowerCase(),duplicateResolutionMode:'RAISE_ERROR'};
 }

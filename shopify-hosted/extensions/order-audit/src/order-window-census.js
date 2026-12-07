@@ -1,6 +1,6 @@
 import {exportCsv} from '../../app-home/src/history-normalize.js';
 import {positiveId, sameJson} from '../../app-home/src/values.js';
-import {connection, wooRead} from '../../app-home/src/woo.js';
+import {wooApiConnection, wooRead} from '../../app-home/src/woo.js';
 
 const PAGE = 100;
 const SPLIT_PAGE = PAGE / 2;
@@ -43,7 +43,7 @@ function censusDrift(reason, phase, ordinal, [referenceId, referenceTime] = [], 
 }
 
 function orderReader(conn, fetcher, stop, fields, recover = false, preserveObserved = false) {
-  const source = connection(conn.url, conn.key, conn.secret);
+  const source = wooApiConnection(conn);
   const checkStop = () => { if (stop()) throw stopped(); };
   const transportFor = (mark,cancel) => wooRead(source, async (url, options) => {
     mark?.(false);

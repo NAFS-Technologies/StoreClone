@@ -21,7 +21,7 @@ const sourceOrder=id=>({id,number:String(id),customer_id:0,currency:'BDT',status
  line_items:[{id:50+id,name:'Fixture item',sku:'PILOT',quantity:1,total:'10.00',subtotal:'10.00',total_tax:'0.00',product_id:8,variation_id:0}],
  shipping_lines:[],fee_lines:[],refunds:[]});
 
-function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},atFinalScope=()=>{},badReadback=false,missingMarker=false,exactGuestOwners,guestRestore}={}) {
+function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},atFinalScope=()=>{},badReadback=false,missingMarker=false,exactGuestOwners,guestRestore,source=conn}={}) {
  const orders=[41,42,43].map(sourceOrder), destination=[], fields=new Map(), calls=[], reads=[], creates=[];
  const product={id:8,name:'Fixture item',slug:'fixture',sku:'PILOT',type:'simple',virtual:false};
  const variation={id:87,sku:'PILOT',attributes:[{name:'Shade',option:'Sample'}],virtual:false};
@@ -101,7 +101,7 @@ function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},atFinalScope=()=>
  const fetcher=async(url,init)=>{
   const target=new URL(url),params=target.searchParams;
   reads.push([target.pathname,params.get('include')]);
-  assert.equal(target.origin,'https://pilot.example.com');
+  assert.equal(target.origin,new URL(source.apiUrl??source.url).origin);
   assert.equal(init.method,'GET');
   assert.equal(init.redirect,'error');
   assert.equal(init.credentials,'omit');
@@ -119,8 +119,8 @@ function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},atFinalScope=()=>
  };
  const options={query,fetcher};
  return {orders,product,calls,reads,creates,fields,destination,
-  preview:ids=>previewHistoricalOrders(conn,ids,options),
-  apply:(preview,ids,settings={})=>{confirm();return applyHistoricalOrders(preview,conn,{...options,confirmed:true,orderIds:ids,...settings});},
+  preview:ids=>previewHistoricalOrders(source,ids,options),
+  apply:(preview,ids,settings={},currentSource=source)=>{confirm();return applyHistoricalOrders(preview,currentSource,{...options,confirmed:true,orderIds:ids,...settings});},
   set install(id){installationId=id;},set shop(value){destinationShop=value;},set variant(id){variantId=id;},set customer(value){customer=value;}};
 }
 
@@ -129,6 +129,21 @@ test('strictly parses and bounds an exact historical order selection',()=>{
  for(const invalid of ['', '01', '0', '2.5', '#41', '41 41', '1 2 3 4 5 6', '9007199254740992']){
   assert.throws(()=>parseHistoricalOrderIds(invalid),/1 to 5 distinct/);
  }
+});
+
+test('exact orders keep canonical markers and require a fresh preview after a transport change',async()=>{
+ const run=fixture({source:{...conn,apiUrl:'https://legacy.pilot.example.com/shop'}});
+ const preview=await run.preview([41]);
+ assert.equal(preview.origin,conn.url);
+ assert.equal(preview.rows[0].status,'ready');
+ const count=run.calls.length, reads=run.reads.length;
+ await assert.rejects(run.apply(preview,[41],{},conn),/current exact order preview/);
+ assert.equal(run.calls.length,count);
+ assert.equal(run.reads.length,reads);
+ assert.equal((await run.apply(preview,[41])).counts.created,1);
+ const marker='scwoo-'+(await fingerprint([conn.url,'orders',41])).slice(0,48);
+ assert.equal(run.creates[0].order.sourceIdentifier,marker);
+ assert.ok(run.creates[0].order.tags.includes(marker));
 });
 
 test('exact preview writes nothing, confirmation creates only a selected order and native replay agrees',async()=>{

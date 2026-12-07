@@ -1,6 +1,6 @@
 import {batches,decodeTitleEntities,list,text,sameJson as same} from './values.js';
 import {translate} from './i18n.js';
-import {publicHttps,descriptionHtml,normalizedCatalogTitle} from './catalog.js';
+import {publicHttps,descriptionHtml,normalizedCatalogTitle,wooUploadSource} from './catalog.js';
 import {inventoryQuantities} from './catalog-audit.js';
 import {sourceSeo,metadata} from './fidelity.js';
 import {wooInventoryPolicy,wooPages,wooProductKey} from './woo.js';
@@ -48,7 +48,7 @@ function variantMatches(v,a){
   (!('cost' in v)||sameMoney(v.cost,a.inventoryItem?.unitCost?.amount??null))&&
   (!('requiresShipping' in v)||v.requiresShipping===a.inventoryItem?.requiresShipping);
 }
-export async function previewMappedProduct(source,origin,mapping,read,query,{location='',fields={title:true,descriptionHtml:true,vendor:true,productType:true,seo:true,prices:true,cost:true},linkExisting:allowLink=false}={}){
+export async function previewMappedProduct(source,origin,mapping,read,query,{location='',fields={title:true,descriptionHtml:true,vendor:true,productType:true,seo:true,prices:true,cost:true},linkExisting:allowLink=false,sourceConnection}={}){
  const linkExisting=(typeof STORECLONE_TARGETED_PRODUCT_LINKS==='undefined'||STORECLONE_TARGETED_PRODUCT_LINKS)&&allowLink;
  if(!['simple','variable'].includes(source.type)||source.downloadable||!text(source.name))throw Error(translate('z7l'));
  if(!mapping?.id)throw Error(translate('z63'));
@@ -72,7 +72,18 @@ export async function previewMappedProduct(source,origin,mapping,read,query,{loc
  const patches=[],quantities=[],used=new Set(),variantBefore=[],additions=[],sourceSkus=new Set(),combos=new Set();
  const variable=source.type==='variable',attrs=list(source.attributes).filter(a=>a.variation===true),opts=list(dest.options);
  if(variable&&(!opts.length||attrs.length!==opts.length||attrs.some(a=>!opts.some(o=>o.name===a.name))))throw Error(translate('z6b'));
- const images=[];if(fields.fillImages&&dest.status==='DRAFT'&&dest.media?.nodes?.length===0){for(const i of list(source.images)){try{const url=publicHttps(i.src);if(url.origin===new URL(origin).origin&&!url.search&&!url.hash&&/\.(?:jpe?g|png|webp|gif)$/i.test(url.pathname)&&!images.some(x=>x.originalSource===url.href))images.push({originalSource:url.href,mediaContentType:'IMAGE',alt:text(i.alt).slice(0,255)})}catch{}}if(images.length>250)throw Error(translate('z66'));}
+ const images=[];
+ if(fields.fillImages&&dest.status==='DRAFT'&&dest.media?.nodes?.length===0){
+  for(const image of list(source.images)){
+   try{
+    const url=publicHttps(image.src);
+    if(url.origin!==new URL(origin).origin||url.search||url.hash||!/\.(?:jpe?g|png|webp|gif)$/i.test(url.pathname))continue;
+    const originalSource=wooUploadSource(url,sourceConnection?.url===origin?sourceConnection:undefined);
+    if(!images.some(x=>x.originalSource===originalSource))images.push({originalSource,mediaContentType:'IMAGE',alt:text(image.alt).slice(0,255)});
+   }catch{}
+  }
+  if(images.length>250)throw Error(translate('z66'));
+ }
  for(const v of raw){
   if(v.downloadable||source.type==='variable'&&v.status&&v.status!=='publish')throw Error(translate('z7o'));
   const tracked=location&&v.manage_stock===true,quantity=v.stock_quantity,signed=tracked&&quantity<0;
