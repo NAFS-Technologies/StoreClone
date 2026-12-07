@@ -37,7 +37,7 @@ function AdditionalDataAction(){
   if(view==='catalog-recovery')return <CatalogRecovery onBack={()=>setView('single-page')}/>;
   if(view==='history')return <MigrationHistory onBack={()=>setView('single-page')}/>;
   const nativeControls={open:()=>setView('customers'),openOrderPilot:()=>setView('order-pilot'),checkWrite:async()=>{
-    if(await readCustomerMigration())throw Error('Resume the saved customer migration before importing another source page.');
+    if(await readCustomerMigration())throw Error(translate('ad12'));
   },openCatalogRecovery:()=>setView('catalog-recovery'),openHistory:()=>setView('history')};
   return <NativeAdditionalContext.Provider value={nativeControls}>
    <FullMigration {...context} targeted action wooSession={wooSession} setWooSession={setWooSession}/>

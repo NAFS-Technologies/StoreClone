@@ -1,3 +1,4 @@
+import {translate} from '../../app-home/src/i18n.js';
 import {useEffect, useRef, useState} from 'preact/hooks';
 import {WooConnect} from '../../app-home/src/WooConnect.jsx';
 import {applyHistoricalOrders, parseHistoricalOrderIds, previewHistoricalOrders} from './historical-order-pilot.js';
@@ -73,7 +74,7 @@ export function HistoricalOrderPilot({identity, disabled, wooSession, setWooSess
     void work('preview', async () => {
       setReport(null);
       const result = await previewHistoricalOrders(connection, ids, {stop: () => stop.current});
-      if (result.shop.myshopifyDomain !== identity.myshopifyDomain) throw Error('The Shopify destination changed. Reopen StoreClone.');
+      if (result.shop.myshopifyDomain !== identity.myshopifyDomain) throw Error(translate('ad23'));
       if (!active.current || stop.current) return;
       setPreview(result);
       setSelected(new Set(result.rows.filter(row => row.status === 'ready').map(row => row.sourceId)));
@@ -114,23 +115,23 @@ export function HistoricalOrderPilot({identity, disabled, wooSession, setWooSess
     setProgress(null);
   }
 
-  return <s-admin-action heading="Historical order pilot">
+  return <s-admin-action heading={translate('ui11')}>
     <s-stack gap="base">
       <s-text type="strong">{identity.name} · {identity.myshopifyDomain}</s-text>
-      {disabled && <s-banner tone="warning">Finish the active catalog migration before starting an order pilot.</s-banner>}
+      {disabled && <s-banner tone="warning">{translate('ad24')}</s-banner>}
       {error && <s-banner tone="critical">{error}</s-banner>}
       {!connection ? <WooConnect disabled={disabled} source={source} setSource={setSource}
         session={wooSession} setSession={setWooSession} onConnect={value => { setConnection(value); setSource(value.url); }}/> :
         <s-text>Source {connection.url}</s-text>}
-      {connection && !preview && !report && busy !== 'apply' && <s-section heading="Orders to preview">
+      {connection && !preview && !report && busy !== 'apply' && <s-section heading={translate('ui13')}>
         <s-stack gap="small">
-          <s-text-field label="WooCommerce order IDs" details="Enter up to five IDs separated by commas or spaces."
+          <s-text-field label={translate('ui14')} details={translate('ui15')}
             value={orderIds} error={inputError} disabled={!!busy || disabled} onBlur={() => { if (orderIds.trim()) checkIds(); }}
             onInput={event => { setOrderIds(event.currentTarget.value); setInputError(''); }}/>
-          <s-button variant="primary" disabled={!!busy || disabled || !orderIds.trim()} onClick={review}>Preview selected orders</s-button>
+          <s-button variant="primary" disabled={!!busy || disabled || !orderIds.trim()} onClick={review}>{translate('ui19')}</s-button>
         </s-stack>
       </s-section>}
-      {preview && !report && <s-section heading="Review exact orders">
+      {preview && !report && <s-section heading={translate('ui16')}>
         <s-stack gap="small">
           <s-text>{preview.counts.ready} ready · {preview.counts.alreadyPresent} already in Shopify · {preview.counts.held} for review</s-text>
           {preview.rows.map(row => <s-stack gap="small" key={row.sourceId}>
@@ -153,28 +154,28 @@ export function HistoricalOrderPilot({identity, disabled, wooSession, setWooSess
           </s-stack>)}
           {selected.size > 0 && <>
             <s-banner tone="warning">Pause external order automations before importing.{preview.guestContactCaveat && ' Shopify can create a customer profile for a guest order with contact details.'}</s-banner>
-            <s-checkbox label="I confirm these orders and destination and have paused order automations" checked={confirmed}
+            <s-checkbox label={translate('ui17')} checked={confirmed}
               disabled={!!busy || disabled} onChange={event => setConfirmed(event.currentTarget.checked)}/>
             <s-button variant="primary" disabled={!confirmed || !!busy || disabled} onClick={apply}>Import {selected.size === 1 ? 'one order' : `${selected.size} orders`}</s-button>
           </>}
           <s-button disabled={!!busy} onClick={reset}>Change order IDs</s-button>
         </s-stack>
       </s-section>}
-      {report && <s-section heading="Order pilot results">
+      {report && <s-section heading={translate('ui18')}>
         <s-stack gap="small">
           {report.results.map(row => <s-stack gap="small" key={row.sourceId}>
             <s-text>WooCommerce order {row.sourceId} · {statusLabels[row.status]}</s-text>
             {row.reason && <s-text>{row.reason}</s-text>}
-            {row.id && <s-link href={`shopify:admin/orders/${row.id.split('/').at(-1)}`}>View order in Shopify</s-link>}
+            {row.id && <s-link href={`shopify:admin/orders/${row.id.split('/').at(-1)}`}>{translate('ui20')}</s-link>}
           </s-stack>)}
-          <s-button onClick={reset}>Start another preview</s-button>
+          <s-button onClick={reset}>{translate('ui21')}</s-button>
         </s-stack>
       </s-section>}
-      {busy === 'preview' && <s-text>Checking the selected orders</s-text>}
+      {busy === 'preview' && <s-text>{translate('ui22')}</s-text>}
       {busy === 'apply' && <s-text>{progress ? `${progress.done} of ${progress.total} selected orders checked` : 'Rechecking the approved orders'}</s-text>}
-      {busy && <s-button onClick={() => { stop.current = true; }}>Stop after current check</s-button>}
+      {busy && <s-button onClick={() => { stop.current = true; }}>{translate('ui23')}</s-button>}
     </s-stack>
-    <s-button slot="secondary-actions" disabled={!!busy} onClick={onBack}>Single-page migration</s-button>
+    <s-button slot="secondary-actions" disabled={!!busy} onClick={onBack}>{translate('ui24')}</s-button>
     <s-button slot="secondary-actions" disabled={busy === 'apply'} onClick={() => { stop.current = true; globalThis.shopify.close(); }}>Close</s-button>
   </s-admin-action>;
 }

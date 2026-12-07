@@ -8,8 +8,9 @@ import {mkdir,readFile,readdir,writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 import {compactAppHomeKeys} from './compact-app-home-keys.mjs';
+import {extensionLocale} from './extension-locale.mjs';
 const base=new URL('../',import.meta.url);
-const locale=await readFile(new URL('extensions/app-home/locales/en.default.json',base));
+const messages=JSON.parse(await readFile(new URL('locales/en.default.json',base),'utf8'));
 const extensions=[
  {handle:'app-home',title:'Hosted App Home',entry:'AppHome.jsx',target:'admin.app.home.render',minimumKeys:101},
  {handle:'customer-audit',title:'Customer audit action',entry:'CustomerAudit.jsx',target:'admin.customer-index.action.render',minimumKeys:0,auditOnly:true},
@@ -25,9 +26,6 @@ const extensions=[
 const emit=process.argv.includes('--emit');
 
 async function checkLocale(sourceRoot,title,minimumKeys){
- const messages=JSON.parse(locale.toString('utf8'));
- const localeBytes=Math.max(locale.length,Buffer.byteLength(JSON.stringify(JSON.stringify(messages))));
- assert.ok(localeBytes<=30*1024,title+' English locale exceeds Shopify’s 30 KB budget ('+localeBytes+' bytes)');
  const keys=new Set();
  for(const name of (await readdir(sourceRoot)).filter(f=>/\.(?:js|jsx)$/.test(f))){
   const source=await readFile(new URL(name,sourceRoot),'utf8');
@@ -37,7 +35,7 @@ async function checkLocale(sourceRoot,title,minimumKeys){
   }
  }
  assert.ok(keys.size>=minimumKeys,'Expected native locale messages to be loaded separately from the bundle');
- return {localeBytes,keys};
+ return keys;
 }
 for(const name of ['shopify.app.toml','shopify.app.gear-and-go.toml']){
  const app=await readFile(new URL(name,base),'utf8');
@@ -133,7 +131,7 @@ const experimentalRepairs=new Set(['RecordImportedPayment','ImportHistoricalFulf
 async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly,allowedMutations}){
  const root=new URL('extensions/'+handle+'/',base);
  const sourceRoot=new URL('src/',root);
- const {localeBytes,keys}=await checkLocale(sourceRoot,title,minimumKeys);
+ const keys=await checkLocale(sourceRoot,title,minimumKeys);
  const config=await readFile(new URL('shopify.extension.toml',root),'utf8');
  assert.equal(config.match(/^\s*handle\s*=\s*"([^"]+)"/m)?.[1],handle,title+' has an unexpected extension handle');
  assert.equal(config.match(/^\s*target\s*=\s*"([^"]+)"/m)?.[1],target,title+' has an unexpected extension target');
@@ -155,7 +153,7 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
    STORECLONE_TARGETED_PRODUCT_LINKS:String(handle==='targeted-product-links'),
    STORECLONE_SINGLE_PAGE:String(handle==='additional-data-action')},
   outfile,bundle:true,write:false,format:'iife',
-  ...(appHome?{alias:{'preact/jsx-runtime':fileURLToPath(new URL('scripts/preact-shared-jsx.mjs',base))}}:{}),
+  ...(appHome||handle==='additional-data-action'?{alias:{'preact/jsx-runtime':fileURLToPath(new URL('scripts/preact-shared-jsx.mjs',base))}}:{}),
   ...(appHome?{supported:{'logical-assignment':false}}:{}),
   platform:'browser',jsx:'automatic',jsxImportSource:'preact',target:'es2022',minify:true,metafile:true,sourcemap:'external',logLevel:'warning'
  });
@@ -175,6 +173,9 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
   sourceMap:{content:optimized.map,filename}
  });
  const output={code:optimizedBundle.code,map:JSON.parse(optimizedBundle.map)};
+ const locale=JSON.stringify(extensionLocale(messages,output.code,config));
+ const localeBytes=Buffer.byteLength(JSON.stringify(locale));
+ assert.ok(localeBytes<=30*1024,title+' English locale exceeds Shopify’s 30 KB budget ('+localeBytes+' bytes)');
  const {code,map}=appHome||handle==='additional-data-action'?compactAppHomeKeys(output.code,output.map):output;
  const mutations=new Set();
  for(const token of tokenizer(code,{ecmaVersion:'latest'})){
@@ -191,14 +192,14 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
  console.log(title+' bundle: '+js.length+' bytes minified, '+compressed+' bytes Brotli (64 KiB Shopify limit).');
  console.log(keys.size+' native locale messages validated ('+localeBytes+' bytes); '+(64*1024-compressed)+' bytes of bundle headroom.');
  return {dist,outfile,js,debugMap:{...map,x_storeclone_operations:documents.names},metafile:result.metafile,
-  handle,title,compressed,localeDir:handle!=='app-home'?new URL('locales/',root):null};
+  handle,title,compressed,locale,localeDir:new URL('locales/',root)};
 }
 
 const bundles=[];
 for(const extension of extensions)bundles.push(await compileExtension(extension));
 // Validate every extension before replacing any release output.
 for(const {title,compressed} of bundles)assert.ok(compressed<=64*1024,title+' bundle exceeds Shopify compressed limit');
-if(emit)for(const {dist,outfile,js,debugMap,metafile,handle,localeDir} of bundles){
+if(emit)for(const {dist,outfile,js,debugMap,metafile,handle,locale,localeDir} of bundles){
  await mkdir(dist,{recursive:true});
  if(localeDir){
   await mkdir(localeDir,{recursive:true});

@@ -74,7 +74,7 @@ function CollectionMemberPreview({members,collectionId}){
    WooCommerce product {sourceId}{shopifyId&&handle?' · '+handle:''} · {labels[state]}
   </s-text>)}
   {members.length>25&&<s-text>Showing 25 of {members.length} products.</s-text>}
-  {!!members.length&&<CsvExport label="Collection member preview" name="storeclone-collection-member-preview.csv"
+  {!!members.length&&<CsvExport label={translate('ui1')} name="storeclone-collection-member-preview.csv"
    downloadLabel="Download member preview" csv={exportCsv(members)}/>}
  </s-stack>;
 }
@@ -182,7 +182,7 @@ export function FullMigration({identity,locations=[],disabled=false,targeted:tar
  const csv=(label,rows,name,downloadLabel)=><CsvExport label={label} csv={rows} name={name} downloadLabel={downloadLabel}/>;
  const content=<>
  {!nativeAction&&<s-link slot="breadcrumb-actions" href="/migrations">{translate('rr')}</s-link>}
- {targeted&&<><s-link slot={nativeAction?undefined:'secondary-actions'} href="shopify:admin/customers">Open Customers for customer audits</s-link><s-link slot={nativeAction?undefined:'secondary-actions'} href="shopify:admin/products">Open Products to link WooCommerce products</s-link></>}
+ {targeted&&<><s-link slot={nativeAction?undefined:'secondary-actions'} href="shopify:admin/customers">{translate('ui8')}</s-link><s-link slot={nativeAction?undefined:'secondary-actions'} href="shopify:admin/products">{translate('ui9')}</s-link></>}
  {section('Destination',<><s-text type="strong">{identity.name} · {identity.myshopifyDomain}</s-text></>)}
  {disabled&&<s-banner tone="warning">{translate('z92')}</s-banner>}{error&&<s-banner tone="critical">{error}</s-banner>}
  {catalogPending&&!disabled&&<s-banner tone="warning">{translate('z2d')}</s-banner>}
@@ -194,22 +194,22 @@ export function FullMigration({identity,locations=[],disabled=false,targeted:tar
  {status&&<s-text>{status}</s-text>}</>}
  {incremental&&!cutover&&<s-banner>{translate('z2w')}</s-banner>}{cutover&&<s-banner tone="warning">{translate('z2x')}</s-banner>}
  {step==='configure'&&<>
- {section(translate('q1b'),targeted?<><s-select label={translate('q1b')} value={form.entity} disabled={locked} onChange={e=>setForm(old=>({...old,entity:e.currentTarget.value,page:'1',modifiedAfter:'',modifiedBefore:'',...(nativeAction?{exactMappedInput:'',exactRecordInput:'',exactRecordError:'',createMissingUnpublished:false,categoryId:''}:{})}))}>{Object.entries(modules).map(([k,v])=><s-option key={k} value={k}>{v}</s-option>)}</s-select>{exactProducts&&<s-text-field label="WooCommerce product IDs" details="Separate up to 25 IDs with commas or spaces. Leave blank to scan a source page." value={form.exactMappedInput??''} disabled={locked} onInput={e=>set('exactMappedInput',e.currentTarget.value)}/>}
+ {section(translate('q1b'),targeted?<><s-select label={translate('q1b')} value={form.entity} disabled={locked} onChange={e=>setForm(old=>({...old,entity:e.currentTarget.value,page:'1',modifiedAfter:'',modifiedBefore:'',...(nativeAction?{exactMappedInput:'',exactRecordInput:'',exactRecordError:'',createMissingUnpublished:false,categoryId:''}:{})}))}>{Object.entries(modules).map(([k,v])=><s-option key={k} value={k}>{v}</s-option>)}</s-select>{exactProducts&&<s-text-field label={translate('ui2')} details={translate('ui3')} value={form.exactMappedInput??''} disabled={locked} onInput={e=>set('exactMappedInput',e.currentTarget.value)}/>}
  {exactRecordType&&<s-text-area label={`WooCommerce ${exactRecordType} IDs`} details={`Separate up to ${exactRecordLimit} IDs with commas, spaces, or new lines. Leave blank to scan a source page.`}
   rows={3} value={form.exactRecordInput??''} error={form.exactRecordError} disabled={locked}
   onInput={e=>{const value=e.currentTarget.value;setForm(old=>({...old,exactRecordInput:value,exactRecordError:''}))}}/>}
  {includes('collection_merge')?<>
-  {nativeAction&&form.linkedCollectionMembers&&<s-select label="WooCommerce collection type" value={brandCollection?'brand':'category'} disabled={locked}
+  {nativeAction&&form.linkedCollectionMembers&&<s-select label={translate('ui4')} value={brandCollection?'brand':'category'} disabled={locked}
    onChange={e=>setForm(old=>({...old,collectionTermType:e.currentTarget.value,createMissingUnpublished:false,categoryId:''}))}>
    <s-option value="category">Category</s-option>
    <s-option value="brand">Brand</s-option>
   </s-select>}
-  {brandCollection?<s-text-field key="brandSlug" label="WooCommerce brand slug" value={form.brandSlug??''} disabled={locked}
+  {brandCollection?<s-text-field key="brandSlug" label={translate('ui5')} value={form.brandSlug??''} disabled={locked}
    onInput={e=>set('brandSlug',e.currentTarget.value)}/>:text('categorySlug',translate('z331'))}
-  {nativeAction&&<s-checkbox label="Add only verified members" checked={!!form.linkedCollectionMembers} disabled={locked}
+  {nativeAction&&<s-checkbox label={translate('ui6')} checked={!!form.linkedCollectionMembers} disabled={locked}
    onChange={e=>setForm(old=>({...old,linkedCollectionMembers:e.currentTarget.checked,createMissingUnpublished:false,categoryId:''}))}/>}
   {nativeAction&&form.linkedCollectionMembers&&!brandCollection&&check('createMissingUnpublished','Create missing unpublished category')}
-  {createCategory&&<s-text-field label="WooCommerce category ID" value={form.categoryId??''} disabled={locked}
+  {createCategory&&<s-text-field label={translate('ui7')} value={form.categoryId??''} disabled={locked}
    onInput={e=>set('categoryId',e.currentTarget.value)}/>}
  </>:exactInput?null:<s-number-field label={translate('z2y')} value={form.page} min={1} max={10000} disabled={locked} onInput={e=>set('page',e.currentTarget.value)}/>}</>:<><s-checkbox label={translate('z2z')} checked={initialModules.every(k=>selected.has(k))} disabled={locked} onChange={e=>set('selected',e.currentTarget.checked?[...new Set([...form.selected,...initialModules])]:form.selected.filter(k=>!initialModules.includes(k)))}/>{Object.entries(groups).map(([heading,keys])=><s-stack key={heading} gap="small"><s-heading>{heading}</s-heading>{keys.map(k=><s-checkbox key={k} label={storeModules[k]} checked={selected.has(k)} disabled={locked} onChange={e=>toggle(k,e.currentTarget.checked)}/>)}</s-stack>)}</>)}
  {section(translate('z30'),<>{!targeted&&<><s-number-field label={translate('z31')} value={form.fx} min={0.000001} disabled={locked} onInput={e=>set('fx',e.currentTarget.value)}/>{Object.entries(fieldLabels).map(([k,label])=><s-checkbox key={k} label={label} checked={form.fields[k]} disabled={locked} onChange={e=>set('fields',{...form.fields,[k]:e.currentTarget.checked})}/>)}{supportsBulkQueries&&check('bulk',translate('z32'))}{selected.has('collections')&&check("mergeCollections",translate('z33'))}</>}
@@ -248,8 +248,8 @@ export function FullMigration({identity,locations=[],disabled=false,targeted:tar
  {busy==='run'?section('Controls',<><s-button onClick={pause}>{translate('z3q')}</s-button><s-text>{!targeted&&status&&status+' · '}{translate('q1s')}</s-text></>):section('Results',<>{report&&button(showReport?'Hide report':translate('z2v'),()=>setShowReport(x=>!x))}{showReport&&report&&csv(translate('q18'),exportCsv(reportRows(report)))}{button(translate('q1q'),reset,false,true)}{!nativeAction&&<><s-link href="/additional">{translate('z3r')}</s-link><s-link href="/migrations">{translate('z3s')}</s-link></>}</>)}</>}
  </>;
  if(nativeAction)return <s-admin-action heading={translate('z28')}><s-stack gap="base">{nativeControls&&<s-stack direction="inline" gap="small">
-  <s-button disabled={!!busy||disabled} onClick={nativeControls.open}>Customer migration</s-button>
-  <s-button disabled={!!busy||disabled} onClick={nativeControls.openOrderPilot}>Historical order pilot</s-button>
+  <s-button disabled={!!busy||disabled} onClick={nativeControls.open}>{translate('ui10')}</s-button>
+  <s-button disabled={!!busy||disabled} onClick={nativeControls.openOrderPilot}>{translate('ui11')}</s-button>
   <s-button disabled={!!busy} onClick={nativeControls.openCatalogRecovery}>Catalog recovery</s-button>
   <s-button disabled={!!busy} onClick={nativeControls.openHistory}>{translate('z25')}</s-button>
  </s-stack>}{content}</s-stack><s-button slot="secondary-actions" onClick={()=>{pause();globalThis.shopify.close()}}>Close</s-button></s-admin-action>;

@@ -14,8 +14,8 @@ const MODE = 'native-customer-v1', RUN = 'full_run_v2', HISTORY = 'history_pendi
 const PAGE = 100, LEASE = 30 * 60_000, HEARTBEAT = LEASE/3, MAX_PROOF = 128 * 1024;
 const ongoing = new Set(['running','paused','interrupted']);
 const previews = new WeakMap();
-const held = () => Error('The saved customer migration evidence did not match current records.');
-const missingPin = () => Error('Close the saved customer run before starting a migration with a pinned source cohort.');
+const held = () => Error(translate('ad10'));
+const missingPin = () => Error(translate('ad11'));
 const checkStop = stop => { if (stop()) throw Error('Customer migration paused.'); };
 const stages = paired => paired ? ['customer_merge','customers'] : ['customers'];
 const optionsFor = (entity,config) => ({...(config.paired ? {pairedCustomers:true} : {}),
@@ -101,7 +101,7 @@ function fitProof(total,paired) {
   // Every full page carries two 43-character digests and a 36-character packed outcome string.
   const pageBytes = JSON.stringify([PAGE,'a'.repeat(43),'a'.repeat(36),'a'.repeat(43)]).length+1;
   if (100 + Math.max(1,Math.ceil(total/PAGE))*stages(paired).length*pageBytes > MAX_PROOF) {
-    throw Error('This customer migration is too large to checkpoint safely.');
+    throw Error(translate('ad1'));
   }
 }
 
@@ -133,7 +133,7 @@ export async function previewCustomerMigration(conn, {
   const snapshot=await readRunLedger(query), saved=savedConfig(snapshot.value);
   if (resume && (!saved || snapshot.value.report.origin!==conn.url)) throw held();
   if (resume && snapshot.value.customerCohort?.version!==CUSTOMER_COHORT_VERSION) throw missingPin();
-  if (!resume && ongoing.has(snapshot.value?.report.state)) throw Error('Finish or close the current migration before starting another.');
+  if (!resume && ongoing.has(snapshot.value?.report.state)) throw Error(translate('ad2'));
   const config=resume ? saved : {paired:paired===true,preserveCustomerDistricts:preserveCustomerDistricts===true};
   const sourceOptions={fetcher,stop,progress:cohortProgress,onRetry:onCohortRetry};
   const cohort=resume ? await recheckCustomerCohort(conn,snapshot.value.customerCohort,sourceOptions) : await pinCustomerCohort(conn,sourceOptions);
@@ -182,7 +182,7 @@ async function sameCursor(cursor,summary,runId) {
 }
 
 async function inspectCursor(lock,record) {
-  if (lock.pending) throw Error('Reconcile the previous uncertain write before resuming customer migration.');
+  if (lock.pending) throw Error(translate('ad3'));
   const active=activePage(record.report);
   if (active) {
     if (!lock.cursor?.customerProof || !await sameCursor(lock.cursor,active,record.id)) throw held();
@@ -191,12 +191,12 @@ async function inspectCursor(lock,record) {
 }
 
 export async function closeCustomerMigration(runId,{confirmed=false,query=adminQuery,now=Date.now()}={}) {
-  if (confirmed!==true) throw Error('Confirm closing the saved customer migration first.');
+  if (confirmed!==true) throw Error(translate('ad4'));
   const snapshot=await readRunLedger(query), prior=snapshot.value;
   if (!savedConfig(prior,true) || prior.id!==runId) throw held();
-  if (prior.lease && now-prior.lease.updated<LEASE) throw Error('The customer migration is running in another session.');
+  if (prior.lease && now-prior.lease.updated<LEASE) throw Error(translate('ad5'));
   const lock=await readHistoryLock(query), current=activePage(prior.report);
-  if (lock.ownerId!==snapshot.ownerId || lock.pending) throw Error('Reconcile the previous uncertain write before closing customer migration.');
+  if (lock.ownerId!==snapshot.ownerId || lock.pending) throw Error(translate('ad6'));
   if (lock.cursor && !await sameCursor(lock.cursor,current,runId)) throw held();
   if (prior.report.state==='review' && !lock.cursor) return prior.report;
   const report=prior.report.state==='review' ? prior.report : compactReport({...prior.report,state:'review',finishedAt:new Date(now).toISOString()});
@@ -207,7 +207,7 @@ export async function closeCustomerMigration(runId,{confirmed=false,query=adminQ
 async function openNative(query, preview, stop) {
   const snapshot=await readRunLedger(query), prior=snapshot.value, now=Date.now();
   if (snapshot.ownerId!==preview.ownerId || prior?.lease && now-prior.lease.updated<LEASE) throw held();
-  if (unfinished((await readState(query)).value.active)) throw Error('Finish or reconcile the current catalog migration first.');
+  if (unfinished((await readState(query)).value.active)) throw Error(translate('ad7'));
   const proofField=await readAppField(query,PROOF_KEY,'z4r');
   const history=await readHistoryLock(query);
   if (proofField.id!==snapshot.ownerId || history.ownerId!==snapshot.ownerId || history.pending) throw held();
@@ -227,7 +227,7 @@ async function openNative(query, preview, stop) {
   } else {
     if (ongoing.has(prior?.report.state)) throw held();
     if (prior?.mode===MODE && await sameCursor(history.cursor,activePage(prior.report),prior.id)) {
-      throw Error('Close the saved customer checkpoint before starting a new migration.');
+      throw Error(translate('ad8'));
     }
     const id=crypto.randomUUID();
     data=newCustomerProof(id);
@@ -316,7 +316,7 @@ export async function executeCustomerMigration(preview,conn,{
   confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false,progress=()=>{},cohortProgress=()=>{},onCohortRetry,
 }={}) {
   const approved=previews.get(preview);
-  if (confirmed!==true || !approved || conn?.url!==approved.origin) throw Error('Confirm the current customer migration preview first.');
+  if (confirmed!==true || !approved || conn?.url!==approved.origin) throw Error(translate('ad9'));
   conn=connection(conn?.url,conn?.key,conn?.secret);
   previews.delete(preview);
   const cohort=await recheckCustomerCohort(conn,approved.customerCohort,{fetcher,stop,progress:cohortProgress,onRetry:onCohortRetry});

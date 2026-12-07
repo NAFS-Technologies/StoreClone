@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/check-bundle.mjs --emit",
+    "predev": "npm run build",
     "dev": "shopify app dev",
     "predeploy": "node scripts/check-bundle.mjs --emit",
     "deploy": "shopify app deploy --no-build",

@@ -24,7 +24,9 @@ const recoveryOperationNames=JSON.parse(readFileSync('shopify-hosted/extensions/
 const discountSource=readFileSync('shopify-hosted/extensions/discount-audit/dist/discount-audit.js');
 const discountOperationNames=JSON.parse(readFileSync('shopify-hosted/extensions/discount-audit/dist/discount-audit.js.map','utf8')).x_storeclone_operations;
 assert.ok(Object.keys(operationNames).length>70);
-const translations=JSON.parse(readFileSync('shopify-hosted/extensions/app-home/locales/en.default.json','utf8'));
+const translations=Object.fromEntries(['app-home','customer-audit','customer-district-backfill','catalog-audit','targeted-product-links',
+ 'additional-data-action','order-audit','order-contact-recovery','discount-audit'].map(handle=>[handle,
+ JSON.parse(readFileSync(`shopify-hosted/extensions/${handle}/locales/en.default.json`,'utf8'))]));
 const auditHash=createHash('sha256').update(JSON.stringify(['https://source.example.com','orders',73])).digest('hex');
 const auditTag='scwoo-'+auditHash.slice(0,48);
 const orderReferenceTarget={
@@ -58,9 +60,10 @@ try{
  browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})});
  const page=await browser.newPage();
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
- await page.addInitScript(({messages,auditTag,orderReferenceTarget,customerAuditTag,secondCustomerAuditTag,districtValue,discountCases,operationNames,customerOperationNames,districtOperationNames,catalogOperationNames,targetedLinkOperationNames,additionalOperationNames,orderOperationNames,recoveryOperationNames,discountOperationNames,inlineFilename,videoFilename})=>{
+ await page.addInitScript(({translations,auditTag,orderReferenceTarget,customerAuditTag,secondCustomerAuditTag,districtValue,discountCases,operationNames,customerOperationNames,districtOperationNames,catalogOperationNames,targetedLinkOperationNames,additionalOperationNames,orderOperationNames,recoveryOperationNames,discountOperationNames,inlineFilename,videoFilename})=>{
    // This tests the compiled Preact flow with mocked Shopify host services, not
    // the visual appearance of the real extension-native Admin renderer.
+   const messages=translations[location.pathname.slice(1)]??translations['app-home'];
    const writes=[];let saved=null,digest=null,rev=0,history=null,historyDigest=null,historyRev=0,fullRun=null,fullDigest=null,fullRev=0,customer=null;
    const customerAction=location.pathname==='/customer-audit';
    const districtAction=location.pathname==='/customer-district-backfill';
@@ -1253,7 +1256,7 @@ try{
      if(url.startsWith('https://source.example.com/'))return new Response(JSON.stringify(new URL(url).pathname==='/collections.json'?{collections:[]}:{products}),{status:200,headers:{'Content-Type':'application/json'}});
      return original(input,opts);
    };
- },{messages:translations,auditTag,orderReferenceTarget,customerAuditTag,secondCustomerAuditTag,districtValue,discountCases,operationNames,customerOperationNames,districtOperationNames,catalogOperationNames,targetedLinkOperationNames,additionalOperationNames,orderOperationNames,recoveryOperationNames,discountOperationNames,inlineFilename,videoFilename});
+ },{translations,auditTag,orderReferenceTarget,customerAuditTag,secondCustomerAuditTag,districtValue,discountCases,operationNames,customerOperationNames,districtOperationNames,catalogOperationNames,targetedLinkOperationNames,additionalOperationNames,orderOperationNames,recoveryOperationNames,discountOperationNames,inlineFilename,videoFilename});
  await page.goto(base);
  const heading=async text=>page.waitForFunction(t=>document.querySelector('s-page,s-admin-action')?.getAttribute('heading')===t,text,{timeout:15000});
  const action=async text=>{const target=page.locator('s-page s-button,s-admin-action s-button').filter({hasText:text}).first();assert.equal(await target.evaluate(el=>el.disabled),false,text+' must be enabled');return target.evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,composed:true})))};

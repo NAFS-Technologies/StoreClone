@@ -1,3 +1,4 @@
+import {translate} from '../../app-home/src/i18n.js';
 import {useEffect,useRef,useState} from 'preact/hooks';
 import {WooConnect} from '../../app-home/src/WooConnect.jsx';
 import {closeCustomerMigration,customerReviewLabels,executeCustomerMigration,previewCustomerMigration,readCustomerMigration} from './customer-migration.js';
@@ -7,11 +8,11 @@ const phaseLabel=entity=>entity==='customer_merge'?'Match existing customers':'I
 function CustomerProgress({report,current}){
  if(!report)return null;
  const {modules,state}=report;
- return <s-section heading="Customer migration progress">
+ return <s-section heading={translate('ui25')}>
   <s-stack gap="small">
-   {state==='complete'&&<s-text type="strong">Customer migration complete</s-text>}
-   {(state==='paused'||state==='interrupted')&&<s-text type="strong">Customer migration paused</s-text>}
-   {state==='review'&&<s-text type="strong">Customer migration needs review</s-text>}
+   {state==='complete'&&<s-text type="strong">{translate('ui34')}</s-text>}
+   {(state==='paused'||state==='interrupted')&&<s-text type="strong">{translate('ui35')}</s-text>}
+   {state==='review'&&<s-text type="strong">{translate('ui36')}</s-text>}
    {modules?.map(row=><s-text key={row.entity}>{phaseLabel(row.entity)} · {row.processed} of {row.total} processed · {row.created} saved · {row.skipped} skipped · {row.review} for review</s-text>)}
    {current?.page&&<s-text>{current.phase==='verify'?'Rechecking':'Processing'} source page {current.page} · {current.done} of {current.total} checked</s-text>}
   </s-stack>
@@ -34,7 +35,7 @@ export function CustomerMigration({identity,disabled,wooSession,setWooSession,on
    if(!active.current)return;
    setSaved(value);setSource(value?.origin??'');
    if(value){setPaired(value.paired);setDistricts(value.preserveCustomerDistricts);}
-  },()=>{if(active.current)setError('The saved customer migration could not be read.');});
+  },()=>{if(active.current)setError(translate('ad13'));});
   return()=>{active.current=false;stop.current=true;connection.current=null;settleRead(false);};
  },[attempt]);
 
@@ -79,7 +80,7 @@ export function CustomerMigration({identity,disabled,wooSession,setWooSession,on
   running.current=true;stop.current=false;setBusy(mode);setError('');
   try{await run();}
   catch(cause){if(active.current&&(!stop.current||cause.message!=='The customer cohort check stopped.'))
-   setError(cause.message||'The customer migration could not continue.');}
+   setError(cause.message||translate('ad15'));}
   finally{running.current=false;settleRead(false);if(active.current){setBusy('');setStatus('');setPausedRead(null);}}
  }
 
@@ -99,7 +100,7 @@ export function CustomerMigration({identity,disabled,wooSession,setWooSession,on
    setPreview(null);setConfirmed(false);setStatus('Checking the source and Shopify destination');
    const next=await previewCustomerMigration(connection.current,{resume:!!saved,paired,preserveCustomerDistricts:districts,
     stop:()=>stop.current,cohortProgress,onCohortRetry});
-   if(next.target.domain!==identity.myshopifyDomain)throw Error('The Shopify destination changed. Reopen the customer migration.');
+   if(next.target.domain!==identity.myshopifyDomain)throw Error(translate('ad14'));
    if(active.current&&!stop.current)setPreview(next);
   });
  }
@@ -121,19 +122,19 @@ export function CustomerMigration({identity,disabled,wooSession,setWooSession,on
   });
  }
 
- return <s-admin-action heading="Customer migration">
+ return <s-admin-action heading={translate('ui10')}>
   <s-stack gap="base">
    <s-text type="strong">{identity.name} · {identity.myshopifyDomain}</s-text>
-   {disabled&&<s-banner tone="warning">Finish the active catalog migration before continuing.</s-banner>}
+   {disabled&&<s-banner tone="warning">{translate('ui37')}</s-banner>}
    {error&&<s-banner tone="critical">{error}</s-banner>}
-   {saved?.needsClose&&<s-banner tone="warning">Close the saved checkpoint before starting a new customer run.</s-banner>}
+   {saved?.needsClose&&<s-banner tone="warning">{translate('ui38')}</s-banner>}
    <CustomerProgress report={report??saved?.report} current={current??saved?.current}/>
    {saved===undefined&&!busy&&(error
     ? <s-button onClick={()=>{setError('');retry(n=>n+1);}}>Retry</s-button>
-    : <s-spinner accessibilityLabel="Reading customer migration history"/>)}
-   {saved&&!busy&&!connected&&(closing?<s-section heading="Close saved customer migration">
+    : <s-spinner accessibilityLabel={translate('ui26')}/>)}
+   {saved&&!busy&&!connected&&(closing?<s-section heading={translate('ui27')}>
     <s-stack gap="small">
-     <s-checkbox label="I confirm the saved run can be closed and completed records kept" checked={closeConfirmed} onChange={e=>setCloseConfirmed(e.currentTarget.checked)}/>
+     <s-checkbox label={translate('ui28')} checked={closeConfirmed} onChange={e=>setCloseConfirmed(e.currentTarget.checked)}/>
      <s-button disabled={!closeConfirmed} onClick={closeSaved}>Close saved run</s-button>
      <s-button onClick={()=>{setClosing(false);setCloseConfirmed(false);}}>Cancel</s-button>
     </s-stack>
@@ -145,13 +146,13 @@ export function CustomerMigration({identity,disabled,wooSession,setWooSession,on
    </>}
    {connected&&<s-text>Source {source}</s-text>}
    {connected&&!saved&&!preview&&busy!=='run'&&<>
-    <s-checkbox label="Match existing Shopify customers first" checked={paired} disabled={!!busy||disabled} onChange={e=>setPaired(e.currentTarget.checked)}/>
-    <s-checkbox label="Preserve WooCommerce address districts" checked={districts} disabled={!!busy||disabled} onChange={e=>setDistricts(e.currentTarget.checked)}/>
+    <s-checkbox label={translate('ui29')} checked={paired} disabled={!!busy||disabled} onChange={e=>setPaired(e.currentTarget.checked)}/>
+    <s-checkbox label={translate('ui30')} checked={districts} disabled={!!busy||disabled} onChange={e=>setDistricts(e.currentTarget.checked)}/>
    </>}
-   {connected&&!preview&&busy!=='run'&&<s-button variant="primary" disabled={!!busy||disabled} onClick={review}>Review customer migration</s-button>}
-   {preview&&<s-section heading="Review customer migration">
+   {connected&&!preview&&busy!=='run'&&<s-button variant="primary" disabled={!!busy||disabled} onClick={review}>{translate('ui31')}</s-button>}
+   {preview&&<s-section heading={translate('ui31')}>
     <s-stack gap="small">
-     <s-text>New WooCommerce registrations stay outside this run. Changes to an included customer can pause it for review.</s-text>
+     <s-text>{translate('ui39')}</s-text>
      <s-text>Source customers sharing an email or phone · {preview.contactOverlapCount}</s-text>
      {preview.counts.map(row=><s-stack key={row.entity} gap="small">
       <s-text type="strong">{phaseLabel(row.entity)} · {row.total} source customers</s-text>
@@ -161,21 +162,21 @@ export function CustomerMigration({identity,disabled,wooSession,setWooSession,on
       </>}
      </s-stack>)}
      {!saved&&preview.reviewOverlap&&preview.counts.some(row=>row.review>0)&&<s-text>Page 1 review overlap · {preview.reviewOverlap.both} in both activities · {preview.reviewOverlap.matchOnly} in matching only · {preview.reviewOverlap.importOnly} in import only</s-text>}
-     <s-checkbox label="I confirm this source and Shopify destination" checked={confirmed} onChange={e=>setConfirmed(e.currentTarget.checked)}/>
+     <s-checkbox label={translate('ui32')} checked={confirmed} onChange={e=>setConfirmed(e.currentTarget.checked)}/>
      <s-button variant="primary" disabled={!confirmed||disabled} onClick={apply}>{saved?'Resume customer migration':'Start customer migration'}</s-button>
      <s-button onClick={()=>{setPreview(null);setConfirmed(false);}}>Back</s-button>
     </s-stack>
    </s-section>}
-   {pausedRead&&<s-banner tone="warning" heading="Customer ID check paused">
+   {pausedRead&&<s-banner tone="warning" heading={translate('ui33')}>
     <s-stack gap="small">
      <s-text>{pausedRead.done} of {pausedRead.total} customer IDs checked. Retry to continue from page {pausedRead.page}.</s-text>
-     <s-button onClick={retryRead}>Retry customer ID check</s-button>
+     <s-button onClick={retryRead}>{translate('ui40')}</s-button>
     </s-stack>
    </s-banner>}
    {status&&!pausedRead&&<s-text>{status}</s-text>}
    {busy==='run'&&<s-button disabled={stop.current} onClick={pauseRun}>Pause migration</s-button>}
   </s-stack>
-  <s-button slot="secondary-actions" disabled={!!busy} onClick={onBack}>Single-page migration</s-button>
+  <s-button slot="secondary-actions" disabled={!!busy} onClick={onBack}>{translate('ui24')}</s-button>
   <s-button slot="secondary-actions" disabled={busy==='run'||busy==='close'} onClick={()=>{stop.current=true;settleRead(false);globalThis.shopify.close();}}>Close</s-button>
  </s-admin-action>;
 }

@@ -8,3 +8,4 @@ coverage/
 shopify-hosted/.shopify/
 shopify-hosted/extensions/*/dist/
 shopify-hosted/extensions/*/manifest.json
+shopify-hosted/extensions/*/locales/

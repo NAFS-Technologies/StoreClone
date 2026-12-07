@@ -1,3 +1,4 @@
+import {translate} from '../../app-home/src/i18n.js';
 import {adminQuery} from '../../app-home/src/admin.js';
 import {executeAdditional, readHistoryLock, scanAdditional, verifyAccess, verifyAdditionalSource} from '../../app-home/src/additional.js';
 import {validBangladeshDistrict} from '../../app-home/src/customer-districts.js';
@@ -11,15 +12,15 @@ const MAX_IDS=5;
 const variantGid=/^gid:\/\/shopify\/ProductVariant\/[1-9]\d*$/;
 const approvals=new WeakMap();
 const activeRun=new Set(['running','paused','interrupted']);
-const selectError=()=>Error('Enter 1 to 5 distinct numeric WooCommerce order IDs.');
-const changed=()=>Error('The selected WooCommerce orders or Shopify evidence could not be verified. Run a fresh preview.');
+const selectError=()=>Error(translate('ad22'));
+const changed=()=>Error(translate('ad21'));
 const held='This order could not be verified for import. Use the exact order audit for details.';
 const caveat='Shopify may create a customer profile when importing a guest order with an email address or phone number.';
 const readEvidence=promise=>promise.catch(()=>{throw changed();});
 
 function checkedConnection(conn) {
   try { return connection(conn?.url,conn?.key,conn?.secret); }
-  catch { throw Error('Connect the authorized WooCommerce source again.'); }
+  catch { throw Error(translate('ad16')); }
 }
 
 function exactIds(ids) {
@@ -163,7 +164,7 @@ async function ensureWritable(query, {ownerId,plan}, stop) {
   const [run,catalog,shop]=await readEvidence(Promise.all([readRunLedger(query),readState(query),verifyAccess(query,'orders')]));
   if(run.ownerId!==ownerId||catalog.ownerId!==ownerId||!sameJson(shopOf(shop),shopOf(plan.shop)))throw changed();
   if(activeRun.has(run.value?.report.state)||unfinished(catalog.value.active)){
-    throw Error('Finish or close the active migration before importing exact orders.');
+    throw Error(translate('ad17'));
   }
   checkStop(stop);
 }
@@ -172,17 +173,17 @@ export async function applyHistoricalOrders(preview, conn, {
   orderIds,confirmed=false,query=adminQuery,fetcher=fetch,stop=()=>false,progress=()=>{},
 }={}) {
   const saved=approvals.get(preview);
-  if(confirmed!==true||!saved)throw Error('Confirm the current exact order preview first.');
+  if(confirmed!==true||!saved)throw Error(translate('ad18'));
   const source=checkedConnection(conn);
-  if(saved.plan.origin!==source.url)throw Error('Confirm the current exact order preview first.');
+  if(saved.plan.origin!==source.url)throw Error(translate('ad18'));
   const ids=exactIds(orderIds), selection=new Set(ids);
-  if(ids.some(id=>!saved.ready.has(id)))throw Error('Choose ready orders from the current exact preview.');
+  if(ids.some(id=>!saved.ready.has(id)))throw Error(translate('ad19'));
   approvals.delete(preview);
   query=bindInstallation(query,saved.ownerId);
   await ensureWritable(query,saved,stop);
   const history=await readEvidence(readHistoryLock(query));
   if(history.ownerId!==saved.ownerId)throw changed();
-  if(history.pending)throw Error('Reconcile the previous uncertain write before importing exact orders.');
+  if(history.pending)throw Error(translate('ad20'));
 
   let count;
   const orderGuard=createShopifyOrderMarkerGuard({shop:saved.plan.shop,stop,verifyAtStart:false,query:async(...args)=>{

@@ -167,7 +167,7 @@ node --import ./test/helpers/hosted-runtime.mjs --test test/hosted-resume-bounda
 
 The hosted browser test exercises the packaged release bundle with mocked Shopify host services and APIs. It covers routes, selection, confirmation, checkpoints, full migration and report downloads. The separate root UI test covers the optional server implementation. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to use an existing Chromium binary.
 
-UI copy and longer diagnostics use Shopify's native `locales/en.default.json`, delivered separately from JavaScript. The bundle gate validates referenced locale keys, application configurations and the 64 KiB compressed limit. Do not import the locale JSON into runtime code.
+Edit shared UI copy and diagnostics in `shopify-hosted/locales/en.default.json`. The build emits each extension's native locale separately from JavaScript. The bundle gate validates referenced locale keys, application configurations and the 64 KiB compressed limit. Do not import the locale JSON into runtime code.
 
 For live **read-only** schema/scope verification, privately configure `STORECLONE_HOSTED_TEST_SHOP` and `STORECLONE_HOSTED_TEST_TOKEN` for an authorized development installation, then run `npm run preflight:hosted`. Never put tokens in source control or chat. This check does not execute imports.
 

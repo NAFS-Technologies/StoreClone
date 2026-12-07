@@ -2,7 +2,7 @@ import {adminQuery, readOrderCatalog} from '../../app-home/src/admin.js';
 import {readHistoryLock, writeHistoryLock} from '../../app-home/src/additional.js';
 import {verifyWooSkuOwners} from '../../app-home/src/renamed-product-link.js';
 import {fingerprint, positiveId, sameJson} from '../../app-home/src/values.js';
-import {connection, wooProductKey, wooRead} from '../../app-home/src/woo.js';
+import {connection, wooPages, wooProductKey, wooRead} from '../../app-home/src/woo.js';
 import {catalogSourceMarker, shopifyVariantOptionKey, sourceVariantOptionKey} from '../../catalog-audit/src/compare-catalog-audit.js';
 import {readStockTrackingEvidence} from '../../catalog-audit/src/stock-tracking-evidence.js';
 import {readWooCatalogAudit} from '../../catalog-audit/src/woo-catalog-audit.js';
@@ -12,6 +12,12 @@ const OWNERS=`query StoreCloneDuplicateTrackingOwners($q:String!) {
   shop{id myshopifyDomain}
   currentAppInstallation{id}
   productVariants(first:20,query:$q){nodes{id sku product{id}} pageInfo{hasNextPage}}
+}`;
+const VARIANT_LINK=`query StoreCloneLinkedVariantSource($id:ID!) {
+  shop{id myshopifyDomain}
+  currentAppInstallation{id}
+  productVariant(id:$id){id sku product{id}
+    metafield(namespace:"$app",key:"storeclone_source_identity"){type value compareDigest}}
 }`;
 const ENABLE=`mutation StoreCloneEnableDuplicateTracking($id:ID!,$input:InventoryItemInput!) {
   inventoryItemUpdate(id:$id,input:$input){inventoryItem{id tracked} userErrors{field}}
@@ -55,25 +61,52 @@ async function scopeFor(query,id){
   return {shop:{id:shop.id,myshopifyDomain:shop.myshopifyDomain},installation:app.id,location:{id,name:location.name}};
 }
 
-async function sourceFor(conn,input,variant,{fetcher,stop}){
+async function duplicateVariantSource(conn,scope,parent,variant,matches,{query,read,stop}){
+  if(parent.raw.type!=='variable')throw Error(changed);
+  const {shop,currentAppInstallation,productVariant}=await query(VARIANT_LINK,{id:variant.id});
+  const binding=productVariant?.metafield;
+  if(!sameJson(shop,scope.shop)||currentAppInstallation?.id!==scope.installation||
+     productVariant?.id!==variant.id||productVariant.sku!==variant.sku||productVariant.product?.id!==variant.product.id||
+     binding?.type!=='json'||typeof binding.value!=='string'||!digest.test(binding.compareDigest??''))throw Error(changed);
+  const identity=JSON.parse(binding.value);
+  if(!Array.isArray(identity)||identity.length!==3||identity[0]!==conn.url||identity[1]!=='woo:'+parent.id)throw Error(changed);
+  const row=matches.find(({id})=>identity[2]==='woo:'+id);
+  if(!row)throw Error(changed);
+  const owners=await wooPages(async(path,params)=>{
+    const page=await read(path,params);
+    const expectedRows=Math.min(params.per_page,matches.length-(params.page-1)*params.per_page);
+    if(page.total!==String(matches.length)||page.pages!==String(Math.ceil(matches.length/params.per_page))||
+       page.body?.length!==expectedRows)throw Error(changed);
+    return page;
+  },'products',{cap:matches.length,stop,params:{sku:variant.sku,status:'any',context:'edit',_fields:'id,parent_id,sku'}});
+  const ids=new Set(matches.map(({id})=>id));
+  if(owners.length!==ids.size||owners.some(owner=>owner.parent_id!==parent.id||
+    owner.sku!==variant.sku||!ids.has(owner.id)))throw Error(changed);
+  return {row,binding:{digest:binding.compareDigest,owners:owners.map(({id})=>id)}};
+}
+
+async function sourceFor(conn,input,variant,scope,{query,fetcher,stop}){
   const audit=await readWooCatalogAudit(conn,{productIds:[input.wooProductId],fetcher,stop});
   const [parent]=audit.products, sku=variant.sku;
   if(!sku||sku.trim()!==sku||sku==='0'||sku.length>100||/[,\p{Cc}\p{Cs}]/u.test(sku)||
      audit.products.length!==1||parent?.id!==input.wooProductId||parent.raw.status!=='publish'||parent.variationEvidence!=='verified')throw Error(changed);
   const matches=parent.variants.filter(row=>typeof row.raw.sku==='string'&&row.raw.sku.trim().toLowerCase()===sku.toLowerCase());
-  const [row]=matches,raw=row?.raw,stock=row?.stock;
+  const read=wooRead(conn,fetcher);
+  const duplicate=matches.length>1?await duplicateVariantSource(conn,scope,parent,variant,matches,{query,read,stop}):null;
+  const row=duplicate?.row??matches[0],raw=row?.raw,stock=row?.stock;
   const quantity=stock?.quantity;
-  if(matches.length!==1||!positiveId(row?.id)||raw.sku!==sku||raw.status!=='publish'||raw.virtual!==false||raw.downloadable===true||
+  if(!positiveId(row?.id)||raw.sku!==sku||raw.status!=='publish'||raw.virtual!==false||raw.downloadable===true||
      raw.manage_stock!==true||stock.tracked!==true||!Number.isSafeInteger(quantity)||Math.abs(quantity)>1e9)throw Error(changed);
   const stocked=quantity>0;
   if(stocked ? stock.status!=='instock'||!stock.policy :
      stock.status!=='outofstock'||stock.policy!=='DENY'||(raw.backorders??parent.raw.backorders)!=='no')throw Error(changed);
   const optionKey=sourceVariantOptionKey(row);
   if(!optionKey||shopifyVariantOptionKey(variant)!==optionKey)throw Error(changed);
-  await verifyWooSkuOwners(wooRead(conn,fetcher),[{id:row.id,parent_id:parent.raw.type==='variable'?parent.id:0,sku}],stop,{allStatuses:true});
+  if(!duplicate)await verifyWooSkuOwners(read,[{id:row.id,parent_id:parent.raw.type==='variable'?parent.id:0,sku}],stop,{allStatuses:true});
   // Retain the saved identity for pending sold-out repairs.
   return {id:row.id,sku,quantity:quantity===0?0:quantity,optionKey,
-    revision:raw.date_modified_gmt??parent.raw.date_modified_gmt??null,...(stocked?{policy:stock.policy}:{})};
+    revision:raw.date_modified_gmt??parent.raw.date_modified_gmt??null,...(stocked?{policy:stock.policy}:{}),
+    ...(duplicate?{variantBinding:duplicate.binding}:{})};
 }
 
 async function verifyLink(conn,scope,variant,sourceId,expectedPolicy,query){
@@ -127,11 +160,12 @@ async function observe(conn,input,{query,fetcher,stop}){
   const scope=await scopeFor(query,input.locationId);
   const variants=()=>readStockTrackingEvidence(scope.shop,[input.shopifyVariantId],{query,stop});
   const native=(await variants()).get(input.shopifyVariantId);
-  const source=await sourceFor(conn,input,native,{fetcher,stop});
+  const source=await sourceFor(conn,input,native,scope,{query,fetcher,stop});
   await verifyLink(conn,scope,native,input.wooProductId,source.policy??'DENY',query);
   const latest=(await variants()).get(input.shopifyVariantId);
   if(!sameJson(native,latest)||!sameJson(scope,await scopeFor(query,input.locationId)))throw Error(changed);
   const {phase,available,selected,otherLevels}=stockState(native,scope.location,source.quantity);
+  if(source.variantBinding&&phase!=='quantity'&&phase!=='complete')throw Error(changed);
   const item=native.inventoryItem.id;
   const token=await fingerprint([conn.url,input,scope,source,native.product,item]);
   const other=await fingerprint(otherLevels);
