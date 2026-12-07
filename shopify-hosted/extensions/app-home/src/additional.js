@@ -885,19 +885,20 @@ async function orderMoneyCheck(query,id){
  return order;
 }
 async function cancelImportedUnpaid(query,id){
- // Only called for a newly created unpaid order, or after the development-store
- // lifecycle guard verifies a matched imported order. Never void an authorization.
+ // The development lifecycle guard first verifies an existing imported order.
  const current=await orderMoneyCheck(query,id);
- if(current.cancelledAt||current.transactions.length||cents(current.totalReceivedSet.shopMoney.amount)!==0||cents(current.totalRefundedSet.shopMoney.amount)!==0||current.displayFinancialStatus!=='PENDING')throw Error(translate('zt'));
+ if(current.cancelledAt||!noCancellationPayments(current)||current.displayFinancialStatus!=='PENDING')throw Error(translate('zt'));
  const {orderCancel:r}=await query('mutation ImportUnpaidCancellation($id:ID!){orderCancel(orderId:$id,reason:OTHER,refundMethod:{originalPaymentMethodsRefund:false},restock:false,notifyCustomer:false,staffNote:"Imported unpaid WooCommerce cancellation; original date in order attributes."){job{id done} orderCancelUserErrors{code field}}}',{id});
  if(r?.orderCancelUserErrors?.length||!r?.job?.id)throw Error(translate('zu'));
  for(let i=0;i<20;i++){
   const a=await orderMoneyCheck(query,id);
-  if(a.cancelledAt){if(cents(a.totalReceivedSet.shopMoney.amount)!==0||cents(a.totalRefundedSet.shopMoney.amount)!==0)throw Error(translate('zv'));return a;}
+  if(a.cancelledAt){if(!noCancellationPayments(a))throw Error(translate('zv'));return a;}
   await sleep(500);
  }
  throw Error(translate('zw'));
 }
+const noCancellationPayments=order=>!order.transactions.length&&!order.refunds.length&&
+ cents(order.totalReceivedSet.shopMoney.amount)===0&&cents(order.totalRefundedSet.shopMoney.amount)===0;
 function orderMatchInput(p,sourceId,origin){
  const {input}=p;
  return {tag:input.sourceIdentifier||input.tags[0],sourceId,origin,orderNumber:input.customAttributes?.find(a=>a.key==='WooCommerce order number')?.value,processedAt:input.processedAt,expectedTotal:p.expectedTotal,currency:input.currency,email:p.mail,phone:input.phone||input.shippingAddress?.phone};
@@ -1409,6 +1410,8 @@ async function action(plan,row,query,fetcher,preview){
    throw review(difference);
   }
   if(match.status==='review')throw review(translate('z1f'));
+  // Shopify cannot recreate the original cancellation date and may add an empty refund.
+  if(p.cancellation)throw review(translate('z59'));
   // orderCreate dates the Refund at import time even with backdated transactions.
   if(p.expectedRefund)throw review(translate('z5l'));
   if((p.expectedDiscount||p.couponCodes?.length)&&!p.input.discountCode)throw review(translate('z1e'));
@@ -1454,7 +1457,7 @@ async function action(plan,row,query,fetcher,preview){
    if(customerWitnessTarget&&guest?.id&&(actual.customer!==null||!actual.tags?.includes(detachedGuestTag)))throw Error(translate('z11'));
    if(customerWitnessTarget&&plan.options?.exactOrderPilot&&
       (actual.sourceIdentifier!==tag||!actual.tags?.includes(tag)||!orderSourceMatch(actual,tag)))throw Error(translate('zx'));
-   if(!orderMatches({...p,cancellation:false},actual)||order.closedAt&&Date.parse(order.closedAt)!==Date.parse(actual.closedAt))throw Error(translate('z1g'));
+   if(!orderMatches(p,actual)||order.closedAt&&Date.parse(order.closedAt)!==Date.parse(actual.closedAt))throw Error(translate('z1g'));
    if(!orderTransactionsMatch(order,actual))throw Error(translate('z1h'));
    if(!auditFieldsMatch(orderDetailChecks(order,actual)))throw Error(translate('z1g'));
    const linked=actual.customer?.id??null;
@@ -1462,7 +1465,6 @@ async function action(plan,row,query,fetcher,preview){
    const expectedCustomer=!customer&&linked?(await historicalCustomerMatch(p,plan.origin,query,linked)).id:customer;
    if(linked!==expectedCustomer)throw Error(translate('z1g'));
    if(!await orderAmountsMatch(actual,p.input,lines,query,p.couponCodes,undefined,p.lineNetTotals))throw Error(translate('z1g'));
-   if(p.cancellation)await cancelImportedUnpaid(query,result.id);
    return result;
   };
  }

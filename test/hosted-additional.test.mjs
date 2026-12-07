@@ -559,6 +559,28 @@ test('historical order normalization preserves totals, dates and excludes refund
  assert.throws(()=>normalizeOrder({...order,refunds:[{id:1,total:'-10.00'}]},'scwoo-demo','BDT'),/reconciliation/);
  assert.throws(()=>normalizeOrder({...order,total:'101.00'},'scwoo-demo','BDT'),/reconcile/);
 });
+test('historical unpaid cancellations hold before creating a Shopify order',async()=>{
+ const m=mock(),productId='gid://shopify/Product/1';
+ const canceled={...order,status:'cancelled',customer_id:0,billing:{},date_paid_gmt:null,date_completed_gmt:null,
+  total:'90.00',total_tax:'0.00',discount_total:'10.00',coupon_lines:[{code:'SOURCE10',discount:'10.00'}],
+  line_items:[{...order.line_items[0],total:'90.00',total_tax:'0.00'}]};
+ const marker=JSON.stringify([conn.url,'woo:1']);
+ const query=(q,v)=>q.startsWith('query ProductHandles')?{products:{nodes:[
+  {id:productId,handle:'product',metafield:{value:marker}}],pageInfo:{hasNextPage:false}}}:m.query(q,v);
+ const fetcher=(url,options)=>source(new URL(url).pathname.endsWith('/products')?
+  [{id:1,name:'Product',slug:'product',sku:'S1',type:'simple',virtual:false}]:[canceled])(url,options);
+ const preview=await scanAdditional(conn,{entity:'orders',authorized:true,crossCheck:true,options:{terminalOrders:true}},query,fetcher);
+ assert.match(preview.records[0].issue,/Cancelled, failed, refunded or custom-status orders need reconciliation/);
+ const payload=normalizeOrder(canceled,'scwoo-'+'a'.repeat(48),'BDT',{terminal:true});
+ assert.ok(payload.input.discountCode);
+ const plan={entity:'orders',shop,origin:conn.url,mapping:new Map([[marker,{id:productId,orderParent:{sku:'S1',virtual:false}}]]),
+  records:[{token:'a'.repeat(64),position:1,payload}]};
+ const [result]=await executeAdditional(plan,{query,confirmed:true});
+ assert.equal(result.status,'review');
+ assert.equal(result.reason,preview.records[0].issue);
+ assert.equal(m.writes,0);
+ assert.equal(m.stored?.pending??null,null);
+});
 test('historical order writes bypass inventory and receipts, preserve historical transactions and avoid repeated writes',async()=>{
  const m=mock(),payload=normalizeOrder({...order,customer_id:0,billing:{}},'scwoo-'+'a'.repeat(48),'BDT');
  const plan={entity:'orders',shop,origin:conn.url,mapping:new Map([[JSON.stringify([conn.url,'woo:1']),{id:'gid://shopify/Product/1',orderParent:{sku:'S1',virtual:false}}]]),records:[{token:'a'.repeat(64),position:1,payload}]};
