@@ -127,6 +127,22 @@ test('exact coupon readback holds a lost source expiry timestamp',async()=>{
  assert.ok(m.pending());
 });
 
+test('coupon previews hold AutomateWoo attribution before applying ordinary coupons',async()=>{
+ const m=fixture();
+ m.source[0].meta_data=[{id:1,key:'_is_aw_coupon',value:'1'}];
+ m.source[1].meta_data=[{id:2,key:'_aw_workflow_id',value:'12'},{id:3,key:'_aw_customer_id',value:'34'}];
+ m.source[2].meta_data=[{id:4,key:'_wc_gla_sync_status',value:'not-synced'}];
+ for(const plan of [await m.preview([101,102,103],{options:{}}),await m.preview([101,102,103])]){
+  assert.ok(plan.records[0].issue);
+  assert.ok(plan.records[1].issue);
+  assert.ok(plan.records[2].payload&&!plan.records[2].issue);
+ }
+ const plan=await m.preview([101,102,103]);
+ const outcomes=await m.apply(plan);
+ assert.deepEqual(outcomes.map(row=>row.status),['review','review','created']);
+ assert.deepEqual(m.writes.map(input=>input.code),[m.source[2].code]);
+});
+
 test('exact coupon previews hold non-owned, changed, and case-folded duplicate codes',async()=>{
  const m=fixture();
  await m.existing(m.source[0],{linked:false});

@@ -169,6 +169,8 @@ export function normalizeCoupon(c,currency,sourceCurrency,mapping){
   const products=rows(c.product_ids),collections=rows(c.product_categories);
   // Never broaden exclusions, mixed scopes, email restrictions or prior usage.
   if(!['percent','fixed_cart','fixed_product'].includes(c.discount_type)||c.free_shipping||c.exclude_sale_items||c.individual_use===false||['excluded_product_ids','excluded_product_categories','email_restrictions'].some(k=>rows(c[k]).length)||Number(c.maximum_amount)>0||Number(c.limit_usage_to_x_items)>0||Number(c.usage_count)>0||Number(c.usage_limit_per_user)>1||products.length&&collections.length)throw Error(translate('z5o'));
+  // AutomateWoo attribution needs the original campaign and buyer rules.
+  if(rows(c.meta_data).some(m=>/^_(is_aw_coupon|aw_(customer|workflow|workflow_log)_id)$/.test(m?.key)))throw Error(translate('z5o'));
   if((products.length||collections.length)&&(!mapping||products.length!==rows(mapping.productIds).length||collections.length!==rows(mapping.collectionIds).length||products.length>250||collections.length>250))throw Error(translate('z5p'));
   if(c.discount_type==='fixed_cart'&&(products.length||collections.length))throw Error(translate('z5q'));
   const code=text(c.code,100),value=cents(c.amount);

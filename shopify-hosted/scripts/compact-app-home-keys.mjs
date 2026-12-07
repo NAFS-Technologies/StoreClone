@@ -18,8 +18,8 @@ const sharedNames=[
  'defaultPhoneNumber getDerivedStateFromProps fields billingAddress addresses refund_archive label blogHandle'
 ].join(' ').split(' ');
 const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ$_';
-// Pool the two longer nullish expressions without changing their types.
-const nullishValues=[['void 0','Ω'],['null','Δ']];
+// Pool repeated expressions without changing their JavaScript types.
+const constantsToPool=[['void 0','Ω'],['null','Δ'],['!0','Θ'],['!1','Λ']];
 const parseOptions={ecmaVersion:'latest'};
 
 function walk(node,visit,parent){
@@ -42,9 +42,10 @@ function internableKey(node,parent){
  if(isStringExpression(node,parent))return node.value;
 }
 
-function nullishValue(node){
+function constantValue(node){
  if(node.type==='Literal'&&node.value===null)return 'null';
  if(node.type==='UnaryExpression'&&node.operator==='void'&&node.argument.type==='Literal'&&node.argument.value===0)return 'void 0';
+ if(node.type==='UnaryExpression'&&node.operator==='!'&&node.argument.type==='Literal'&&(node.argument.value===0||node.argument.value===1))return '!'+node.argument.value;
 }
 
 function compactMap(map,edits){
@@ -83,20 +84,20 @@ export function compactAppHomeKeys(code,map){
  if(!aliases.size)return {code,map};
  const offset=body.body.find(node=>!node.directive)?.start;
  if(offset===undefined)return {code,map};
- const nullishAliases=new Map(nullishValues.filter(([,alias])=>!names.has(alias)));
- const usedNullish=new Set();
+ const constantAliases=new Map(constantsToPool.filter(([,alias])=>!names.has(alias)));
+ const usedConstants=new Set();
  const updates=[];
  const replace=(start,end,text)=>updates.push({start,end,text});
  walk(ast,(node,parent)=>{
   const alias=aliases.get(internableKey(node,parent));
   if(!alias){
    if(parent?.type==='UnaryExpression'&&parent.operator==='delete')return;
-   const value=nullishValue(node),name=nullishAliases.get(value);
+   const value=constantValue(node),name=constantAliases.get(value);
    if(name){
     const {start,end}=node;
     const before=/[$\w]/.test(code[start-1])?' ':'',after=/[$\w]/.test(code[end])?' ':'';
     replace(start,end,before+name+after);
-    usedNullish.add(value);
+    usedConstants.add(value);
    }
    return;
   }
@@ -114,7 +115,7 @@ export function compactAppHomeKeys(code,map){
  });
  const aliasNames=[...aliases.values()],aliasKeys=[...aliases.keys()];
  const declaration='const ['+aliasNames.join(',')+']='+JSON.stringify(aliasKeys.join('|'))+'.split("|");';
- const constants=[...nullishAliases].filter(([value])=>usedNullish.has(value));
+ const constants=[...constantAliases].filter(([value])=>usedConstants.has(value));
  const constantsDeclaration=constants.length?'const '+constants.map(([value,name])=>name+'='+value).join(',')+';':'';
  const edits=[{start:offset,end:offset,text:declaration+constantsDeclaration},...updates.sort((a,b)=>a.start-b.start)];
  let cursor=0;
@@ -138,7 +139,7 @@ export function compactAppHomeKeys(code,map){
  assert.equal(init.callee.property.name,'split');
  assert.deepEqual(init.arguments.map(node=>node.value),['|']);
  assert.deepEqual(init.callee.object.value.split('|'),aliasKeys);
- const nullish=new Map();
+ const originalConstants=new Map();
  if(constants.length){
   const [declaration]=bindings.splice(first,1);
   assert.equal(declaration.kind,'const');
@@ -146,13 +147,13 @@ export function compactAppHomeKeys(code,map){
   for(const [index,{id,init}] of declaration.declarations.entries()){
    const [value,name]=constants[index];
    assert.equal(id.name,name);
-   assert.equal(nullishValue(init),value);
-   nullish.set(name,init);
+   assert.equal(constantValue(init),value);
+   originalConstants.set(name,init);
   }
  }
  walk(roundTrip,node=>{
-  if(node.type==='Identifier'&&nullish.has(node.name)){
-   const original=nullish.get(node.name);
+  if(node.type==='Identifier'&&originalConstants.has(node.name)){
+   const original=originalConstants.get(node.name);
    delete node.name;
    Object.assign(node,original);
    return;
