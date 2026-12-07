@@ -1,6 +1,7 @@
 import {batches,decodeTitleEntities,list,text,sameJson as same} from './values.js';
 import {translate} from './i18n.js';
 import {publicHttps,descriptionHtml,normalizedCatalogTitle} from './catalog.js';
+import {inventoryQuantities} from './catalog-audit.js';
 import {sourceSeo,metadata} from './fidelity.js';
 import {wooInventoryPolicy,wooPages,wooProductKey} from './woo.js';
 import {linkSourceIdentity,readOrderCatalog,variantBarcodeValues} from './admin.js';
@@ -34,23 +35,9 @@ export function scalarPatch(p){
  return {title:p.name,descriptionHtml:descriptionHtml(p.description||p.short_description),vendor:decodeTitleEntities(text(list(p.brands)[0]?.name)),productType:text(list(p.categories)[0]?.name),...(seo?{seo}:{})};
 }
 const PRODUCT='query CutoverProduct($id:ID!){product(id:$id){id handle status updatedAt title descriptionHtml vendor productType options{id name} media(first:1){nodes{id}} seo{title description} metafield(namespace:"$app",key:"storeclone_source_identity"){value} variants(first:250){nodes{id sku barcode price compareAtPrice inventoryPolicy selectedOptions{name value} inventoryItem{id tracked requiresShipping unitCost{amount}}} pageInfo{hasNextPage}}}}';
-const LEVEL='query CutoverStock($ids:[ID!]!,$location:ID!){nodes(ids:$ids){... on InventoryItem{id tracked inventoryLevel(locationId:$location){quantities(names:["available"]){name quantity}}}}}';
 function verifyIdentity(p,origin,sourceId){
  let marker;try{marker=JSON.parse(p?.metafield?.value)}catch{}
  if(!p?.id||!same(marker,[origin,'woo:'+sourceId]))throw Error(translate('z60'));
-}
-async function inventoryQuantities(query,rows){
- const quantities=[];
- for(const batch of batches(rows,50)){
-  const ids=batch.map(row=>row.inventoryItemId);
-  const {nodes}=await query(LEVEL,{ids,location:batch[0].locationId});
-  for(const [index,id] of ids.entries()){
-   const item=nodes?.[index],q=item?.inventoryLevel?.quantities?.find(x=>x.name==='available')?.quantity;
-   if(!item?.tracked||item.id!==id||!Number.isSafeInteger(q))throw Error(translate('z61'));
-   quantities.push(q);
-  }
- }
- return quantities;
 }
 const stockChanges=rows=>rows.filter(q=>q.quantity!==q.changeFromQuantity);
 function variantMatches(v,a){

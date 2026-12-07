@@ -435,6 +435,44 @@ test('product audit distinguishes verified gallery and variant associations from
  assert.deepEqual((await auditProduct(row,productId,query)).issues,['variant image identity unverified','product image identity unverified']);
 });
 
+test('product audit batches available inventory by location and detects missing stock evidence',async()=>{
+ const warehouse='gid://shopify/Location/1',secondary='gid://shopify/Location/2';
+ const items=Array.from({length:51},(_,index)=>{
+  const value=String(index);
+  const id='gid://shopify/InventoryItem/'+(index+1);
+  const quantities=[{locationId:warehouse,name:'available',quantity:index}];
+  if(index===0)quantities.push({locationId:secondary,name:'available',quantity:5});
+  return {id,value,quantities};
+ });
+ const row={input:{variants:items.map(({value,quantities})=>({
+  price:'10',optionValues:[{optionName:'Shade',name:value}],inventoryQuantities:quantities
+ }))}};
+ const variants=items.map(({id,value})=>({
+  price:'10',selectedOptions:[{name:'Shade',value}],inventoryItem:{id}
+ }));
+ const calls=[];
+ let missing=false;
+ const query=async (operation,variables)=>{
+  if(operation.startsWith('query FullProductAudit')){
+   const page=variables.after?connectionPage(variants.slice(50)):{
+    nodes:variants.slice(0,50),pageInfo:{hasNextPage:true,endCursor:'next'}
+   };
+   return {product:{id:productId,updatedAt:'stock-audit',variants:page}};
+  }
+  assert.match(operation,/^query CutoverStock/);
+  const {ids,location}=variables;
+  calls.push([location,ids.length]);
+  return {nodes:ids.map(id=>{
+   const quantity=items.find(item=>item.id===id).quantities.find(q=>q.locationId===location).quantity;
+   return missing&&location===secondary?null:{id,tracked:true,inventoryLevel:{quantities:[{name:'available',quantity}]}};
+  })};
+ };
+ assert.deepEqual((await auditProduct(row,productId,query)).issues,[]);
+ assert.deepEqual(calls,[[warehouse,50],[warehouse,1],[secondary,1]]);
+ missing=true;
+ assert.deepEqual((await auditProduct(row,productId,query)).issues,['inventory quantity differs']);
+});
+
 test('collection audit distinguishes additive extras and missing source members, and checks image identity',async()=>{
  const extra='gid://shopify/Product/2',cover={id:'gid://shopify/Image/1',url:'https://cdn.example.com/cover.jpg',altText:'Cover'};
  const row={input:{handle:'collection',image:{src:cover.url,altText:cover.altText}}};
