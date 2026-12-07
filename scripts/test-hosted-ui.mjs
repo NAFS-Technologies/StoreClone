@@ -460,6 +460,7 @@ try{
          data={shop:auditShop,nodes:[orderReferenceTarget]};
        }
        else if(orderAction&&query.startsWith('query StoreCloneOrderReferenceCensus')){
+         if(variables.first!==250||variables.after!==null)throw Error('Unexpected Shopify order reference page');
          data={shop:auditShop,orders:{nodes:[referenceOrder],pageInfo:{hasNextPage:false,endCursor:null}}};
        }
        else if(orderAction&&query.startsWith('query StoreCloneOrderReferenceLines')){
@@ -467,11 +468,11 @@ try{
          data={shop:auditShop,nodes:[{__typename:'Order',...referenceOrder,lineItems:{nodes:referenceLines,pageInfo:{hasNextPage:false,endCursor:null}}}]};
        }
        else if((orderAction||isOrderAuditFixture())&&query.startsWith('query StoreCloneOrderIndexPage')){
-         if(variables.first!==110||variables.filter!==null)throw Error('Unexpected Shopify historical order page');
+         if(variables.first!==250||variables.after!==null)throw Error('Unexpected Shopify historical order page');
          data={shop:auditShop,orders:{nodes:[indexedOrder],pageInfo:{hasNextPage:false}}};
        }
        else if(isOrderAuditFixture()&&query.startsWith('query StoreCloneOrderMarkerPage')){
-         if(variables.first!==110||variables.filter!==null)throw Error('Unexpected Shopify marker page');
+         if(variables.first!==250||variables.after!==null)throw Error('Unexpected Shopify marker page');
          const {id,updatedAt,name,sourceIdentifier,tags}=indexedOrder;
          data={shop:auditShop,orders:closedPage([{id,updatedAt,name,sourceIdentifier,tags}])};
        }

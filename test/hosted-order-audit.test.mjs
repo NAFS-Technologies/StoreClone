@@ -502,7 +502,7 @@ test('a proven Shopify marker with conflicting order detail stays in review', as
       currentAppInstallation:{id:'gid://shopify/AppInstallation/3',accessScopes:permissions},
     };
     assert.match(document,/^query StoreCloneOrderIndexPage/);
-    assert.deepEqual(variables,{first:110,filter:null});
+    assert.deepEqual(variables,{first:250,after:null});
     return {shop:indexedShop,orders:{nodes:indexed,pageInfo:{hasNextPage:false}}};
   };
   const reviewPage = ({rows}) => rows.map(({id}) => {

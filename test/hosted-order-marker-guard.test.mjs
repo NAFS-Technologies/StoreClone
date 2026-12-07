@@ -5,7 +5,7 @@ import {previewFullStore,executeFullStore} from '../shopify-hosted/extensions/ap
 import {fingerprint} from '../shopify-hosted/extensions/app-home/src/values.js';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
 import {createShopifyOrderMarkerGuard} from '../shopify-hosted/extensions/app-home/src/shopify-order-markers.js';
-import {shopifyOrderIndexFixture} from './helpers/shopify-order-index-fixture.mjs';
+import {shopifyOrderCursorPage,shopifyOrderIndexFixture} from './helpers/shopify-order-index-fixture.mjs';
 
 const conn=connection('https://guard-fixture.example.com','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
 const source={
@@ -23,31 +23,32 @@ const sourceFetcher=rows=>async url=>new URL(url).pathname.endsWith('woocommerce
  ? Response.json({value:'BDT'})
  : Response.json(rows,{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':'1'}});
 
-test('native order pages can reorder results within a verified numeric ID boundary',async()=>{
+test('native cursor pages can mix ID ranges and vary display order between passes',async()=>{
  const tag='scwoo-'+'a'.repeat(48);
- const rows=Array.from({length:113},(_,index)=>{
+ const rows=Array.from({length:253},(_,index)=>{
   const number=index+98;
   return {id:'gid://shopify/Order/'+number,name:'#'+number,updatedAt:'2026-12-01T10:00:00Z',
-   sourceIdentifier:index===112?tag:null,tags:[]};
+   sourceIdentifier:index===0?tag:null,tags:[]};
  });
+ const nativeOrder=[...rows.slice(1),rows[0]],cursors=[];
  let counts=0,duplicate=false;
  const query=async(document,variables)=>{
   if(document.includes('StoreCloneOrderIndexCount')){
    counts++;
    return {shop,ordersCount:{count:rows.length,precision:'EXACT'},currentAppInstallation:installation};
   }
-  const lower=variables.filter?Number(variables.filter.split('>').at(-1)):0;
-  assert.ok([0,207].includes(lower));
-  const remaining=rows.filter(row=>Number(row.id.split('/').at(-1))>lower);
-  const nodes=remaining.slice(0,variables.first);
+  assert.equal(variables.first,250);
+  cursors.push(variables.after);
+  const {nodes,pageInfo}=shopifyOrderCursorPage(nativeOrder,variables);
   if(counts===1)nodes.reverse();else nodes.push(nodes.shift());
-  if(duplicate&&lower)nodes[0]=nodes[1];
-  return {shop,orders:{nodes,pageInfo:{hasNextPage:remaining.length>nodes.length}}};
+  if(duplicate&&variables.after!==null)nodes[0]=nativeOrder[10];
+  return {shop,orders:{nodes,pageInfo}};
  };
  const guard=()=>createShopifyOrderMarkerGuard({shop,query,stop:()=>false});
- assert.deepEqual(await guard().lookup(tag,'210',210),{owner:rows.at(-1).id,numberCandidate:true});
+ assert.deepEqual(await guard().lookup(tag,'98',98),{owner:rows[0].id,numberCandidate:true});
+ assert.deepEqual(cursors,[null,'shopify-test-cursor:250',null,'shopify-test-cursor:250']);
  duplicate=true;
- await assert.rejects(guard().lookup(tag,'210',210),/did not advance/);
+ await assert.rejects(guard().lookup(tag,'98',98),/repeated or returned an invalid historical order ID/);
 });
 
 test('historical order imports hold when the native census cannot prove an order is new',async t=>{

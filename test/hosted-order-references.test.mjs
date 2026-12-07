@@ -6,6 +6,7 @@ import {
   prepareShopifyOrderLineReferenceCsv,
   prepareShopifyOrderReferenceCsv,
 } from '../shopify-hosted/extensions/order-audit/src/shopify-order-references.js';
+import {shopifyOrderCursorPage} from './helpers/shopify-order-index-fixture.mjs';
 
 const gid = (type, id) => `gid://shopify/${type}/${id}`;
 const shop = {id: gid('Shop', 1), myshopifyDomain: 'order-reference-fixture.myshopify.com', currencyCode: 'BDT'};
@@ -87,13 +88,14 @@ function fixture(alter = data => data) {
         currentAppInstallation: {id: gid('AppInstallation', 7), accessScopes: ['read_orders', 'read_all_orders'].map(handle => ({handle}))},
       };
     } else if (name === 'StoreCloneOrderReferenceCensus') {
-      const {first, filter} = variables;
-      const eligible = filter ? orders.filter(row => BigInt(row.id.split('/').at(-1)) > BigInt(filter.slice(4))) : orders;
+      assert.match(document, /after:\$after/);
+      assert.match(document, /\bendCursor\b/);
+      const {nodes, pageInfo} = shopifyOrderCursorPage(orders, variables);
       data = {
         shop,
         orders: {
-          nodes: eligible.slice(0, first).map(({id, updatedAt}) => ({id, updatedAt})),
-          pageInfo: {hasNextPage: eligible.length > first},
+          nodes: nodes.map(({id, updatedAt}) => ({id, updatedAt})),
+          pageInfo,
         },
       };
     } else if (name === 'StoreCloneOrderReferenceLines') {

@@ -3,6 +3,7 @@ import test from 'node:test';
 import {parse} from 'graphql';
 import {fingerprint} from '../shopify-hosted/extensions/app-home/src/values.js';
 import * as orderIndex from '../shopify-hosted/extensions/order-audit/src/shopify-order-index.js';
+import {shopifyOrderCursorPage} from './helpers/shopify-order-index-fixture.mjs';
 
 const {loadShopifyOrderIndex} = orderIndex;
 
@@ -36,9 +37,9 @@ function fixture(orders, alter = data => data) {
     }
     assert.equal(name, 'StoreCloneOrderIndexPage');
     assert.match(document, /sortKey:ID/);
-    const {first, filter} = variables;
-    const remaining = filter ? orders.filter(row => BigInt(row.id.split('/').at(-1)) > BigInt(filter.slice(4))) : orders;
-    return alter({shop, orders: {nodes: remaining.slice(0, first), pageInfo: {hasNextPage: remaining.length > first}}}, name, calls);
+    assert.match(document, /after:\$after/);
+    assert.match(document, /\bendCursor\b/);
+    return alter({shop, orders: shopifyOrderCursorPage(orders, variables)}, name, calls);
   };
   return {query, calls};
 }
@@ -82,12 +83,14 @@ test('requires details on invalid Woo input or unusable Shopify candidate eviden
   assert.equal(await fallback.hasCandidate(source(500)), true);
 });
 
-test('reads ascending exact Shopify IDs by keyset without converting them to numbers', async () => {
-  const ids = Array.from({length: 111}, (_, i) => 9007199254740990n + BigInt(i));
+test('reads large Shopify IDs across native cursor pages without converting them to numbers', async () => {
+  const ids = Array.from({length: 251}, (_, i) => 9007199254740990n + BigInt(i));
   const {query, calls} = fixture(ids.map(id => order(id)));
   const index = await loadShopifyOrderIndex({query, shop, origin});
   assert.equal(index.count, ids.length);
-  assert.deepEqual(calls.filter(call => call.variables).map(call => call.variables.filter), [null, `id:>${ids[109]}`]);
+  assert.deepEqual(calls.filter(call => call.variables).map(call => call.variables), [
+    {first: 250, after: null}, {first: 250, after: 'shopify-test-cursor:250'},
+  ]);
   assert.equal(await index.verify(), index.fingerprint);
   assert.equal(calls.filter(call => call.variables).length, 4);
 });
@@ -104,7 +107,23 @@ test('rejects ambiguous counts, lost access, missing pages, and wrong destinatio
     await assert.rejects(loadShopifyOrderIndex({query, shop, origin}), error);
   });
   const {query} = fixture([order(12), order(12)]);
-  await assert.rejects(loadShopifyOrderIndex({query, shop, origin}), /did not advance/);
+  await assert.rejects(loadShopifyOrderIndex({query, shop, origin}), /repeated or returned an invalid historical order ID/);
+});
+
+test('rejects missing and repeated continuation cursors on otherwise complete pages', async t => {
+  const orders = Array.from({length: 501}, (_, i) => order(i+1));
+  for (const fault of ['missing', 'repeated']) await t.test(fault, async () => {
+    const {query, calls} = fixture(orders, (data, name, calls) => {
+      if (name !== 'StoreCloneOrderIndexPage') return data;
+      const {after} = calls.at(-1).variables;
+      if (fault === 'missing') delete data.orders.pageInfo.endCursor;
+      else if (after !== null) data.orders.pageInfo.endCursor = after;
+      return data;
+    });
+    await assert.rejects(loadShopifyOrderIndex({query, shop, origin}), /historical order pagination returned an invalid cursor/);
+    assert.deepEqual(calls.filter(call => call.variables).map(call => call.variables.after),
+      fault === 'missing' ? [null] : [null, 'shopify-test-cursor:250']);
+  });
 });
 
 test('rechecks the exact destination fingerprint and supports cancellation', async () => {

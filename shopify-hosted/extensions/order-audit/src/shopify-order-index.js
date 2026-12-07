@@ -7,20 +7,20 @@ import {batches, fingerprint, positiveId, utf8} from '../../app-home/src/values.
 const SHOP = 'query StoreCloneOrderIdentityShop{shop{id myshopifyDomain currencyCode}}';
 const EXPORT_FILENAME = 'storeclone-shopify-order-identities';
 const FILE_BYTES = 512 * 1024;
-const ORDERS = `query StoreCloneOrderIndexPage($first:Int!,$filter:String) {
+const ORDERS = `query StoreCloneOrderIndexPage($first:Int!,$after:String) {
   shop{id myshopifyDomain currencyCode}
-  orders(first:$first,sortKey:ID,query:$filter){
+  orders(first:$first,after:$after,sortKey:ID){
     nodes{
       id updatedAt name sourceIdentifier tags processedAt
       totalPriceSet{shopMoney{amount currencyCode} presentmentMoney{amount currencyCode}}
       currentTotalPriceSet{shopMoney{amount currencyCode} presentmentMoney{amount currencyCode}}
     }
-    pageInfo{hasNextPage}
+    pageInfo{hasNextPage endCursor}
   }
 }`;
-const REFERENCES = `query StoreCloneOrderReferenceCensus($first:Int!,$filter:String) {
+const REFERENCES = `query StoreCloneOrderReferenceCensus($first:Int!,$after:String) {
   shop{id myshopifyDomain currencyCode}
-  orders(first:$first,sortKey:ID,query:$filter){nodes{id updatedAt} pageInfo{hasNextPage}}
+  orders(first:$first,after:$after,sortKey:ID){nodes{id updatedAt} pageInfo{hasNextPage endCursor}}
 }`;
 const OWN_TAG = /^scwoo-[a-f0-9]{48}$/;
 const CURRENCY = /^(?:[A-Z]{3}|USDC)$/;

@@ -3,11 +3,11 @@ import {orderNumberKey, orderSourceTagPattern} from './order-reconcile.js';
 
 // App Home reports these failures through its existing order review message.
 const detailedErrors = typeof STORECLONE_APP_HOME==='undefined'||!STORECLONE_APP_HOME;
-const PAGE = `query StoreCloneOrderMarkerPage($first:Int!,$filter:String){
+const PAGE = `query StoreCloneOrderMarkerPage($first:Int!,$after:String){
   shop{id myshopifyDomain currencyCode}
-  orders(first:$first,sortKey:ID,query:$filter){
+  orders(first:$first,after:$after,sortKey:ID){
     nodes{id updatedAt name sourceIdentifier tags}
-    pageInfo{hasNextPage}
+    pageInfo{hasNextPage endCursor}
   }
 }`;
 
