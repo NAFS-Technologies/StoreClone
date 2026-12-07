@@ -142,7 +142,8 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
  const outfile=fileURLToPath(new URL(filename,dist));
  const appHome=handle==='app-home';
  const initializer=appHome?'init':'(...args)=>init(...args)';
- const properties=appHome?propertyAlphabet.slice(0,-2):propertyAlphabet;
+ const identifiers=appHome?identifierAlphabet.slice(0,-2):identifierAlphabet;
+ const properties=appHome?propertyAlphabet.slice(0,-4):propertyAlphabet;
  const mangledProperties=appHome?[...privateProperties,'windowProof']:privateProperties;
  // Register the same Remote DOM target and preserve the Admin runtime syntax.
  const result=await build({
@@ -168,7 +169,7 @@ async function compileExtension({handle,title,entry,target,minimumKeys,auditOnly
  const optimizedBundle=await minify({[filename]:optimized.code},{
   ecma:2022,toplevel:true,compress:{...compress,reduce_funcs:true,...(appHome?{passes:4}:{})},format:{quote_style:2},
   mangle:{
-   nth_identifier:{get:index=>bundleIdentifier(index,identifierAlphabet)},
+   nth_identifier:{get:index=>bundleIdentifier(index,identifiers)},
    properties:{nth_identifier:{get:index=>bundleIdentifier(index,properties)},regex:new RegExp('^(?:'+mangledProperties.join('|')+')$')}
   },
   sourceMap:{content:optimized.map,filename}

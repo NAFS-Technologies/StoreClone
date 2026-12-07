@@ -78,7 +78,7 @@ export function compactAppHomeKeys(code,map){
   if(weights.has(key))weights.set(key,weights.get(key)+key.length-3);
  });
  // Keeping low-weight names literal reduces the Brotli payload.
- const aliases=new Map([...weights].filter(([,weight])=>weight>=40)
+ const aliases=new Map([...weights].filter(([,weight])=>weight>=55)
   .sort((a,b)=>b[1]-a[1]).map(([key],index)=>[key,candidates[index]]));
  if(!aliases.size)return {code,map};
  const offset=body.body.find(node=>!node.directive)?.start;
