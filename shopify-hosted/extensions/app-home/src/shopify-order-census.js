@@ -54,6 +54,11 @@ export async function scanShopifyOrderPages({query, shop, stop, progress = () =>
     if (!Array.isArray(orders?.nodes) || orders.nodes.length !== size || orders.pageInfo?.hasNextPage !== (scanned + size < total)) {
       throw Error(detailedErrors?'Shopify returned an incomplete historical order page.':undefined);
     }
+    // In Admin actions, normalize rows returned out of ID order. The range and
+    // exact cardinality checks still catch skipped IDs and repeated boundaries.
+    if(typeof STORECLONE_APP_HOME==='undefined'||!STORECLONE_APP_HOME){
+      orders.nodes.sort((a,b)=>a.id.length-b.id.length||(a.id<b.id?-1:1));
+    }
     for (const row of orders.nodes) {
       const next = typeof row?.id === 'string' && row.id.match(ORDER_ID)?.[1];
       if (!next || next.length < last.length || (next.length === last.length && next <= last)) {

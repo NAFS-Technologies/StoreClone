@@ -4,6 +4,7 @@ import {scanAdditional,executeAdditional} from '../shopify-hosted/extensions/app
 import {previewFullStore,executeFullStore} from '../shopify-hosted/extensions/app-home/src/full-store.js';
 import {fingerprint} from '../shopify-hosted/extensions/app-home/src/values.js';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
+import {createShopifyOrderMarkerGuard} from '../shopify-hosted/extensions/app-home/src/shopify-order-markers.js';
 import {shopifyOrderIndexFixture} from './helpers/shopify-order-index-fixture.mjs';
 
 const conn=connection('https://guard-fixture.example.com','ck_'+'a'.repeat(40),'cs_'+'b'.repeat(40));
@@ -21,6 +22,33 @@ const page=nodes=>({nodes,pageInfo:{hasNextPage:false}});
 const sourceFetcher=rows=>async url=>new URL(url).pathname.endsWith('woocommerce_currency')
  ? Response.json({value:'BDT'})
  : Response.json(rows,{headers:{'X-WP-Total':String(rows.length),'X-WP-TotalPages':'1'}});
+
+test('native order pages can reorder results within a verified numeric ID boundary',async()=>{
+ const tag='scwoo-'+'a'.repeat(48);
+ const rows=Array.from({length:113},(_,index)=>{
+  const number=index+98;
+  return {id:'gid://shopify/Order/'+number,name:'#'+number,updatedAt:'2026-12-01T10:00:00Z',
+   sourceIdentifier:index===112?tag:null,tags:[]};
+ });
+ let counts=0,duplicate=false;
+ const query=async(document,variables)=>{
+  if(document.includes('StoreCloneOrderIndexCount')){
+   counts++;
+   return {shop,ordersCount:{count:rows.length,precision:'EXACT'},currentAppInstallation:installation};
+  }
+  const lower=variables.filter?Number(variables.filter.split('>').at(-1)):0;
+  assert.ok([0,207].includes(lower));
+  const remaining=rows.filter(row=>Number(row.id.split('/').at(-1))>lower);
+  const nodes=remaining.slice(0,variables.first);
+  if(counts===1)nodes.reverse();else nodes.push(nodes.shift());
+  if(duplicate&&lower)nodes[0]=nodes[1];
+  return {shop,orders:{nodes,pageInfo:{hasNextPage:remaining.length>nodes.length}}};
+ };
+ const guard=()=>createShopifyOrderMarkerGuard({shop,query,stop:()=>false});
+ assert.deepEqual(await guard().lookup(tag,'210',210),{owner:rows.at(-1).id,numberCandidate:true});
+ duplicate=true;
+ await assert.rejects(guard().lookup(tag,'210',210),/did not advance/);
+});
 
 test('historical order imports hold when the native census cannot prove an order is new',async t=>{
  const tag='scwoo-'+(await fingerprint([conn.url,'orders',source.id])).slice(0,48);
