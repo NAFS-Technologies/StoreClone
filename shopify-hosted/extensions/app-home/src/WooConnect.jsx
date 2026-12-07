@@ -87,7 +87,7 @@ export function WooConnect({disabled,source,setSource,resume,session,setSession,
     });
   }
 
-  const password = (label,value,update) => <s-text-field label={translate(label)} type="password" value={value} disabled={locked} onInput={e=>update(e.currentTarget.value)}/>;
+  const password = (label,value,update) => <s-password-field label={translate(label)} value={value} disabled={locked} onInput={e=>update(e.currentTarget.value)}/>;
   const button = (label,onClick,off=false) => <s-button disabled={locked||off} onClick={onClick}>{translate(label)}</s-button>;
   if(snapshot===undefined)return <s-spinner accessibilityLabel={translate('yy23')}/>;
   return <>

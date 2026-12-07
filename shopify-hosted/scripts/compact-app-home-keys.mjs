@@ -15,7 +15,7 @@ const sharedNames=[
  'userErrors shippingAddress destination productType options test sourceProductCount source previousPageFingerprint omittedExceptions',
  'orderSourceFingerprint orderAuditFingerprint modifiedBefore reviewBaseline compareDigest description updateFields mergeCollections checked vendor',
  'date_modified_gmt inventoryQuantities appliesOncePerCustomer productVariants fromEntries processedAt customAttributes pageDependencyFingerprint',
- 'defaultPhoneNumber getDerivedStateFromProps fields billingAddress addresses refund_archive label blogHandle contentType'
+ 'defaultPhoneNumber getDerivedStateFromProps fields billingAddress addresses refund_archive label blogHandle'
 ].join(' ').split(' ');
 const alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZ$_';
 // Pool the two longer nullish expressions without changing their types.

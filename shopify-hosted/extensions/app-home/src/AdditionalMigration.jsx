@@ -35,7 +35,7 @@ export function AdditionalMigration({identity,locations=[],disabled=false}){
   finally{running.current=false;if(alive.current){setPlan(null);setConfirmed(false);setBusy(false);void refresh()}}
  }
  async function release(){if(running.current||!unlock||locked)return;setBusy(true);try{await clearHistoryLock(undefined,true);setUnlock(false);await refresh()}catch(e){setError(e.message)}finally{setBusy(false)}}
- const input=(label,v,set,type)=> <s-text-field label={label} value={v} type={type} disabled={locked} onInput={e=>{set(value(e));reset()}}/>;
+ const input=(label,v,set,Field='s-text-field')=> <Field label={label} value={v} disabled={locked} onInput={e=>{set(value(e));reset()}}/>;
  const check=(label,v,set)=><s-checkbox label={label} checked={v} disabled={locked} onChange={e=>{set(checked(e));reset()}}/>;
  return <s-page heading="Additional WooCommerce data">
   <s-link slot="breadcrumb-actions" href="/full-migration">Full migration</s-link>
@@ -44,7 +44,7 @@ export function AdditionalMigration({identity,locations=[],disabled=false}){
   {pending&&<s-banner tone="critical" heading="Uncertain previous write"><s-stack gap="base"><s-paragraph>Inspect the destination and close other sessions. Checkpoint {pending.token.slice(0,16)}. Clearing it does not undo or retry writes.</s-paragraph><s-checkbox label="I inspected the previous write and closed other sessions" checked={unlock} disabled={locked} onChange={e=>setUnlock(checked(e))}/><s-button disabled={locked||!unlock} onClick={release}>Clear checkpoint after reconciliation</s-button></s-stack></s-banner>}
   <s-section heading="Source and data"><s-stack gap="base">
    {input('WooCommerce installation URL',source,setSource)}
-   {input('Read-only consumer key',key,setKey,'password')}{input('Consumer secret',secret,setSecret,'password')}
+   {input('Read-only consumer key',key,setKey,'s-password-field')}{input('Consumer secret',secret,setSecret,'s-password-field')}
    <s-select label="Data to migrate" value={entity} disabled={locked} onChange={e=>{setEntity(value(e));setPage('1');setAfter('');setBefore('');setAuthorized(false);reset()}}>{Object.entries(modules).map(([k,v])=><s-option key={k} value={k}>{v}</s-option>)}</s-select>
    {windowed&&<>{input('Modified after (UTC)',after,setAfter)}{input('Modified before (UTC)',before,setBefore)}</>}
    {entity==='posts'&&input('Existing Shopify blog handle',blog,setBlog)}
