@@ -599,6 +599,14 @@ try{
        else if((query.startsWith('query ReadAppField')&&variables.key==='history_pending_v1'))data={currentAppInstallation:{id:'gid://shopify/AppInstallation/1',metafield:history?{value:JSON.stringify(history),compareDigest:historyDigest}:null}};
        else if((query.startsWith('mutation WriteAppField')&&variables.fields[0].key==='history_pending_v1')){const f=variables.fields[0];if(f.compareDigest!==historyDigest)throw Error('History checkpoint mismatch');history=JSON.parse(f.value);historyDigest='h'+(++historyRev);data={metafieldsSet:{metafields:[{compareDigest:historyDigest}],userErrors:[]}}}
        else if(query.startsWith('query HistoryCustomer'))data={customers:{nodes:variables.q.includes(customerAuditTag)&&customerAction?[customerAuditProfile]:customer?[customer]:[],pageInfo:{hasNextPage:false}}};
+       else if(query.startsWith('query ExactHistoricalGuestContacts')){
+        const owner = customer ? {id:customer.id} : null;
+        const email = customer?.defaultEmailAddress?.emailAddress?.trim().toLowerCase();
+        const phone = customer?.defaultPhoneNumber?.phoneNumber;
+        data = {};
+        if(variables.hasEmail) data.emailOwner = email === variables.email ? owner : null;
+        if(variables.hasPhone) data.phoneOwner = phone === variables.phone ? owner : null;
+       }
        else if(query.startsWith('query MergeCustomer'))data={customer:variables.id===customerAuditProfile.id?customerAuditProfile:customer};
        else if(districtAction&&query.startsWith('query WooBulkCustomerLatest'))data={customers:closedPage([{id:districtProfiles[1].id}])};
        else if(districtAction&&query.startsWith('query WooBulkCustomerCount')){

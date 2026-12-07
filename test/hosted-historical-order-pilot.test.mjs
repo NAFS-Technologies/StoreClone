@@ -21,7 +21,7 @@ const sourceOrder=id=>({id,number:String(id),customer_id:0,currency:'BDT',status
  line_items:[{id:50+id,name:'Fixture item',sku:'PILOT',quantity:1,total:'10.00',subtotal:'10.00',total_tax:'0.00',product_id:8,variation_id:0}],
  shipping_lines:[],fee_lines:[],refunds:[]});
 
-function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},atFinalScope=()=>{},badReadback=false,missingMarker=false}={}) {
+function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},atFinalScope=()=>{},badReadback=false,missingMarker=false,exactGuestOwners,guestRestore}={}) {
  const orders=[41,42,43].map(sourceOrder), destination=[], fields=new Map(), calls=[], reads=[], creates=[];
  const product={id:8,name:'Fixture item',slug:'fixture',sku:'PILOT',type:'simple',virtual:false};
  const variation={id:87,sku:'PILOT',attributes:[{name:'Shade',option:'Sample'}],virtual:false};
@@ -41,6 +41,13 @@ function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},atFinalScope=()=>
   if(op==='OrderDuplicateIdentity')return {orders:page(destination.filter(row=>vars.q.includes(row.sourceIdentifier)))};
   if(op==='OrderDuplicateLegacy')return {orders:page([])};
   if(op==='HistoryCustomer')return {customers:page(Array.isArray(customer)?customer:customer?[customer]:[])};
+  if(op==='ExactHistoricalGuestContacts'){
+   if(exactGuestOwners)return exactGuestOwners;
+   const holders=Array.isArray(customer)?customer:customer?[customer]:[];
+   const email=holders.find(row=>row.defaultEmailAddress?.emailAddress?.trim().toLowerCase()===vars.email);
+   const phone=holders.find(row=>row.defaultPhoneNumber?.phoneNumber===vars.phone);
+   return {emailOwner:email?{id:email.id}:null,phoneOwner:phone?{id:phone.id}:null};
+  }
   if(op==='MergeCustomer')return {customer:structuredClone(customer)};
   if(op==='HistoryVariants')return {product:{id:productId,hasOnlyDefaultVariant:product.type==='simple',metafield:{value:JSON.stringify([conn.url,'woo:8'])},
    variants:page([{id:variantId,sku:product.sku,inventoryItem:{requiresShipping:true},
@@ -79,6 +86,14 @@ function fixture({confirm=()=>{},sourceReply,afterClaim=()=>{},atFinalScope=()=>
    order.email=customer.defaultEmailAddress.emailAddress.trim().toLowerCase();
    order.phone=customer.defaultPhoneNumber.phoneNumber.replace(/[ ().-]/g,'');
    return {orderCustomerSet:{order,userErrors:[]}};
+  }
+  if(op==='RestoreImportedOrderContact'){
+   const order=destination.find(row=>row.id===vars.input.id);
+   assert.deepEqual(Object.keys(vars.input),['id','email','phone']);
+   assert.equal(order.customer,null);
+   Object.assign(order,{email:vars.input.email,phone:vars.input.phone});
+   guestRestore?.(order);
+   return {orderUpdate:{order:{id:order.id},userErrors:[]}};
   }
   if(op==='ImportedOrderMoney'||op==='OrderLineAudit')return {order:destination.find(row=>row.id===vars.id)};
   assert.fail('Unexpected operation '+op);
@@ -457,13 +472,94 @@ test('matched registered buyer contacts preserve distinct historical recipient n
  assert.equal(run.creates.length,1);
 });
 
-test('recipient-name mismatch still holds with weak contacts, guest identities or conflicting owners',async t=>{
+const guestPhone='+8801812345678';
+const guestHolder=()=>({id:'gid://shopify/Customer/19',firstName:'Existing',lastName:'Account',tags:[],
+ defaultEmailAddress:{emailAddress:email},defaultPhoneNumber:{phoneNumber:guestPhone},addressesV2:page([])});
+const guestAddress={first_name:'Historic',last_name:'Recipient',address_1:'Historical Road',country:'BD',email,phone:'01812345678'};
+
+test('exact guest orders restore contact only on the detached order and keep the unique holder unchanged',async t=>{
+ for(const mode of ['email and phone','email only','phone only'])await t.test(mode,async()=>{
+  const run=fixture(),holder=guestHolder();
+  if(mode==='email only')holder.defaultPhoneNumber=null;
+  if(mode==='phone only')holder.defaultEmailAddress=null;
+  run.customer=holder;
+  const unchanged=structuredClone(holder);
+  run.orders[0].billing={...guestAddress};
+  const preview=await run.preview([41]);
+  assert.equal(preview.rows[0].status,'ready');
+  assert.equal(preview.guestContactCaveat,undefined);
+  assert.equal(run.creates.length,0);
+  assert.equal((await run.apply(preview,[41])).results[0].status,'created');
+  assert.equal(run.creates.length,1);
+  const [creation]=run.creates;
+  assert.equal(creation.order.email,undefined);
+  assert.equal(creation.order.phone,undefined);
+  assert.equal(creation.order.customer,undefined);
+  assert.deepEqual(creation.options,{inventoryBehaviour:'BYPASS',sendReceipt:false,sendFulfillmentReceipt:false});
+  assert.equal(run.calls.filter(op=>op==='RestoreImportedOrderContact').length,1);
+  assert.equal(run.calls.includes('LinkImportedOrderCustomer'),false);
+  const [order]=run.destination;
+  assert.equal(order.customer,null);
+  assert.equal(order.email,email);
+  assert.equal(order.phone,guestPhone);
+  assert.deepEqual(order.billingAddress,{firstName:'Historic',lastName:'Recipient',address1:'Historical Road',countryCode:'BD',phone:guestPhone});
+  assert.deepEqual(holder,unchanged);
+  assert.equal((await run.preview([41])).rows[0].status,'already_present');
+  order.customer={id:holder.id};
+  assert.equal((await run.preview([41])).rows[0].status,'held');
+  assert.equal(run.creates.length,1);
+ });
+});
+
+test('exact guest orders hold conflicting or incomplete holder proof before creation',async t=>{
+ const holderId=guestHolder().id;
+ for(const [mode,configure] of [
+  ['split identifiers',()=>fixture({exactGuestOwners:{emailOwner:{id:holderId},phoneOwner:{id:'gid://shopify/Customer/20'}}})],
+  ['incomplete exact lookup',()=>fixture({exactGuestOwners:{emailOwner:{id:holderId}}})],
+  ['incomplete profile',()=>fixture()],
+ ])await t.test(mode,async()=>{
+  const run=configure(),holder=guestHolder();
+  if(mode==='incomplete profile')holder.addressesV2.pageInfo.hasNextPage=true;
+  run.customer=holder;
+  run.orders[0].billing={...guestAddress};
+  assert.equal((await run.preview([41])).rows[0].status,'held');
+  assert.equal(run.creates.length,0);
+  assert.equal(run.fields.size,0);
+ });
+});
+
+test('an unexpected customer on detached guest readback keeps the history claim',async()=>{
+ const holder=guestHolder();
+ const run=fixture({guestRestore:order=>{order.customer={id:holder.id};}});
+ run.customer=holder;
+ run.orders[0].billing={...guestAddress};
+ const preview=await run.preview([41]);
+ assert.equal(preview.rows[0].status,'ready');
+ assert.equal((await run.apply(preview,[41])).results[0].status,'held');
+ assert.equal(JSON.parse(run.fields.get('history_pending_v1').value).pending.entity,'orders');
+ assert.equal((await run.preview([41])).rows[0].status,'held');
+ assert.equal(run.creates.length,1);
+});
+
+test('a detached guest holder changed under the claim prevents order creation',async()=>{
+ const holder=guestHolder();
+ const run=fixture({afterClaim:()=>{holder.lastName='Changed';}});
+ run.customer=holder;
+ run.orders[0].billing={...guestAddress};
+ const preview=await run.preview([41]);
+ assert.equal(preview.rows[0].status,'ready');
+ assert.equal((await run.apply(preview,[41])).results[0].status,'held');
+ assert.equal(JSON.parse(run.fields.get('history_pending_v1').value).pending,null);
+ assert.equal(run.creates.length,0);
+ assert.equal(run.calls.includes('RestoreImportedOrderContact'),false);
+});
+
+test('recipient-name mismatch still holds with weak contacts or conflicting registered owners',async t=>{
  for(const [label,change] of [
   ['buyer phone differs',(_,buyer)=>{buyer.defaultPhoneNumber.phoneNumber='+8801812345679';}],
   ['buyer email differs',(_,buyer)=>{buyer.defaultEmailAddress.emailAddress='different@example.com';}],
   ['buyer phone missing despite matching shipping phone',source=>{delete source.billing.phone;}],
   ['buyer email missing',source=>{delete source.billing.email;}],
-  ['guest',source=>{source.customer_id=0;}],
   ['source marker missing',(_,buyer)=>{buyer.tags=[];}],
   ['multiple matching owners',(_,buyer)=>[buyer,{...buyer,id:'gid://shopify/Customer/20'}]],
  ])await t.test(label,async()=>{

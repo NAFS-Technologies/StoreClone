@@ -920,7 +920,10 @@ async function auditOrderDifference(plan,p,actual,tag,query,checks,details,conta
  const amountsMatch=await orderAmountsMatch(actual,p.input,comparable,query,p.couponCodes,checks,p.lineNetTotals).catch(()=>false);
  if(mapped&&check('line_items_match',amountsMatch))return difference;
  const guestContactUnverified=!p.sourceCustomerId&&contact&&(contact.buyerEmail||contact.buyerPhone||contact.shippingPhone);
- const customer=guestContactUnverified?null:await historicalCustomerMatch(p,plan.origin,query,actual.customer?.id,contact).catch(()=>null);
+ const guestPilot=customerWitnessTarget&&plan.options?.exactOrderPilot&&p.sourceCustomerId===null&&
+  (actual.tags?.includes(detachedGuestTag)||actual.customer===null&&hasGuestPostalContact(p.input));
+ const customer=guestContactUnverified?null:await (guestPilot?historicalGuestContact(p,query).then(proof=>proof?{id:null}:null):
+  historicalCustomerMatch(p,plan.origin,query,actual.customer?.id,contact)).catch(()=>null);
  const linked=Object.hasOwn(actual,'customer')&&(actual.customer?.id??null)===customer?.id;
  check('customer_link_match',linked,translate('z11'));
  if(p.sourceCustomerId){
@@ -1060,6 +1063,30 @@ async function historicalCustomerMatch(p,origin,query,knownGuest,contact,checks)
  const customer=await findCustomer(query,contact?.buyerEmail?undefined:p.mail,tag,phone,tag?undefined:knownGuest,checks);
  if(p.sourceCustomerId&&!customer)throw Error(translate('z10'));
  return {id:customer?.id??null,tag,proof:customer?.proof};
+}
+const detachedGuestTag='storeclone-guest-detached';
+const hasGuestPostalContact=({email,phone,billingAddress,shippingAddress})=>!!((email||phone)&&(billingAddress||shippingAddress));
+async function historicalGuestContact(p,query){
+ if(!hasGuestPostalContact(p.input))return null;
+ const {email,phone}=p.input;
+ const matches=row=>email&&row?.defaultEmailAddress?.emailAddress?.trim().toLowerCase()===email||
+  phone&&normalizedPhone(row?.defaultPhoneNumber?.phoneNumber)===phone;
+ const {customers}=await query('query HistoryCustomer($q:String!){customers(first:10,query:$q){nodes{id tags defaultEmailAddress{emailAddress} defaultPhoneNumber{phoneNumber}} pageInfo{hasNextPage}}}',
+  {q:[email&&'email:'+quote(email),phone&&'phone:'+quote(phone)].filter(Boolean).join(' OR ')});
+ const {nodes,pageInfo}=customers??{};
+ if(!Array.isArray(nodes)||pageInfo?.hasNextPage!==false||nodes.length>1)throw review(CUSTOMER_REVIEW);
+ const [holder]=nodes;
+ const id=holder?.id??null;
+ if(nodes.length&&(!/^gid:\/\/shopify\/Customer\/[1-9]\d*$/.test(id??'')||!matches(holder)))throw review(CUSTOMER_REVIEW);
+ const {emailOwner,phoneOwner}=await query('query ExactHistoricalGuestContacts($email:String!,$phone:String!,$hasEmail:Boolean!,$hasPhone:Boolean!){emailOwner:customerByIdentifier(identifier:{emailAddress:$email}) @include(if:$hasEmail){id} phoneOwner:customerByIdentifier(identifier:{phoneNumber:$phone}) @include(if:$hasPhone){id}}',
+  {email:email||'',phone:phone||'',hasEmail:!!email,hasPhone:!!phone});
+ const consistent=(contact,owner)=>!contact||owner===null||id!==null&&owner?.id===id;
+ if(!consistent(email,emailOwner)||!consistent(phone,phoneOwner)||id&&
+  !(email&&emailOwner?.id===id||phone&&phoneOwner?.id===id))throw review(CUSTOMER_REVIEW);
+ if(!id)return {id};
+ const profile=await readCustomerProfile(id,query),state=orderCustomerState(profile);
+ if(profile?.id!==id||!state||!matches(profile))throw review(CUSTOMER_REVIEW);
+ return {id,state};
 }
 async function historicalCustomer(p,origin,query,checks){
  const {id,tag,proof}=await historicalCustomerMatch(p,origin,query,undefined,undefined,checks);
@@ -1358,12 +1385,13 @@ async function action(plan,row,query,fetcher,preview){
   // orderCreate dates the Refund at import time even with backdated transactions.
   if(p.expectedRefund)throw review(translate('z5l'));
   if((p.expectedDiscount||p.couponCodes?.length)&&!p.input.discountCode)throw review(translate('z1e'));
-  const {id:customer,state:customerState}=await historicalCustomer(p,plan.origin,query);
+  const guest=customerWitnessTarget&&plan.options?.exactOrderPilot&&p.sourceCustomerId===null?await historicalGuestContact(p,query):null;
+  const {id:customer,state:customerState}=customerWitnessTarget&&guest?{id:null}:await historicalCustomer(p,plan.origin,query);
   if(customerWitnessTarget&&plan.options?.exactOrderPilot){
-   const proof=await fingerprint([customer,customerState??null]);
+   const proof=await fingerprint([customer,customerState??guest?.state??null]);
    if(preview){
     row.orderCustomerProof=proof;
-    row.orderGuestContact=!customer&&!!(p.input.email||p.input.phone||p.input.billingAddress?.phone||p.input.shippingAddress?.phone);
+    row.orderGuestContact=!customer&&!guest?.id&&!!(p.input.email||p.input.phone||p.input.billingAddress?.phone||p.input.shippingAddress?.phone);
    }else if(row.orderCustomerProof!==proof)throw review(CUSTOMER_REVIEW);
   }
   const lines=await historicalLines(plan,p.lineItems,query);
@@ -1375,7 +1403,8 @@ async function action(plan,row,query,fetcher,preview){
   const order={...p.input,lineItems:p.input.discountCode?lines.map((line,i)=>({...line,priceSet:{shopMoney:{amount:(Number(p.lineItems[i].originalSubtotal)/line.quantity).toFixed(2),currencyCode:p.input.currency}}})):lines};
   if(customer&&!customerState)order.customer={toAssociate:{id:customer}};
   // Attaching an address-bearing order during creation can change the customer's default address.
-  const submitted=customerState?{...order,email:undefined,phone:undefined}:order;
+  const submitted=customerState||customerWitnessTarget&&guest?.id?{...order,email:undefined,phone:undefined}:order;
+  if(customerWitnessTarget&&guest?.id)submitted.tags=[...submitted.tags,detachedGuestTag];
   return async()=>{
    const result=checked(await query('mutation HistoryOrderCreate($order:OrderCreateOrderInput!,$options:OrderCreateOptionsInput){orderCreate(order:$order,options:$options){order{id sourceIdentifier customer{id}} userErrors{field}}}',{order:customerWitnessTarget?projectOrderDistricts(submitted):submitted,options:{inventoryBehaviour:'BYPASS',sendReceipt:false,sendFulfillmentReceipt:false}}),'orderCreate','order');
    if(customerState){
@@ -1383,7 +1412,15 @@ async function action(plan,row,query,fetcher,preview){
     await attachHistoricalCustomer(result.id,customer,order,query);
     if(orderCustomerState(await readCustomerProfile(customer,query))!==customerState)throw Error(CUSTOMER_REVIEW);
    }
+   if(customerWitnessTarget&&guest?.id){
+    if(result.customer!==null||result.sourceIdentifier!==tag)throw Error(translate('z11'));
+    const {email,phone}=order;
+    const updated=checked(await query('mutation RestoreImportedOrderContact($input:OrderInput!){orderUpdate(input:$input){order{id} userErrors{field}}}',
+     {input:{id:result.id,email,phone}}),'orderUpdate','order');
+    if(updated.id!==result.id||orderCustomerState(await readCustomerProfile(guest.id,query))!==guest.state)throw Error(CUSTOMER_REVIEW);
+   }
    const actual=await orderMoneyCheck(query,result.id);
+   if(customerWitnessTarget&&guest?.id&&(actual.customer!==null||!actual.tags?.includes(detachedGuestTag)))throw Error(translate('z11'));
    if(customerWitnessTarget&&plan.options?.exactOrderPilot&&
       (actual.sourceIdentifier!==tag||!actual.tags?.includes(tag)||!orderSourceMatch(actual,tag)))throw Error(translate('zx'));
    if(!orderMatches({...p,cancellation:false},actual)||order.closedAt&&Date.parse(order.closedAt)!==Date.parse(actual.closedAt))throw Error(translate('z1g'));
