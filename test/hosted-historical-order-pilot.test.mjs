@@ -559,13 +559,27 @@ test('a saved historical buyer role changed under the claim blocks creation',asy
  assert.equal(run.creates.length,0);
 });
 
-test('a saved-role historical order with only a billing address holds before creation',async()=>{
+test('a saved-role historical order with only a billing address and no city holds before creation',async()=>{
  const {run}=await registeredSavedPhone();
  run.orders[0].shipping={};
  assert.equal((await run.preview([41])).rows[0].status,'held');
  assert.ok(run.calls.includes('ExactHistoricalRegisteredContacts'));
  assert.equal(run.creates.length,0);
  assert.equal(run.fields.size,0);
+});
+
+test('a saved-role historical order with a billing city preserves its lone address',async()=>{
+ const {run,buyer}=await registeredSavedPhone();
+ run.orders[0].shipping={};
+ run.orders[0].billing.city='Dhaka';
+ const before=structuredClone(buyer),preview=await run.preview([41]);
+ assert.equal(preview.rows[0].status,'ready');
+ assert.equal((await run.apply(preview,[41])).results[0].status,'created');
+ assert.equal(run.destination[0].billingAddress.city,'Dhaka');
+ assert.equal(run.destination[0].shippingAddress,undefined);
+ assert.deepEqual(buyer,before);
+ assert.equal((await run.preview([41])).rows[0].status,'already_present');
+ assert.equal(run.creates.length,1);
 });
 
 test('a dropped detached billing address blocks association and contact restoration',async()=>{

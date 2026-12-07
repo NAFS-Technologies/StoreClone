@@ -1419,8 +1419,8 @@ async function action(plan,row,query,fetcher,preview){
   const {id:customer,state:customerState}=customerWitnessTarget&&guest?{id:null}:
    await (customerWitnessTarget&&plan.options?.exactOrderPilot?historicalPilotCustomer:historicalCustomer)(p,plan.origin,query);
   const savedRoles=customerWitnessTarget&&typeof customerState==='object';
-  // Detached creation can drop a lone billing address, which Shopify cannot update later.
-  if(savedRoles&&!p.input.shippingAddress)throw review(translate('z1g'));
+  // Shopify can drop a lone billing address without a city, and cannot update it later.
+  if(savedRoles&&!p.input.shippingAddress&&!p.input.billingAddress?.city)throw review(translate('z1g'));
   if(customerWitnessTarget&&plan.options?.exactOrderPilot){
    const proof=await fingerprint([customer,customerState??guest?.state??null]);
    if(preview){
