@@ -1,3 +1,4 @@
+import {collectionDescriptionForAudit} from '../../app-home/src/catalog.js';
 import {positiveId} from '../../app-home/src/values.js';
 
 const UNKNOWN = 'unverified';
@@ -53,7 +54,7 @@ function collectionFields(source, target) {
   return {
     handle_match: field(expected.handle, target.handle),
     title_match: field(expected.title, target.title),
-    description_match: termVerified ? field(expected.descriptionHtml, target.descriptionHtml) : UNKNOWN,
+    description_match: termVerified ? field(collectionDescriptionForAudit(expected.descriptionHtml), collectionDescriptionForAudit(target.descriptionHtml)) : UNKNOWN,
     seo_title_match: termVerified ? expected.seo?.title === undefined ? NA : field(expected.seo.title, target.seo?.title) : UNKNOWN,
     seo_description_match: termVerified ? expected.seo?.description === undefined ? NA : field(expected.seo.description, target.seo?.description) : UNKNOWN,
     rule_set_match: target.membershipType === 'manual' ? NA : UNKNOWN,

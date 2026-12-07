@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {reconcileHistoricalOrder} from '../shopify-hosted/extensions/app-home/src/order-reconcile.js';
+import {fingerprint} from '../shopify-hosted/extensions/app-home/src/values.js';
+import {createShopifyOrderMarkerGuard} from '../shopify-hosted/extensions/app-home/src/shopify-order-markers.js';
+import {shopifyOrderIndexFixture} from './helpers/shopify-order-index-fixture.mjs';
 
 const tag='scwoo-'+'a'.repeat(48),id='gid://shopify/Order/88';
 const source={tag,orderNumber:'WC-501',sourceId:501,processedAt:'2025-04-07T13:45:00.000Z',expectedTotal:10250,currency:'BDT',email:'buyer@example.com',phone:'+8801712345678'};
@@ -40,6 +43,34 @@ test('Woo order numbers and date, exact total and customer identity only hold fo
     },source);
     assert.deepEqual(actual,{status:'review'});
   }
+});
+
+test('a pinned distinct Woo owner clears only its unrelated Shopify display-number collision',async()=>{
+  const origin='https://source.example.com',other='scwoo-'+(await fingerprint([origin,'orders',777])).slice(0,48);
+  const input={...source,origin};
+  const shop={id:'gid://shopify/Shop/1',myshopifyDomain:'guard-fixture.myshopify.com',currencyCode:'BDT'};
+  const collision={...shopifyOrder,name:'#WC-501',sourceIdentifier:other,tags:[other],updatedAt:'2025-04-07T14:00:00Z',
+    processedAt:'2025-03-01T01:00:00Z',customAttributes:[{key:'WooCommerce order number',value:'777'}]};
+  const extra={...collision,id:'gid://shopify/Order/89',name:'#89',sourceIdentifier:null,tags:[]};
+  const reconcile=(row,pinned=[collision],useGuard=true)=>{
+    const query=async(document,variables)=>shopifyOrderIndexFixture(document,variables,shop,pinned)??
+      (document.startsWith('query OrderDuplicateIdentity')?page([]):page([row]));
+    return reconcileHistoricalOrder(query,input,useGuard?createShopifyOrderMarkerGuard({shop,query,stop:()=>false}).lookup:undefined);
+  };
+  assert.deepEqual(await reconcile(collision),{status:'new'});
+  const competing=[
+    reconcile(collision,[],false),
+    reconcile(collision,[]),
+    reconcile({...collision,tags:[]}),
+    reconcile({...collision,customAttributes:[...collision.customAttributes,...collision.customAttributes]}),
+    reconcile({...collision,customAttributes:[{key:'WooCommerce order number',value:'501'}]}),
+    reconcile({...collision,processedAt:shopifyOrder.processedAt}),
+    reconcile(collision,[{...collision,id:extra.id}]),
+    reconcile(collision,[collision,{...extra,name:collision.name}]),
+    reconcile(collision,[collision,{...extra,sourceIdentifier:'501'}]),
+    reconcile(collision,[collision,{...extra,sourceIdentifier:other,tags:[other]}]),
+  ];
+  for(const result of await Promise.all(competing))assert.deepEqual(result,{status:'review'});
 });
 
 test('no evidence allows new and incomplete or broadened lookups fail closed',async()=>{

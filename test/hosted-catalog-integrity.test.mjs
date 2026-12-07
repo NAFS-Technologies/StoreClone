@@ -485,3 +485,13 @@ test('collection audit distinguishes additive extras and missing source members,
   extraMembers:1,issues:['collection image identity unverified','collection membership differs']
  });
 });
+
+test('collection import readback accepts Shopify apostrophe serialization in sanitized description text',async()=>{
+ const row={input:{descriptionHtml:'<strong>Maker&#039;s collection</strong>'}};
+ const collection={id:collectionId,descriptionHtml:"<strong>Maker's collection</strong>",products:connectionPage([])};
+ const query=async()=>({collection});
+ assert.deepEqual((await auditCollection(row,collectionId,[],query)).issues,[]);
+ row.input.descriptionHtml='<p title="Maker&#039;s">Collection</p>';
+ collection.descriptionHtml='<p title="Maker\'s">Collection</p>';
+ assert.deepEqual((await auditCollection(row,collectionId,[],query)).issues,['descriptionHtml differs']);
+});

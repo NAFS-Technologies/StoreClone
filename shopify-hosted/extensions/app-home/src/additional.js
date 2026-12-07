@@ -740,7 +740,7 @@ async function historicalOrderAudit(r,tag,shop,read,query,plan){
  catch(e){reason=e.message}
  const contact=normalized&&orderContactLoss(r,normalized.input);
  // An incomplete contact projection cannot supply legacy identity hints.
- const match=await reconcileHistoricalOrder(query,normalized&&!contact?orderMatchInput(normalized,r.id):{tag},plan.markerOwner).catch(()=>({status:'review'}));
+ const match=await reconcileHistoricalOrder(query,normalized&&!contact?orderMatchInput(normalized,r.id,plan.origin):{tag},plan.markerOwner).catch(()=>({status:'review'}));
  const candidate=match.status==='matched'?await orderMoneyCheck(query,match.id):null;
  const a=contact&&candidate&&!orderSourceMatch(candidate,tag)?null:candidate;
  const details=orderDetailChecks(normalized?.input,a);
@@ -897,9 +897,9 @@ async function cancelImportedUnpaid(query,id){
  }
  throw Error(translate('zw'));
 }
-function orderMatchInput(p,sourceId){
+function orderMatchInput(p,sourceId,origin){
  const {input}=p;
- return {tag:input.sourceIdentifier||input.tags[0],sourceId,orderNumber:input.customAttributes?.find(a=>a.key==='WooCommerce order number')?.value,processedAt:input.processedAt,expectedTotal:p.expectedTotal,currency:input.currency,email:p.mail,phone:input.phone||input.shippingAddress?.phone};
+ return {tag:input.sourceIdentifier||input.tags[0],sourceId,origin,orderNumber:input.customAttributes?.find(a=>a.key==='WooCommerce order number')?.value,processedAt:input.processedAt,expectedTotal:p.expectedTotal,currency:input.currency,email:p.mail,phone:input.phone||input.shippingAddress?.phone};
 }
 async function auditOrderDifference(plan,p,actual,tag,query,checks,details,contact){
  if(!orderSourceMatch(actual,tag))return translate('zx');
@@ -1377,7 +1377,7 @@ async function action(plan,row,query,fetcher,preview){
   };
  }
  if(entity==='orders'){
-  const hints=orderMatchInput(p,row.sourceId),tag=hints.tag,match=await reconcileHistoricalOrder(query,hints,plan.markerOwner);
+  const hints=orderMatchInput(p,row.sourceId,plan.origin),tag=hints.tag,match=await reconcileHistoricalOrder(query,hints,plan.markerOwner);
   if(match.status==='matched'){
    const actual=await orderMoneyCheck(query,match.id),difference=await auditOrderDifference(plan,p,actual,tag,query);
    if(!difference)return null;

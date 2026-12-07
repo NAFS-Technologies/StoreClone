@@ -1,8 +1,9 @@
 import {translate} from './i18n.js';
 import {cents,normalizedPhone} from './history-normalize.js';
+import {fingerprint,positiveId} from './values.js';
 
 const EXACT = `query OrderDuplicateIdentity($q:String!){orders(first:2,query:$q){nodes{id tags sourceIdentifier} pageInfo{hasNextPage}}}`;
-const LEGACY = `query OrderDuplicateLegacy($q:String!){orders(first:100,sortKey:PROCESSED_AT,query:$q){nodes{id name sourceIdentifier processedAt totalPriceSet{shopMoney{amount currencyCode}} email phone customer{id}} pageInfo{hasNextPage}}}`;
+const LEGACY = `query OrderDuplicateLegacy($q:String!){orders(first:100,sortKey:PROCESSED_AT,query:$q){nodes{id name sourceIdentifier tags customAttributes{key value} processedAt totalPriceSet{shopMoney{amount currencyCode}} email phone customer{id}} pageInfo{hasNextPage}}}`;
 const DAY=24*60*60*1000;
 export const orderSourceTagPattern=/^scwoo-[a-f0-9]{48}$/;
 const orderId=/^gid:\/\/shopify\/Order\/\d+$/;
@@ -24,8 +25,17 @@ async function orderSearch(query,document,q){
   return orders;
 }
 
+async function distinctDisplayOwner(row,origin,sourceNumbers){
+  if(!origin||!Array.isArray(row.customAttributes)||!orderSourceTagPattern.test(row.sourceIdentifier))return;
+  const numbers=row.customAttributes.filter(attribute=>attribute?.key==='WooCommerce order number');
+  const number=numbers[0]?.value,id=Number(number);
+  if(numbers.length!==1||!positiveId(id)||String(id)!==number||sourceNumbers.includes(number))return;
+  const tag='scwoo-'+(await fingerprint([origin,'orders',id])).slice(0,48);
+  if(row.sourceIdentifier===tag&&orderSourceMatch(row,tag)&&row.tags.includes(tag))return {id:row.id,tag};
+}
+
 // Exact StoreClone provenance can be reconciled by ID. Legacy hints only hold a write.
-export async function reconcileHistoricalOrder(query,{tag,orderNumber,sourceId,processedAt,expectedTotal,currency,email,phone,customerId}={},lookupOrderMarker){
+export async function reconcileHistoricalOrder(query,{tag,origin,orderNumber,sourceId,processedAt,expectedTotal,currency,email,phone,customerId}={},lookupOrderMarker){
   try{
     if(typeof tag!=='string'||!orderSourceTagPattern.test(tag))throw Error();
     const exact=await orderSearch(query,EXACT,'tag:'+quote(tag)+' OR source_identifier:'+quote(tag));
@@ -50,15 +60,23 @@ export async function reconcileHistoricalOrder(query,{tag,orderNumber,sourceId,p
     if(legacy.pageInfo.hasNextPage)return review();
     const expectedEmail=emailKey(email),expectedPhone=normalizedPhone(phone),expectedCustomer=customerGid.test(customerId||'')?customerId:null;
     let possible=false;
+    let numberCandidate=evidence?.numberCandidate;
     for(const row of legacy.nodes){
-      if(orderNumberKey(row.name)===orderNumberKey(number)||sourceNumbers.some(value=>orderNumberKey(row.sourceIdentifier)===orderNumberKey(value))){possible=true;continue;}
+      if(sourceNumbers.some(value=>orderNumberKey(row.sourceIdentifier)===orderNumberKey(value))){possible=true;continue;}
+      const nameMatches=orderNumberKey(row.name)===orderNumberKey(number);
+      if(nameMatches){
+        const distinct=lookupOrderMarker&&await distinctDisplayOwner(row,origin,sourceNumbers);
+        if(!distinct||(await lookupOrderMarker(tag,number,sourceId,distinct)).numberCandidate!==false){possible=true;continue;}
+        numberCandidate=false;
+      }
       const actualTime=Date.parse(row.processedAt),money=row.totalPriceSet?.shopMoney;
+      if(nameMatches&&Number.isFinite(actualTime)&&(actualTime<start||actualTime>=end))continue;
       if(!Number.isFinite(actualTime)||actualTime<start||actualTime>=end||!/^[A-Z]{3}$/.test(money?.currencyCode||''))throw Error();
       if(money.currencyCode!==currency||cents(money.amount)!==expectedTotal)continue;
       const actualEmail=emailKey(row.email),actualPhone=normalizedPhone(row.phone),actualCustomer=row.customer?.id;
       if(expectedEmail&&expectedEmail===actualEmail||expectedPhone&&expectedPhone===actualPhone||expectedCustomer&&expectedCustomer===actualCustomer||actualTime===timestamp||(!expectedEmail&&!expectedPhone&&!expectedCustomer)||(!actualEmail&&!actualPhone&&!actualCustomer))possible=true;
     }
-    return possible||evidence?.numberCandidate?review():{status:'new'};
+    return possible||numberCandidate?review():{status:'new'};
   }catch{
     throw Error(translate('zx'));
   }

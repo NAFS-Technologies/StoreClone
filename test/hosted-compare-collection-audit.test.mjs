@@ -154,6 +154,20 @@ test('date-independent collection field checks retain automatic rules and rehost
   assert.equal(result.match, 'different');
 });
 
+test('collection audit accepts Shopify apostrophe serialization in sanitized description text', () => {
+  const row = sourceCollection(1, []);
+  const current = nativeCollection(101, 1, []);
+  row.expected.descriptionHtml = '<strong>Maker&#039;s collection</strong>';
+  current.descriptionHtml = "<strong>Maker's collection</strong>";
+  const descriptionMatch = () => compare({source: [row], destination: [current]})[0].description_match;
+  assert.equal(descriptionMatch(), 'matched');
+  current.descriptionHtml = "<em>Maker's collection</em>";
+  assert.equal(descriptionMatch(), 'different');
+  row.expected.descriptionHtml = '<p title="Maker&#039;s">Collection</p>';
+  current.descriptionHtml = '<p title="Maker\'s">Collection</p>';
+  assert.equal(descriptionMatch(), 'different');
+});
+
 test('handles report only candidate ownership, and authority is scoped to exact origin and kind', () => {
   const category = sourceCollection(1, []);
   const brand = sourceCollection(1, [], {kind: 'brand', inMigrationScope: false, termEvidence: 'verified'});

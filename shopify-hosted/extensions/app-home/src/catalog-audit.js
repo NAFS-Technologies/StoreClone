@@ -1,4 +1,5 @@
 import {translate} from './i18n.js';
+import {collectionDescriptionForAudit} from './catalog.js';
 import {batches,sameJson as equal} from './values.js';
 const money=(a,b)=>a==null||b==null?a==null&&b==null:Number(a)===Number(b);
 const sorted=a=>[...(a||[])].sort();
@@ -145,7 +146,8 @@ export async function auditCollection(row,id,memberIds,query,exactMembers=false)
  const {actual,members}=await readCollection(id,query,row.mergeMembers?10000:2500);
  const handle=expectedHandle(row,expected);
  if(handle&&handle!==actual.handle)issues.push('collection handle differs');
- for(const k of ['title','descriptionHtml'])if(Object.hasOwn(expected,k)&&expected[k]!==actual[k])issues.push(k+' differs');
+ if(Object.hasOwn(expected,'title')&&expected.title!==actual.title)issues.push('title differs');
+ if(Object.hasOwn(expected,'descriptionHtml')&&collectionDescriptionForAudit(expected.descriptionHtml)!==collectionDescriptionForAudit(actual.descriptionHtml))issues.push('descriptionHtml differs');
  if(expected.seo&&Object.entries(expected.seo).some(([k,v])=>v!==actual.seo?.[k]))issues.push(translate('q28'));
  if(expected.image){
   if(!actual.image?.url)issues.push(translate('q29'));

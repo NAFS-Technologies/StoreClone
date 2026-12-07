@@ -13,7 +13,7 @@ const PAGE = `query StoreCloneOrderMarkerPage($first:Int!,$after:String){
 
 // A foreground run uses one starting ownership census and keeps its proof in memory.
 export function createShopifyOrderMarkerGuard({verifyAtStart=true,...options}) {
-  const owners = new Map(), names = new Set(), sourceNumbers = new Set();
+  const owners = new Map(), names = new Map(), sourceNumbers = new Set();
   let snapshot;
   const scan = collect => scanShopifyOrderPages(options,PAGE,rows=>rows.map(row=>{
     const {id,updatedAt,name,sourceIdentifier,tags}=row;
@@ -27,7 +27,8 @@ export function createShopifyOrderMarkerGuard({verifyAtStart=true,...options}) {
         const previous=owners.get(marker);
         owners.set(marker,previous===undefined||previous===id?id:null);
       }
-      names.add(orderNumberKey(name));
+      const key=orderNumberKey(name);
+      names.set(key,names.has(key)?null:id);
       sourceNumbers.add(source);
     }
     return [id,updatedAt,name,sourceIdentifier,normalizedTags];
@@ -35,7 +36,7 @@ export function createShopifyOrderMarkerGuard({verifyAtStart=true,...options}) {
   async function verifyFingerprint(expected) {
     if ((await scan(false)).fingerprint!==expected) throw Error(detailedErrors?'The Shopify historical order evidence changed during the audit.':undefined);
   }
-  async function lookup(tag, number, sourceId) {
+  async function lookup(tag, number, sourceId, distinct) {
     snapshot ??= scan(true).then(async initial=>{
       if(verifyAtStart)await verifyFingerprint(initial.fingerprint);
       return initial.fingerprint;
@@ -43,7 +44,9 @@ export function createShopifyOrderMarkerGuard({verifyAtStart=true,...options}) {
     await snapshot;
     if (options.stop()) throw Error(detailedErrors?'Order lookup stopped.':undefined);
     const key=orderNumberKey(number);
-    return {owner:owners.get(tag),numberCandidate:Boolean(key&&(names.has(key)||sourceNumbers.has(key))||sourceId&&sourceNumbers.has(String(sourceId)))};
+    const nameOwner=names.get(key);
+    const nameCandidate=distinct?nameOwner!==distinct.id||owners.get(distinct.tag)!==nameOwner:key&&nameOwner!==undefined;
+    return {owner:owners.get(tag),numberCandidate:Boolean(nameCandidate||key&&sourceNumbers.has(key)||sourceId&&sourceNumbers.has(String(sourceId)))};
   }
   return {
     lookup,

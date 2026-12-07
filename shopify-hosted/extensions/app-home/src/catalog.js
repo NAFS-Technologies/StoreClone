@@ -170,6 +170,12 @@ export function descriptionHtml(html, extraTag) {
     });
 }
 
+export function collectionDescriptionForAudit(value) {
+  // The import sanitizer removes attributes and raw text elements.
+  return typeof value==='string'&&value.includes('&#039;')&&descriptionHtml(value)===value
+    ? value.replaceAll('&#039;',"'") : value;
+}
+
 export function toProduct(product, origin, handle = product.handle, conn) {
   const variants = product.variants ?? [];
   const options = (product.options ?? []).map((option, index) => {
