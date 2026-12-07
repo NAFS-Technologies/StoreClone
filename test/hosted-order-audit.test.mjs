@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {createHistoricalOrderReviewer,preflightMissingHistoricalOrders} from '../shopify-hosted/extensions/app-home/src/additional.js';
+import {addressKey} from '../shopify-hosted/extensions/app-home/src/customer-districts.js';
 import {normalizeOrder} from '../shopify-hosted/extensions/app-home/src/history-normalize.js';
 import {historicalLineProperties} from '../shopify-hosted/extensions/app-home/src/order-amounts.js';
 import {connection} from '../shopify-hosted/extensions/app-home/src/woo.js';
-import {fingerprint} from '../shopify-hosted/extensions/app-home/src/values.js';
+import {fingerprint,sha256,utf8} from '../shopify-hosted/extensions/app-home/src/values.js';
 import {prepareExactSourceOrderAuditCsv,prepareImportedOrderAuditCsv,prepareImportedOrderLineCsv,prepareOrderAuditCsv} from '../shopify-hosted/extensions/order-audit/src/order-audit.js';
 
 const conn = connection('https://orders.example.com', 'ck_' + 'a'.repeat(40), 'cs_' + 'b'.repeat(40));
@@ -316,6 +318,65 @@ test('exact source order audit projects only the selected Woo IDs and verifies n
     ['4','matched','matched','matched','registered'],['12','missing','','','guest'],
   ]);
   assert.doesNotMatch(result.files[0].csv,/buyer@example\.com|Private buyer road|1712345678|9238701/);
+});
+
+test('order audit uses verified saved roles for exact registered buyers with ambiguous phone search', async () => {
+  const list = nodes=>({nodes,pageInfo:{hasNextPage:false}});
+  const money = amount=>({shopMoney:{amount,currencyCode:'BDT'}});
+  const id='gid://shopify/Customer/19', orderId='gid://shopify/Order/4', updatedAt='2026-12-01T09:50:00Z';
+  const tag='scwoo-'+(await fingerprint([conn.url,'orders',4])).slice(0,48);
+  const buyerTag='scwoo-'+(await fingerprint([conn.url,'customers',19])).slice(0,48);
+  const line={id:81,name:'Archive item',sku:'',product_id:0,variation_id:0,quantity:1,subtotal:'5.00',total:'5.00',total_tax:'0.00'};
+  const phone='+8801812345678', email='archive-buyer@example.com';
+  const source={...order(4),customer_id:19,status:'completed',date_paid_gmt:'2020-01-01T01:01:00',date_completed_gmt:'2020-01-01T01:02:00',
+    billing:{first_name:'Archive',last_name:'Buyer',phone,email,country:'BD',address_1:'Bill address',city:'Dhaka'},
+    shipping:{first_name:'Archive',last_name:'Buyer',country:'BD',address_1:'Ship address',city:'Dhaka'},
+    line_items:[line],total_tax:'0.00',shipping_total:'0.00',discount_total:'0.00'};
+  const input=normalizeOrder(source,tag,'BDT').input;
+  const saved={id:'gid://shopify/MailingAddress/91?model_name=CustomerAddress',address1:'Account address',city:'Dhaka',countryCodeV2:'BD',phone};
+  const buyer={id,tags:[buyerTag],defaultEmailAddress:{emailAddress:email},defaultPhoneNumber:null,addressesV2:list([saved]),
+    sourceId:{type:'id',value:'19'},savedPhoneRoles:{type:'json',jsonValue:{version:1,addresses:[['billing',await sha256(utf8(addressKey(saved)))]]}}};
+  const actual={id:orderId,updatedAt,tags:[tag],sourceIdentifier:tag,processedAt:input.processedAt,closedAt:input.closedAt,
+    customer:{id},currencyCode:'BDT',presentmentCurrencyCode:'BDT',displayFinancialStatus:'PAID',displayFulfillmentStatus:'FULFILLED',
+    cancelledAt:null,email,phone,billingAddress:input.billingAddress,shippingAddress:input.shippingAddress,customAttributes:input.customAttributes,
+    totalPriceSet:money('5.00'),currentTotalPriceSet:money('5.00'),totalTaxSet:money('0.00'),currentTotalTaxSet:money('0.00'),
+    totalReceivedSet:money('5.00'),totalRefundedSet:money('0.00'),netPaymentSet:money('5.00'),
+    transactions:input.transactions,transactionsCount:{count:1,precision:'EXACT'},refunds:[],lineItems:list([{variant:null}])};
+  let conflictingPhone=false, dualMarker=true, addressReads=0;
+  const query=(document,variables)=>{
+    assert.match(document,/^query /);
+    switch(document.match(/^query (\w+)/)[1]){
+      case 'ProductHandles': return {products:list([])};
+      case 'OrderDuplicateIdentity': return {orders:list([{id:orderId,sourceIdentifier:tag,tags:[tag]}])};
+      case 'ImportedOrderMoney': return {order:{...actual,tags:dualMarker?[tag]:[]}};
+      case 'OrderLineAudit': return {order:{id:orderId,updatedAt,discountCodes:[],shippingLines:list([]),lineItems:list([{
+        title:line.name,quantity:1,currentQuantity:1,variant:null,originalTotalSet:money('5.00'),discountAllocations:[],taxLines:[],
+        customAttributes:historicalLineProperties({originalSubtotal:'5.00'}).map(({name:key,value})=>({key,value})),
+      }])}};
+      case 'HistoryCustomer': return {customers:list([buyer,{id:'gid://shopify/Customer/90',tags:[]}])};
+      case 'ExactHistoricalRegisteredContacts':
+        addressReads++;
+        assert.equal(variables.sourceId,'19');
+        return {sourceOwner:buyer,tagOwners:list([{id}]),emailOwner:{id},billingOwner:conflictingPhone?{id:'gid://shopify/Customer/90'}:null};
+      default: assert.fail('Unexpected audit operation '+document);
+    }
+  };
+  const read=async()=>assert.fail('No Woo dependencies are needed for this fixture');
+  const scope={rows:[source],origin:conn.url,shop,read,query,stop:()=>false};
+  const [preview]=await preflightMissingHistoricalOrders(scope);
+  assert.equal(preview.customer_link_preflight,'passed');
+  const audit=createHistoricalOrderReviewer(query);
+  const [verified]=await audit(scope);
+  assert.equal(verified.match,'matched');
+  assert.equal(verified.customer_source_link_match,'matched');
+  conflictingPhone=true;
+  assert.equal((await preflightMissingHistoricalOrders(scope))[0].customer_link_preflight,'review');
+  assert.equal((await audit(scope))[0].customer_link_match,'review');
+  conflictingPhone=false;
+  dualMarker=false;
+  const before=addressReads;
+  assert.equal((await audit(scope))[0].customer_link_match,'review');
+  assert.equal(addressReads,before);
 });
 
 test('exact missing orders preflight actual links while keeping identity and unsupported data independent', async () => {

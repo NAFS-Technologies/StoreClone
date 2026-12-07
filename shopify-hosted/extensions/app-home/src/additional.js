@@ -855,8 +855,10 @@ export async function preflightMissingHistoricalOrders({rows,origin,shop,read,qu
   if(payload){
    verdict.refund_preflight=payload.expectedRefund?'review':'passed';
    verdict.discount_preflight=(payload.expectedDiscount||payload.couponCodes?.length)&&!payload.input.discountCode?'review':'passed';
-   const customer=await attempt(()=>historicalCustomer(payload,origin,query,orderAuditTarget&&positiveId(payload.sourceCustomerId)?verdict:undefined));
+   const customer=await attempt(()=>orderAuditTarget&&positiveId(payload.sourceCustomerId)?
+    historicalPilotCustomer(payload,origin,query,verdict):historicalCustomer(payload,origin,query));
    verdict.customer_link_preflight=customer?customer.id?'passed':'guest':'review';
+   if(customer&&orderAuditTarget)delete verdict.customer_link_issue;
    if(orderAuditTarget&&!customer&&positiveId(payload.sourceCustomerId)){
     verdict.customer_link_issue??='lookup_unverified';
     verdict.source_customer_id=payload.sourceCustomerId;
@@ -985,8 +987,10 @@ async function auditOrderDifference(plan,p,actual,tag,query,checks,details,conta
   (actual.tags?.includes(detachedGuestTag)||actual.customer===null&&hasGuestPostalContact(p.input));
  // A verified archived guest order has no buyer link even when a separate profile uses its checkout contacts.
  const archivedGuest=orderAuditTarget&&archived&&amountsMatch&&source.raw.customer_id===0&&!contact&&actual.customer===null;
- const customer=archivedGuest?{id:null}:guestContactUnverified?null:await (guestPilot?historicalGuestContact(p,query).then(proof=>proof?{id:null}:null):
+ let customer=archivedGuest?{id:null}:guestContactUnverified?null:await (guestPilot?historicalGuestContact(p,query).then(proof=>proof?{id:null}:null):
   (customerWitnessTarget&&plan.options?.exactOrderPilot&&!contact?historicalPilotCustomerMatch:historicalCustomerMatch)(p,plan.origin,query,actual.customer?.id,contact)).catch(()=>null);
+ if(orderAuditTarget&&checks&&p.sourceCustomerId&&!contact&&actual.sourceIdentifier===tag&&actual.tags?.includes(tag)&&customer?.proof!=='matched')
+  customer=await savedHistoricalBuyer(p,plan.origin,query,Error(CUSTOMER_REVIEW)).catch(()=>null);
  const linked=Object.hasOwn(actual,'customer')&&(actual.customer?.id??null)===customer?.id;
  check('customer_link_match',linked,translate('z11'));
  if(p.sourceCustomerId){
@@ -1185,8 +1189,8 @@ async function historicalCustomer(p,origin,query,checks){
  }
  return {id,state};
 }
-function historicalPilotCustomer(p,origin,query){
- return historicalCustomer(p,origin,query).catch(error=>savedHistoricalBuyer(p,origin,query,error));
+function historicalPilotCustomer(p,origin,query,checks){
+ return historicalCustomer(p,origin,query,checks).catch(error=>savedHistoricalBuyer(p,origin,query,error));
 }
 function orderCustomerState(profile){
  if(profile?.addressesV2?.pageInfo?.hasNextPage!==false)return null;
